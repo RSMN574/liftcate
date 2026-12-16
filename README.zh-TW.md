@@ -117,10 +117,10 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 
 | Flash | 板子 | 韌體檔 | 檔案系統 | 內容 |
 |---|---|---|---|---|
-| **4 MB** | NodeMCU、Wemos D1 mini、大部分 ESP-12E/F | `firmware/liftcate-0.3.0-nodemcu-4M.bin` | 2 MB | 全部功能 |
-| **16 MB** | Wemos D1 mini Pro | `firmware/liftcate-0.3.0-d1minipro-16M.bin` | 14 MB | 全部功能 |
-| **2 MB** | ESP-WROOM-02、部分 ESP-12 模組 | `firmware/liftcate-0.3.0-generic-2M.bin` | 256 KB | 全部功能（DOUT 模式） |
-| **1 MB** | ESP-01 / ESP-01S、Sonoff 等 | `firmware/liftcate-0.3.0-lite-1M.bin` | 64 KB | 沒有 HTTPS／`ai`／mDNS（DOUT 模式） |
+| **4 MB** | NodeMCU、Wemos D1 mini、大部分 ESP-12E/F | `firmware/liftcate-0.3.1-nodemcu-4M.bin` | 2 MB | 全部功能 |
+| **16 MB** | Wemos D1 mini Pro | `firmware/liftcate-0.3.1-d1minipro-16M.bin` | 14 MB | 全部功能 |
+| **2 MB** | ESP-WROOM-02、部分 ESP-12 模組 | `firmware/liftcate-0.3.1-generic-2M.bin` | 256 KB | 全部功能（DOUT 模式） |
+| **1 MB** | ESP-01 / ESP-01S、Sonoff 等 | `firmware/liftcate-0.3.1-lite-1M.bin` | 64 KB | 沒有 HTTPS／`ai`／mDNS（DOUT 模式） |
 
 - 不知道板子的 flash 多大？執行 `python -m esptool --port COM3 flash_id`，看 "Detected flash size"。
 - 1 MB 精簡版因為空間不夠放兩份韌體，**不能用 OTA 更新**，只能接線燒錄。
@@ -131,7 +131,7 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 
 ```powershell
 pip install esptool
-python -m esptool --port COM3 write_flash 0x0 firmware\liftcate-0.3.0-nodemcu-4M.bin
+python -m esptool --port COM3 write_flash 0x0 firmware\liftcate-0.3.1-nodemcu-4M.bin
 ```
 
 - `COM3` 換成你的序列埠，可以在「裝置管理員 → 連接埠 (COM 和 LPT)」查到。找不到的話，先裝 CH340 或 CP2102 驅動。
@@ -449,6 +449,7 @@ ai config                        # 查看目前設定
 
 ## 版本
 
+- 0.3.1：修正記憶體零碎時 SSH 連線會讓系統當機（Abort called）的問題
 - 0.3.0 "grove"：Python class／generator／json／re、apt、SSH／scp／sftp、FTP、瀏覽器終端機與檔案管理、1／2／4／16 MB 韌體
 - 0.2.0 "sapling"：多工、POSIX shell、Python、C++ 程式、AI、OTA、精簡版
 - 0.1.0 "sprout"：第一版

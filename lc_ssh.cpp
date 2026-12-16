@@ -225,6 +225,7 @@ static void macOf(CipherDir& d, const uint8_t* p, size_t n, uint8_t out[32]) {
 enum Mode { M_NONE, M_SHELL, M_SCP_SINK, M_SCP_SOURCE, M_SFTP };
 struct Conn {
   WiFiClient c;
+  bool thunk = false;     // holds a reference on the shared 6 KB BearSSL stack
   int phase = 0;          // 0 version, 1 binary packets
   String vc;              // client version line
   Bytes rx, ic, is;       // received bytes, client KEXINIT, our KEXINIT
@@ -1074,8 +1075,21 @@ static void closeConn(PGM_P why) {
   for (int i = 0; i < 4; i++) if (C->h[i]) C->h[i].close();
   if (C->f) C->f.close();
   C->c.stop();
+#ifndef HOST_MOCK
+  if (C->thunk) stack_thunk_del_ref();
+#endif
   delete C;
   C = nullptr;
+}
+
+// A connection needs about 16 KB in total, and the key exchange needs one
+// contiguous 6.2 KB block for the BearSSL stack unless TLS already holds it.
+static bool sshMemoryOk() {
+  if (ESP.getFreeHeap() < 16000) return false;
+#ifndef HOST_MOCK
+  if (stack_thunk_get_refcnt() == 0 && ESP.getMaxFreeBlockSize() < 6200 + 256) return false;
+#endif
+  return true;
 }
 
 void sshStart() {
@@ -1091,9 +1105,21 @@ void sshTick() {
   if (server.hasClient()) {
     WiFiClient c = server.accept();
     if (C) { c.print(F("SSH-2.0-liftcate busy: one ssh connection at a time\r\n")); c.stop(); }
-    else if (ESP.getFreeHeap() < 16000) { c.stop(); klog(F("sshd: not enough memory for a connection")); }
-    else {
+    else if (!sshMemoryOk()) {
+      c.print(F("SSH-2.0-liftcate not enough free memory, try again later\r\n"));
+      c.stop();
+      klog(String(F("sshd: not enough memory for a connection (free ")) + ESP.getFreeHeap() +
+           F(", largest block ") + ESP.getMaxFreeBlockSize() + ")");
+    } else {
       C = new Conn();
+#ifndef HOST_MOCK
+      // Take the BearSSL stack now, while the heap still has a big enough
+      // block. Allocating it later, in the middle of the key exchange, can
+      // fail on a fragmented heap and abort() the whole system.
+      stack_thunk_add_ref();
+      C->thunk = true;
+#endif
+      C->rx.reserve(2560);  // one block up front instead of many small regrowths
       C->c = c;
       C->c.setNoDelay(true);
       C->last = millis();

@@ -5,7 +5,7 @@
 #include "lc_config.h"
 
 #define LC_NAME      "liftcate"
-#define LC_VERSION   "0.3.0"
+#define LC_VERSION   "0.3.1"
 #define LC_CODENAME  "grove"
 
 // ---- kernel log (dmesg) ----

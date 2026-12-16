@@ -22,12 +22,16 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 - 根檔案系統（LittleFS）
 - 多使用者登入，以及類 POSIX 的 shell（`lsh`）
 - **多工**（背景工作、`ps`/`top`/`kill`、`cron`）
-- 內建的**迷你 Python**
+- 內建的**迷你 Python**（支援 class、closure、lambda、generator，以及 `json`、`re`、`collections` 等模組）
+- **`apt` 套件管理**：`apt install cowsay`
+- **SSH、scp、sftp、FTP** 傳檔
+- **瀏覽器終端機與檔案管理**
 - 用 C++ 寫的外掛程式
 - 呼叫 **Claude AI** 的 `ai` 指令
 - 三種 **OTA 無線更新**
+- 1、2、4、16 MB flash 各有對應的韌體
 
-可以從 USB 序列埠或 WiFi Telnet 登入。
+可以從 USB 序列埠、Telnet、SSH 或瀏覽器登入。
 
 > 為什麼不是「真的」Linux？ESP8266 只有約 80 KB RAM，也沒有 MMU，Linux 核心放不進去。所以 liftcate 自己做了一套小型系統，用起來跟 Linux 很像。
 
@@ -51,6 +55,14 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 
 <img src="docs/img/system.svg" alt="ls、df、/proc/meminfo、apps" width="720">
 
+**瀏覽器終端機（`/term`）**：跟 telnet、SSH 一樣的 shell，用瀏覽器就能操作。
+
+<img src="docs/img/web-term.png" alt="瀏覽器終端機執行 liftfetch 與 Python" width="720">
+
+**檔案管理（`/files`）**：上傳、下載、預覽、刪除板子上的檔案。
+
+<img src="docs/img/web-files.png" alt="瀏覽器檔案管理顯示 /etc" width="720">
+
 <details>
 <summary><b>所有內建指令（<code>help</code>）</b></summary>
 
@@ -62,6 +74,18 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 <img src="docs/img/architecture.svg" alt="liftcate 架構圖" width="760">
 
 ---
+
+## 0.3.0 "grove" 新功能
+
+- **Python 大幅擴充**：
+  - 語法：`class`、繼承、`super()`、各種 dunder 方法、`@property`/`@staticmethod`/`@classmethod`、decorator、closure 與 `nonlocal`、`lambda`、generator（`yield`、`yield from`）、`*args`/`**kwargs`、set、星號解包、`try/finally`、自訂例外。
+  - 模組：`json`、`re`、`collections`（`Counter`、`defaultdict`、`namedtuple`、`deque`）、`string`、`os.path`、`base64`、`gc`、`requests`。
+  - 自己寫的模組放在 `/lib` 就能 `import`。
+- **`apt` 套件管理**：`apt update`、`search`、`install`（自動裝相依套件）、`upgrade`、`remove`。套件庫在本專案的 `packages/` 資料夾。
+- **SSH 伺服器**：互動式 shell、遠端執行指令、`scp`、`sftp`，加密用 curve25519、AES-CTR、HMAC-SHA256，主機金鑰是 ECDSA。
+- **FTP 伺服器**：被動模式、port 21，FileZilla 或檔案總管都能連。
+- **瀏覽器終端機與檔案管理**：`http://板子IP/term` 和 `/files`。
+- **四種 flash 大小的韌體**：1、2、4、16 MB。
 
 ## 0.2.0 "sapling" 新功能
 
@@ -91,12 +115,15 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 
 ## 1. 硬體與韌體檔
 
-| 板子 | 韌體檔 | 內容 |
-|---|---|---|
-| NodeMCU、Wemos D1 mini 等 **4 MB** 板子 | `firmware/liftcate-0.2.0-nodemcu-4M.bin`（657 KB） | 全部功能 |
-| ESP-01 / ESP-01S 等 **1 MB** 板子 | `firmware/liftcate-0.2.0-lite-1M.bin`（537 KB） | 沒有 HTTPS／`ai`／mDNS，檔案系統 64 KB |
+| Flash | 板子 | 韌體檔 | 檔案系統 | 內容 |
+|---|---|---|---|---|
+| **4 MB** | NodeMCU、Wemos D1 mini、大部分 ESP-12E/F | `firmware/liftcate-0.3.0-nodemcu-4M.bin` | 2 MB | 全部功能 |
+| **16 MB** | Wemos D1 mini Pro | `firmware/liftcate-0.3.0-d1minipro-16M.bin` | 14 MB | 全部功能 |
+| **2 MB** | ESP-WROOM-02、部分 ESP-12 模組 | `firmware/liftcate-0.3.0-generic-2M.bin` | 256 KB | 全部功能（DOUT 模式） |
+| **1 MB** | ESP-01 / ESP-01S、Sonoff 等 | `firmware/liftcate-0.3.0-lite-1M.bin` | 64 KB | 沒有 HTTPS／`ai`／mDNS（DOUT 模式） |
 
-> 精簡版因為 1 MB 空間不夠放兩份韌體，**不能用 OTA 更新**，只能接線燒錄。
+- 不知道板子的 flash 多大？執行 `python -m esptool --port COM3 flash_id`，看 "Detected flash size"。
+- 1 MB 精簡版因為空間不夠放兩份韌體，**不能用 OTA 更新**，只能接線燒錄。
 
 ## 2. 燒錄
 
@@ -104,13 +131,13 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 
 ```powershell
 pip install esptool
-python -m esptool --port COM3 write_flash 0x0 firmware\liftcate-0.2.0-nodemcu-4M.bin
+python -m esptool --port COM3 write_flash 0x0 firmware\liftcate-0.3.0-nodemcu-4M.bin
 ```
 
 - `COM3` 換成你的序列埠，可以在「裝置管理員 → 連接埠 (COM 和 LPT)」查到。找不到的話，先裝 CH340 或 CP2102 驅動。
 - 韌體也可以從 [Releases](https://github.com/RSMN574/liftcate/releases/latest) 下載。
-- 從 0.1.0 升級時，檔案系統裡原本的檔案（密碼、WiFi 設定、腳本）都會保留。
-- 已經在跑 0.1.0 的板子，也可以用 Arduino IDE 的網路連接埠升級（OTA 密碼 `liftcate`）。
+- 從舊版升級時，檔案系統裡原本的檔案（密碼、WiFi 設定、腳本）都會保留。
+- 已經在跑舊版的 2、4、16 MB 板子，可以用 `ota`、瀏覽器 `/update` 或 Arduino IDE 的網路連接埠升級（OTA 密碼 `liftcate`）。
 
 ### 方法 B：Arduino IDE
 
@@ -119,6 +146,8 @@ python -m esptool --port COM3 write_flash 0x0 firmware\liftcate-0.2.0-nodemcu-4M
 3. 打開 `liftcate.ino`，資料夾名稱必須是 `liftcate`。
 4. 選擇開發板與設定：
    - 4 MB 板子：開發板選 **NodeMCU 1.0**，Flash Size 選 **4MB (FS:2MB OTA:~1019KB)**，lwIP Variant 選 **v2 Lower Memory (no features)**。
+   - 16 MB 板子：開發板選 **LOLIN(WEMOS) D1 mini Pro**，Flash Size 選 **16MB (FS:14MB OTA:~1019KB)**。
+   - 2 MB 板子：開發板選 **Generic ESP8266 Module**，Flash Mode 選 **DOUT**，Flash Size 選 **2MB (FS:256KB OTA:~896KB)**。
    - 1 MB 板子（ESP-01）：開發板選 **Generic ESP8266 Module**，Flash Size 選 **1MB (FS:64KB OTA:~470KB)**，並把 `lc_config.h` 裡的 `LC_WITH_TLS` 和 `LC_WITH_MDNS` 改成 0。
 5. 上傳。
 
@@ -126,6 +155,8 @@ python -m esptool --port COM3 write_flash 0x0 firmware\liftcate-0.2.0-nodemcu-4M
 
 ```bash
 pio run -e nodemcuv2 -t upload     # 4 MB 完整版
+pio run -e d1minipro16m -t upload  # 16 MB
+pio run -e generic2m -t upload     # 2 MB
 pio run -e lite1m -t upload        # 1 MB 精簡版
 ```
 
@@ -138,7 +169,11 @@ pio run -e lite1m -t upload        # 1 MB 精簡版
 3. **立刻改密碼**：`passwd 你的新密碼`
 4. 連上 WiFi：`wifi connect "我家WiFi" 密碼`。設定會存起來，之後開機自動連線。
    - 30 秒內連不上時，會自己開熱點 `liftcate-XXXXXX`（密碼 `liftcate`）。連上熱點後，裝置的 IP 是 `192.168.4.1`。
-5. 從電腦登入：`telnet 板子的IP`，或用 `telnet liftcate.local`。
+5. 從電腦登入，任選一種：
+   - `ssh root@liftcate.local`（Windows 10 以上內建 ssh）
+   - 瀏覽器開 `http://liftcate.local/term`
+   - `telnet liftcate.local`
+   - 找不到 `liftcate.local` 時，改用板子的 IP（`ifconfig` 可以查）。
 
 ## 4. 多工
 
@@ -199,13 +234,37 @@ with open('/tmp/log.txt', 'a') as f:
 print(os.popen('uptime').read())         # 執行 shell 指令並取得輸出
 ```
 
+```python
+import json, re
+from collections import Counter
+
+class Sensor:
+    def __init__(self, name):
+        self.name = name
+        self.values = []
+    def add(self, v):
+        self.values.append(v)
+        return self
+    @property
+    def avg(self):
+        return sum(self.values) / len(self.values)
+
+s = Sensor('room').add(24).add(26)
+print(s.avg, json.dumps({'name': s.name, 'avg': s.avg}))
+print(Counter('hello world').most_common(2))
+print(re.findall(r'\d+', 'pin 4 and pin 12'))
+squares = (x * x for x in range(5))       # generator
+print(sorted(squares, key=lambda v: -v))
+```
+
 **支援的語法**：
-- 型別：int、float（32 位元）、str（中文長度正確）、list、tuple、dict、None、bool。
-- 運算：`+ - * / // % **`、位元運算、比較、`and/or/not`、`in`、`x if c else y`、切片 `a[1:3]`。
+- 型別：int、float（32 位元）、str（中文長度正確）、list、tuple、dict、set、None、bool。
+- 運算：`+ - * / // % **`、位元運算、比較（可串接 `0 < x < 10`）、`and/or/not`、`in`、`x if c else y`、切片 `a[::2]`。
 - 字串格式：f-string、`%` 與 `.format()`。
-- 流程控制：`if/elif/else`、`while`、`for`、`break/continue`。
-- 函式：`def`（可用預設值和關鍵字參數）、`global`、`return`。
-- 其他：`try/except/raise`、`assert`、`with`、`del`、`import`、list comprehension、多重指定 `a, b = b, a`。
+- 流程控制：`if/elif/else`、`while`、`for`、`break/continue`、`for…else`。
+- 函式：`def`（預設值、關鍵字參數、`*args`、`**kwargs`、keyword-only）、`lambda`、closure、`global`、`nonlocal`、decorator、generator（`yield`、`yield from`）。
+- 類別：`class`、繼承、`super()`、`__init__`、`__str__`、`__eq__`、`__len__`、`__iter__`、`__next__`、`__getitem__`、`__contains__`、`__bool__` 等、`@property`、`@staticmethod`、`@classmethod`。
+- 其他：`try/except/else/finally/raise`、自訂例外、`assert`、`with`、`del`、`import`、list/dict/set comprehension、多重指定與星號解包 `a, *rest = xs`。
 
 **內建函式**：
 - 一般：`print input len str int float bool range abs min max sum sorted reversed enumerate zip list tuple dict ord chr round hex bin any all divmod pow repr type open exit`。
@@ -221,10 +280,59 @@ print(os.popen('uptime').read())         # 執行 shell 指令並取得輸出
 | `os` | `system`、`popen`、`listdir`、`getenv`、`remove`、`mkdir`、`getcwd` |
 | `sys` | `argv`、`exit` |
 | `gpio` | `mode`、`write`、`read`、`adc`、`pwm`、`led` |
+| `json` | `loads`、`dumps`（可縮排）、`load`、`dump` |
+| `re` | `match`、`search`、`findall`、`sub`、`split`、`compile`、群組與具名群組、旗標 |
+| `collections` | `Counter`、`defaultdict`、`namedtuple`、`deque`、`OrderedDict` |
+| `string`、`os.path`、`base64`、`gc` | 常用函式 |
+| `requests` | `get`、`post`、`put`、`delete`，回應有 `.status_code`、`.text`、`.json()` |
 
-**不支援**：class、lambda、generator、`*args`、set。
+自己寫的模組放在 `/lib/名稱.py`，就能用 `import 名稱` 載入。
 
-## 7. 用 C++ 寫程式
+**不支援**：`async`、`match`、內建型別的多重繼承，以及上面以外的標準函式庫。
+
+## 7. 套件管理（apt）
+
+```sh
+apt update                 # 下載套件清單
+apt search json            # 搜尋
+apt install todo           # 會自動一起裝相依的 pyutils
+todo add "幫植物澆水"
+apt list --installed
+apt upgrade                # 更新已安裝的套件
+apt remove todo
+```
+
+- 預設套件庫是本專案的 [`packages/`](packages) 資料夾，設定在 `/etc/apt/sources.list`。
+- 目前有：`cowsay`、`fortune`、`greet`、`jsonpp`、`pyutils`、`sysinfo`、`todo`、`weather`。
+- 套件就是一個文字檔：開頭是 `Package:`、`Version:`、`Description:`、`Depends:`，後面接 `=== /檔案路徑` 區塊。
+- `apt install ./我的套件.pkg` 可以裝本機檔案。
+- 想做自己的套件庫：把 `.pkg` 放進資料夾，執行 `python3 packages/mkindex.py`，再把網址加進 `sources.list`。歡迎發 pull request 分享套件。
+
+## 8. SSH、scp、sftp、FTP
+
+```sh
+ssh root@liftcate.local                    # 互動式 shell
+ssh root@liftcate.local 'df; free'         # 遠端執行指令
+scp notes.txt root@liftcate.local:/root/   # 傳檔到板子
+scp root@liftcate.local:/etc/motd .        # 從板子下載
+sftp root@liftcate.local                   # get / put / ls / mkdir / rm / rename
+ftp liftcate.local                         # 也可以用 FileZilla（被動模式、port 21）
+```
+
+- 第一次開機時板子會產生 SSH 主機金鑰。`dmesg | grep sshd` 可以看到指紋，第一次連線時請核對。
+- 帳號密碼跟序列埠登入一樣。
+- SSH 和 FTP 一次各服務一個連線。
+- Windows 可以用內建的 `ssh`/`scp`，或 WinSCP、FileZilla。
+
+## 9. 瀏覽器終端機與檔案管理
+
+開 `http://liftcate.local/`（或板子 IP），用板子上的帳號登入：
+
+- `/term`：完整的 shell，手機上也有 Ctrl-C、Ctrl-Z、Tab、上一筆的按鈕。
+- `/files`（限 root）：瀏覽、上傳、下載、預覽、刪除、建資料夾。
+- `/var/www` 裡的東西會變成網頁，圖片也可以，例如 `wget -O /var/www/cat.jpg 圖片網址`，再開 `http://板子IP/cat.jpg`。
+
+## 10. 用 C++ 寫程式
 
 板子上沒辦法編譯 C++，所以 C++ 程式要和系統一起編譯進韌體。
 
@@ -244,7 +352,7 @@ LC_APP(hello, "print a greeting") {
 
 需要等待時，請用 `lcSleep(毫秒)` 取代 `delay()`。這樣其他工作才能繼續執行，而且在使用者按 `Ctrl-C` 時會回傳 false。輸入 `apps` 可以列出編進去的 C++ 程式。
 
-## 8. AI 指令（Claude）
+## 11. AI 指令（Claude）
 
 1. 到 https://console.anthropic.com 申請 API key。
 2. 用 root 登入後執行：`echo key=sk-ant-你的key > /etc/ai.conf`
@@ -266,7 +374,7 @@ ai config                        # 查看目前設定
 - **時間要正確**：憑證檢查需要正確的時間，連上 WiFi 後 ntpd 會自動校時。如果還是連不上，可以加 `-k` 跳過憑證檢查。
 - **安全提醒**：`/etc/ai.conf` 裡的 key 其他使用者也讀得到，不要在共用的板子上放 key。
 
-## 9. OTA 無線更新（4 MB 板子）
+## 12. OTA 無線更新（2 MB 以上的板子）
 
 | 方法 | 怎麼做 |
 |---|---|
@@ -276,24 +384,26 @@ ai config                        # 查看目前設定
 
 從電腦提供韌體檔最簡單的方法是在韌體所在的資料夾執行 `python -m http.server 8000`。
 
-## 10. 網頁伺服器
+## 13. 網頁伺服器
 
 `httpd` 預設開啟，會把 `/var/www` 裡的檔案放到 `http://板子IP/`。不需要的話，可以用 `service httpd stop` 關掉來省記憶體。
 
-## 11. 縮小體積與功能開關
+## 14. 縮小體積與功能開關
 
 `lc_config.h` 可以關掉不需要的功能：
 
 | 開關 | 功能 | 約佔 flash |
 |---|---|---|
 | `LC_WITH_TLS` | HTTPS 與 `ai` | 110 KB |
-| `LC_WITH_HTTPD` | 網頁伺服器 | 25 KB |
+| `LC_WITH_HTTPD` | 網頁伺服器、瀏覽器終端機、檔案管理 | 25 KB |
+| `LC_WITH_SSHD` | SSH、scp、sftp | 25 KB |
+| `LC_WITH_FTPD` | FTP | 8 KB |
 | `LC_WITH_MDNS` | mDNS | 25 KB |
 | `LC_WITH_OTA` | Arduino OTA | 15 KB |
 
 0.2.0 也改用 lwIP 的低記憶體版本，又省了約 10 KB。
 
-## 12. 檔案系統配置
+## 15. 檔案系統配置
 
 ```
 /bin            自己寫的腳本與 Python 程式（可以直接用檔名執行）
@@ -308,14 +418,15 @@ ai config                        # 查看目前設定
 /root  /home/<user>  /tmp  /var/log
 ```
 
-## 13. 安全注意事項
+## 16. 安全注意事項
 
 - 一定要改掉預設的 root 密碼。
-- Telnet 和 HTTP 都不加密，只能在信任的區域網路上使用。
+- Telnet、FTP、HTTP（包含瀏覽器終端機）都不加密，只能在信任的區域網路上使用。能用 SSH／scp／sftp 就用它們，不用的服務可以關掉：`service ftpd stop`、`service telnetd stop`。
+- 第一次 SSH 連線時，請用 `dmesg | grep sshd` 核對主機金鑰指紋。
 - OTA 與熱點密碼寫在 `lc_net.cpp` 的 `AP_PASSWORD`，正式使用前請改掉再自己編譯。
 - 網頁上傳韌體需要 root 帳密。
 
-## 14. 原始碼結構
+## 17. 原始碼結構
 
 | 檔案 | 內容 |
 |---|---|
@@ -328,12 +439,17 @@ ai config                        # 查看目前設定
 | `lc_procfs.cpp` | `/proc` 與 `/dev` |
 | `lc_cron.cpp` | crond |
 | `lc_net.*` | WiFi、telnetd、ntpd、mDNS、OTA、httpd、TLS |
+| `lc_web.cpp` | 瀏覽器終端機與檔案管理 |
+| `lc_ssh.cpp` | SSH 伺服器、scp、sftp |
+| `lc_ftp.cpp` | FTP 伺服器 |
+| `lc_apt.cpp`、`packages/` | 套件管理與套件庫 |
 | `lc_ai.cpp` | `ai` 指令 |
 | `lc_app.h`、`app_*.cpp` | C++ 程式介面與範例 |
 | `lc_config.h` | 功能開關 |
 
 ## 版本
 
+- 0.3.0 "grove"：Python class／generator／json／re、apt、SSH／scp／sftp、FTP、瀏覽器終端機與檔案管理、1／2／4／16 MB 韌體
 - 0.2.0 "sapling"：多工、POSIX shell、Python、C++ 程式、AI、OTA、精簡版
 - 0.1.0 "sprout"：第一版
 

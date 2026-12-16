@@ -14,7 +14,7 @@
   <b>English</b> · <a href="README.zh-TW.md">繁體中文</a>
 </p>
 
-**liftcate** turns a $2 ESP8266 board into a little Unix machine. Log in over USB serial or telnet and you get a POSIX-style shell with 100+ commands, real background jobs, `ps`/`top`/`kill`, cron, a `/proc` filesystem, a built-in mini **Python**, C++ apps, over-the-air updates and an `ai` command that talks to Claude.
+**liftcate** turns a $2 ESP8266 board into a little Unix machine. Log in over USB serial, telnet, **SSH** or a **browser terminal** and you get a POSIX-style shell with 100+ commands, real background jobs, `ps`/`top`/`kill`, cron, a `/proc` filesystem, a built-in mini **Python** with classes and generators, an **`apt`** package manager, **scp/sftp/FTP** file transfer, C++ apps, over-the-air updates and an `ai` command that talks to Claude.
 
 <p align="center">
   <img src="docs/img/hero.svg" alt="Logging in and running liftfetch" width="720">
@@ -28,14 +28,18 @@
 |---|---|
 | 🐚 **POSIX-ish shell (`lsh`)** | pipes, redirects, `&&` `\|\|`, `if/while/for`, `$(( ))`, `$( )`, globbing, scripts with `$1 $# $?`, Tab completion, history |
 | ⚙️ **Multitasking** | cooperative scheduler, `cmd &`, `jobs/fg/bg`, Ctrl-C / Ctrl-Z, `ps`, `top` with CPU %, `kill`, `cron` |
-| 🐍 **Mini Python (`lpy`)** | compiler + bytecode VM: functions, lists, dicts, f-strings, try/except, comprehensions, `time/math/random/os/sys/gpio` |
+| 🐍 **Mini Python (`lpy`)** | compiler + bytecode VM: classes and inheritance, closures, lambdas, generators, decorators, sets, `*args/**kwargs`, comprehensions, f-strings, plus `json`, `re`, `collections`, `math`, `random`, `os`, `time`, `base64`, `gpio` and more |
+| 📦 **`apt` packages** | `apt update`, `apt search`, `apt install cowsay` with dependencies, `apt upgrade`, `apt remove`, from a package repo on GitHub |
+| 🔐 **SSH, scp, sftp** | `ssh root@liftcate.local`, `scp file root@board:/tmp/`, `sftp`, remote commands; curve25519 + AES-CTR + HMAC-SHA256 with an ECDSA host key |
+| 📂 **FTP server** | passive-mode FTP on port 21 for FileZilla, Windows Explorer or `ftp` |
+| 🖥️ **Browser terminal and file manager** | `http://<board>/term` is a full shell in the browser; `/files` uploads, downloads, previews and deletes files |
 | 🧩 **C++ apps** | drop an `app_*.cpp` next to the sketch and it becomes a new command |
 | 🤖 **`ai` command** | ask Claude from the shell, answers stream in live; pipe logs into it: `dmesg \| ai "anything wrong?"` |
-| 📡 **Networking** | WiFi + AP fallback, telnetd, httpd serving `/var/www`, `wget`/`curl`, `ping`, NTP, mDNS (`liftcate.local`), HTTPS with certificate checks |
+| 📡 **Networking** | WiFi + AP fallback, telnetd, sshd, ftpd, httpd serving `/var/www` (HTML, images, CSS, JS), `wget`/`curl`, `ping`, NTP, mDNS (`liftcate.local`), HTTPS with certificate checks |
 | 🔄 **OTA updates** | `ota <url>`, browser upload at `/update`, or Arduino IDE network port |
 | 👥 **Multi-user** | `/etc/passwd` with hashed passwords, `useradd`, `su`, `passwd` |
 | 📁 **Filesystem** | LittleFS root with `/etc /bin /root /home /tmp /var` plus `/proc` (`cpuinfo`, `meminfo`, `loadavg`, `<pid>/status`) |
-| 🪶 **Small** | 657 KB full build; a 537 KB lite build fits 1 MB boards such as the ESP-01 |
+| 🪶 **Small** | builds for 1, 2, 4 and 16 MB flash; the full build is 772 KB and the lite build fits 1 MB boards such as the ESP-01 |
 
 ## 📸 Screenshots
 
@@ -53,6 +57,14 @@ All screenshots are real sessions captured from liftcate running in the ESP8266 
 
 <img src="docs/img/system.svg" alt="ls, df, /proc/meminfo, apps" width="720">
 
+**Browser terminal (`/term`).** The same shell as telnet and SSH, in any browser on your network.
+
+<img src="docs/img/web-term.png" alt="Browser terminal running liftfetch and Python" width="720">
+
+**File manager (`/files`).** Upload, download, preview and delete files on the board.
+
+<img src="docs/img/web-files.png" alt="Browser file manager showing /etc" width="720">
+
 <details>
 <summary><b>All built-in commands (<code>help</code>)</b></summary>
 
@@ -69,16 +81,20 @@ All screenshots are real sessions captured from liftcate running in the ESP8266 
 
 Download from the [latest release](https://github.com/RSMN574/liftcate/releases/latest) or the [`firmware/`](firmware) folder.
 
-| Board | File | What's in it |
-|---|---|---|
-| NodeMCU, Wemos D1 mini and other **4 MB** boards | `liftcate-0.2.0-nodemcu-4M.bin` | everything |
-| ESP-01 / ESP-01S and other **1 MB** boards | `liftcate-0.2.0-lite-1M.bin` | no HTTPS / `ai` / mDNS, 64 KB filesystem, no OTA |
+| Flash | Boards | File | Filesystem | What's in it |
+|---|---|---|---|---|
+| **4 MB** | NodeMCU, Wemos D1 mini, most ESP-12E/F | `liftcate-0.3.0-nodemcu-4M.bin` | 2 MB | everything |
+| **16 MB** | Wemos D1 mini Pro | `liftcate-0.3.0-d1minipro-16M.bin` | 14 MB | everything |
+| **2 MB** | ESP-WROOM-02, some ESP-12 modules | `liftcate-0.3.0-generic-2M.bin` | 256 KB | everything (DOUT flash mode) |
+| **1 MB** | ESP-01 / ESP-01S, Sonoff and other 1 MB modules | `liftcate-0.3.0-lite-1M.bin` | 64 KB | no HTTPS / `ai` / mDNS, no OTA (DOUT flash mode) |
+
+Not sure how much flash your board has? Run `python -m esptool --port COM3 flash_id` and look at "Detected flash size".
 
 ### 2. Flash it
 
 ```bash
 pip install esptool
-python -m esptool --port COM3 write_flash 0x0 liftcate-0.2.0-nodemcu-4M.bin
+python -m esptool --port COM3 write_flash 0x0 liftcate-0.3.0-nodemcu-4M.bin
 ```
 
 Replace `COM3` with your serial port (`/dev/ttyUSB0` on Linux, `/dev/cu.usbserial-*` on macOS). If no port shows up, install the CH340 or CP2102 driver.
@@ -88,7 +104,7 @@ Replace `COM3` with your serial port (`/dev/ttyUSB0` on Linux, `/dev/cu.usbseria
 1. Open a serial terminal at **115200** baud.
 2. Log in as **root** with password **liftcate**, then **change it right away**: `passwd <new password>`.
 3. Join WiFi: `wifi connect "MyWiFi" <password>`. The setting is saved. If it can't connect within 30 seconds, the board starts its own access point `liftcate-XXXXXX` (password `liftcate`, board IP `192.168.4.1`).
-4. From your computer: `telnet <board-ip>` or `telnet liftcate.local`.
+4. From your computer: `ssh root@liftcate.local` (or `ssh root@<board-ip>`), `telnet liftcate.local`, or open `http://liftcate.local/term` in a browser.
 
 ### Build from source
 
@@ -102,7 +118,7 @@ arduino-cli core install esp8266:esp8266@3.1.2 \
 arduino-cli compile -b esp8266:esp8266:nodemcuv2:eesz=4M2M,ip=lm2n --output-dir build .
 ```
 
-**PlatformIO:** `pio run -e nodemcuv2 -t upload` (or `-e lite1m`).
+**PlatformIO:** `pio run -e nodemcuv2 -t upload` (or `-e d1minipro16m`, `-e generic2m`, `-e lite1m`).
 
 ## 🧭 Tour
 
@@ -131,10 +147,42 @@ ota http://192.168.1.10:8000/liftcate.bin
 
 Run `python file.py`, `python -c '...'`, or put a `#!/bin/python` script in `/bin` and call it by name. Programs are compiled to bytecode and run as normal jobs, so they can go to the background.
 
-- **Types:** int, float (32-bit), str (UTF-8 aware), list, tuple, dict, bool, None
-- **Syntax:** `def` with defaults and keyword args, `global`, `if/elif/else`, `while`, `for`, `try/except/raise`, `with`, `assert`, `del`, list comprehensions, slicing, f-strings, `%` and `.format()`
-- **Modules:** `time`, `math`, `random`, `os` (`system`, `popen`, `listdir`, `getenv`…), `sys`, `gpio` (`mode`, `write`, `read`, `adc`, `pwm`, `led`)
-- **Not supported:** classes, lambdas, generators, `*args`, sets
+- **Types:** int, float (32-bit), str (UTF-8 aware), list, tuple, dict, set, bool, None, bytes-like `encode()/decode()`
+- **Syntax:** `class` with inheritance, `super()`, dunder methods (`__init__`, `__str__`, `__eq__`, `__len__`, `__iter__`, `__next__`, `__getitem__`, `__bool__`…), `@property`, `@staticmethod`, `@classmethod`, decorators, closures with `nonlocal`, `lambda`, generators with `yield` and `yield from`, `*args` / `**kwargs`, keyword-only args, starred assignment (`a, *rest = xs`), list/dict/set comprehensions, slicing with steps, chained comparisons, `try/except/else/finally`, custom exceptions, `for…else`, `with`, f-strings, `%` and `.format()`
+- **Modules:** `json`, `re` (match, search, findall, sub, split, groups, flags), `collections` (`Counter`, `defaultdict`, `namedtuple`, `deque`), `math`, `random`, `string`, `time`, `os` and `os.path`, `sys`, `base64`, `gc`, `requests` (`get`, `post`, `.json()`), `gpio` (`mode`, `write`, `read`, `adc`, `pwm`, `led`)
+- **Your own modules:** put `mylib.py` in `/lib` and `import mylib`
+- **Not supported:** `async`, `match`, multiple inheritance from built-in types, most of the standard library beyond the modules above
+
+### Packages (`apt`)
+
+```sh
+apt update                 # download the package list
+apt search json            # find packages
+apt install todo           # installs pyutils too (dependency)
+todo add "water the plants"
+apt list --installed
+apt upgrade                # update installed packages
+apt remove todo
+```
+
+The default repository is the [`packages/`](packages) folder of this repo, set in `/etc/apt/sources.list`. A package is one text file: a header (`Package:`, `Version:`, `Description:`, `Depends:`) followed by `=== /path/of/file` sections. `apt install ./mything.pkg` installs a local file. To publish your own repo, put `.pkg` files in a folder, run `python3 packages/mkindex.py`, and add the folder's URL to `sources.list`.
+
+### SSH, scp, sftp and FTP
+
+```sh
+ssh root@liftcate.local                    # interactive shell
+ssh root@liftcate.local 'df; free'         # run a command
+scp notes.txt root@liftcate.local:/root/   # copy to the board
+scp root@liftcate.local:/etc/motd .        # copy from the board
+sftp root@liftcate.local                   # get / put / ls / mkdir / rm / rename
+ftp liftcate.local                         # or FileZilla, passive mode, port 21
+```
+
+The board makes its SSH host key on first boot. `dmesg | grep sshd` shows its fingerprint so you can check it the first time you connect. Logins use the same users and passwords as the console. The board handles one SSH and one FTP client at a time.
+
+### Browser terminal and file manager
+
+Open `http://liftcate.local/` (or the board IP) and log in with a board user. `/term` is a full shell, with Ctrl-C, Ctrl-Z, Tab and history buttons for phones. `/files` (root only) lets you browse, upload, download, preview and delete files. Anything you put in `/var/www`, such as `wget -O /var/www/cat.jpg <url>`, is served as a web page or image.
 
 ### C++ apps
 
@@ -165,14 +213,17 @@ Turn features off in `lc_config.h` to save flash:
 | Flag | Feature | Flash |
 |---|---|---|
 | `LC_WITH_TLS` | HTTPS and `ai` | ~110 KB |
-| `LC_WITH_HTTPD` | web server and `/update` page | ~25 KB |
+| `LC_WITH_HTTPD` | web server, browser terminal, file manager and `/update` page | ~25 KB |
+| `LC_WITH_SSHD` | SSH server with scp and sftp | ~25 KB |
+| `LC_WITH_FTPD` | FTP server | ~8 KB |
 | `LC_WITH_MDNS` | `name.local` | ~25 KB |
 | `LC_WITH_OTA` | Arduino OTA | ~15 KB |
 
 ## 🔐 Security notes
 
 - Change the default root password right after the first boot.
-- Telnet and HTTP are not encrypted. Only use them on a network you trust.
+- Telnet, FTP and HTTP (including the browser terminal) are not encrypted. Use SSH, scp or sftp when you can, and only use the others on a network you trust. Turn off what you don't use: `service ftpd stop`, `service telnetd stop`.
+- Check the SSH host key fingerprint (`dmesg | grep sshd`) the first time you connect.
 - The OTA and access point password is `AP_PASSWORD` in `lc_net.cpp`. Change it and build your own firmware before real use.
 
 ## 🗂️ Source layout
@@ -187,6 +238,10 @@ Turn features off in `lc_config.h` to save flash:
 | `lc_cmds*.cpp` | built-in commands |
 | `lc_procfs.cpp` | `/proc` and `/dev` |
 | `lc_net.*` | WiFi, telnetd, ntpd, mDNS, OTA, httpd, TLS |
+| `lc_web.cpp` | browser terminal and file manager |
+| `lc_ssh.cpp` | SSH server, scp and sftp |
+| `lc_ftp.cpp` | FTP server |
+| `lc_apt.cpp`, `packages/` | package manager and the package repo |
 | `lc_ai.cpp` | `ai` command |
 | `lc_app.h`, `app_*.cpp` | C++ app API and examples |
 | `lc_config.h` | feature flags |
@@ -195,13 +250,16 @@ Turn features off in `lc_config.h` to save flash:
 
 - [ ] Test reports from more boards (ESP-01, Wemos D1 mini, Sonoff…)
 - [ ] MQTT client command
-- [ ] `lpy` classes and lambdas
-- [ ] SSH-like encrypted login
+- [ ] SSH public-key login
+- [ ] More `apt` packages (send yours as a pull request)
+- [x] `lpy` classes, lambdas and generators (0.3.0)
+- [x] SSH, scp and sftp (0.3.0)
 
 Ideas and pull requests are welcome. Please open an [issue](https://github.com/RSMN574/liftcate/issues) first for bigger changes.
 
 ## Versions
 
+- **0.3.0 "grove"**: Python classes/closures/generators and `json`/`re`/`collections`, `apt`, SSH/scp/sftp, FTP, browser terminal and file manager, 1/2/4/16 MB builds
 - **0.2.0 "sapling"**: multitasking, POSIX shell, Python, C++ apps, `ai`, OTA, lite build
 - **0.1.0 "sprout"**: first release
 

@@ -27,18 +27,17 @@ jobs:
           arduino-cli core update-index --additional-urls https://arduino.esp8266.com/stable/package_esp8266com_index.json
           arduino-cli core install esp8266:esp8266@3.1.2 --additional-urls https://arduino.esp8266.com/stable/package_esp8266com_index.json
 
-      - name: Build full firmware (4 MB boards)
+      - name: Build firmware for each flash size
         run: |
-          arduino-cli compile -b esp8266:esp8266:nodemcuv2:eesz=4M2M,ip=lm2n \
-            --output-dir build/full liftcate
-          cp build/full/liftcate.ino.bin liftcate-nodemcu-4M.bin
-
-      - name: Build lite firmware (1 MB boards)
-        run: |
-          arduino-cli compile -b esp8266:esp8266:generic:eesz=1M64,ip=lm2n \
-            --build-property "compiler.cpp.extra_flags=-DLC_WITH_TLS=0 -DLC_WITH_MDNS=0" \
-            --output-dir build/lite liftcate
-          cp build/lite/liftcate.ino.bin liftcate-lite-1M.bin
+          build() {  # name fqbn extra-flags
+            arduino-cli compile -b "$2" --build-property "compiler.cpp.extra_flags=$3" \
+              --output-dir "build/$1" liftcate
+            cp "build/$1/liftcate.ino.bin" "liftcate-$1.bin"
+          }
+          build nodemcu-4M   esp8266:esp8266:nodemcuv2:eesz=4M2M,ip=lm2n ""
+          build d1minipro-16M esp8266:esp8266:d1_mini_pro:eesz=16M14M,ip=lm2n ""
+          build generic-2M   esp8266:esp8266:generic:eesz=2M256,FlashMode=dout,ip=lm2n ""
+          build lite-1M      esp8266:esp8266:generic:eesz=1M64,FlashMode=dout,ip=lm2n "-DLC_WITH_TLS=0 -DLC_WITH_MDNS=0"
 
       - name: Sizes
         run: ls -l *.bin && sha256sum *.bin | tee SHA256SUMS
@@ -47,8 +46,7 @@ jobs:
         with:
           name: liftcate-firmware
           path: |
-            liftcate-nodemcu-4M.bin
-            liftcate-lite-1M.bin
+            liftcate-*.bin
             SHA256SUMS
 
       - name: Attach to release
@@ -58,6 +56,5 @@ jobs:
           name: liftcate ${{ github.ref_name }}
           body_path: liftcate/.github/release-notes/${{ github.ref_name }}.md
           files: |
-            liftcate-nodemcu-4M.bin
-            liftcate-lite-1M.bin
+            liftcate-*.bin
             SHA256SUMS

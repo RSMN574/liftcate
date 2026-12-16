@@ -1,0 +1,18 @@
+Package: sysinfo
+Version: 1.0
+Description: memory, flash and uptime summary in a table
+Depends: pyutils
+=== /bin/sysinfo
+#!/bin/python
+import os, gc
+from pyutils import table, human_size
+def proc(name):
+    try:
+        return open("/proc/" + name).read().strip()
+    except Exception:
+        return "?"
+rows = [["heap free", human_size(gc.mem_free())],
+        ["uptime", proc("uptime").split(" ")[0] + " s"],
+        ["load", proc("loadavg")],
+        ["version", proc("version")]]
+print(table(rows, ["item", "value"]))

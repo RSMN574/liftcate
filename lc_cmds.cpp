@@ -844,6 +844,7 @@ int cmd_base64(ARGS); int cmd_cal(ARGS);
 int cmd_ifconfig(ARGS); int cmd_wifi(ARGS); int cmd_nslookup(ARGS); int cmd_ping(ARGS); int cmd_wget(ARGS);
 int cmd_curl(ARGS); int cmd_ota(ARGS); int cmd_gpio(ARGS); int cmd_adc(ARGS); int cmd_led(ARGS);
 int cmd_ai(ARGS); int cmd_httpd(ARGS);
+int cmd_apt(ARGS);  // lc_apt.cpp
 static int cmd_help(ARGS);
 static int cmd_apps(ARGS);
 static int cmd_noop(ARGS) { return 0; }  // keywords handled by the interpreter
@@ -889,7 +890,7 @@ const Command commands[] = {
   {"userdel", cmd_userdel}, {"su", cmd_su},
   {"ifconfig", cmd_ifconfig}, {"ip", cmd_ifconfig}, {"wifi", cmd_wifi}, {"nslookup", cmd_nslookup},
   {"ping", cmd_ping}, {"wget", cmd_wget}, {"curl", cmd_curl}, {"httpd", cmd_httpd}, {"ota", cmd_ota},
-  {"ai", cmd_ai},
+  {"ai", cmd_ai}, {"apt", cmd_apt}, {"apt-get", cmd_apt},
   {"gpio", cmd_gpio}, {"adc", cmd_adc}, {"led", cmd_led},
   {"mkfs", cmd_mkfs}, {"reboot", cmd_reboot}, {"poweroff", cmd_poweroff}, {"liftfetch", cmd_liftfetch},
   {"apps", cmd_apps}, {"exit", cmd_exit}, {"logout", cmd_exit},
@@ -908,6 +909,7 @@ static const char HELP[] PROGMEM =
   "users      whoami id who passwd useradd userdel su\n"
   "network    ifconfig wifi nslookup ping wget curl httpd ota ai\n"
   "hardware   gpio adc led\n"
+  "packages   apt update | install | remove | list | search | show | upgrade\n"
   "programs   python <file.py>   apps (C++ programs built into the firmware)\n"
   "\n"
   "lsh syntax: a | b   a > f   a >> f   a < f   a; b   a && b   a || b   cmd &\n"

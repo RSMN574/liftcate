@@ -1,0 +1,14 @@
+Package: jsonpp
+Version: 1.0
+Description: pretty-print or query JSON: jsonpp file.json [key.path]
+=== /bin/jsonpp
+#!/bin/python
+import sys, json
+if len(sys.argv) < 2:
+    print("usage: jsonpp <file.json> [key.0.path]")
+    sys.exit(1)
+data = json.loads(open(sys.argv[1]).read())
+if len(sys.argv) > 2:
+    for k in sys.argv[2].split("."):
+        data = data[int(k)] if isinstance(data, list) else data[k]
+print(json.dumps(data, indent=2) if isinstance(data, (dict, list)) else data)

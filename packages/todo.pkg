@@ -1,0 +1,32 @@
+Package: todo
+Version: 1.0
+Description: a to-do list: todo add <text> | todo done <n> | todo
+Depends: pyutils
+=== /bin/todo
+#!/bin/python
+import sys, json, os
+from pyutils import load_json, save_json
+PATH = "/root/.todo.json"
+items = load_json(PATH, [])
+cmd = sys.argv[1] if len(sys.argv) > 1 else "list"
+if cmd == "add" and len(sys.argv) > 2:
+    items.append({"text": " ".join(sys.argv[2:]), "done": False})
+    save_json(PATH, items)
+    print("added #" + str(len(items)))
+elif cmd in ("done", "rm") and len(sys.argv) > 2:
+    n = int(sys.argv[2]) - 1
+    if 0 <= n < len(items):
+        if cmd == "done":
+            items[n]["done"] = True
+        else:
+            items.pop(n)
+        save_json(PATH, items)
+    else:
+        print("no item " + sys.argv[2])
+elif cmd == "clear":
+    save_json(PATH, [i for i in items if not i["done"]])
+else:
+    if not items:
+        print("nothing to do (todo add <text>)")
+    for i, it in enumerate(items, 1):
+        print(f"{i:2d}. [{'x' if it['done'] else ' '}] {it['text']}")

@@ -22,5 +22,5 @@
 #endif
 
 #define LC_MAX_PROCS   16   // process table size
-#define LC_MAX_TELNET  2    // simultaneous telnet logins
+#define LC_MAX_TELNET  3    // simultaneous telnet + web terminal logins
 #define LC_SLICE_MS    15   // max time a job may run before the scheduler switches

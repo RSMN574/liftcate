@@ -75,10 +75,13 @@ static void otaTick() { ArduinoOTA.handle(); }
 
 // ---------------- httpd: static files from /var/www + firmware upload at /update ----------------
 #if LC_WITH_HTTPD
-static ESP8266WebServer* web = nullptr;
+ESP8266WebServer* web = nullptr;
+void webSetupApps(ESP8266WebServer& w);  // lc_web.cpp: terminal + file manager
+String webContentType(const String& path);
 
-static bool webAuth() {
-  // HTTP basic auth checked against /etc/passwd (root only)
+String webUser;  // who logged in for the current request
+bool webAuth(bool rootOnly) {
+  // HTTP basic auth checked against /etc/passwd
   if (!web->hasHeader("Authorization")) { web->requestAuthentication(BASIC_AUTH, "liftcate"); return false; }
   String h = web->header("Authorization");
   if (!h.startsWith("Basic ")) { web->requestAuthentication(BASIC_AUTH, "liftcate"); return false; }
@@ -95,8 +98,8 @@ static bool webAuth() {
   }
   int c = dec.indexOf(':');
   String u = dec.substring(0, c), pw = dec.substring(c + 1);
-  if (c > 0 && u == "root" && authCheck(u, pw)) return true;
-  klog(F("httpd: failed login for /update"));
+  if (c > 0 && (u == "root" || !rootOnly) && authCheck(u, pw)) { webUser = u; return true; }
+  klog(String(F("httpd: failed login for ")) + web->uri());
   web->requestAuthentication(BASIC_AUTH, "liftcate");
   return false;
 }
@@ -112,10 +115,10 @@ static bool uploadOk = false;
 static void webStart() {
   web = new ESP8266WebServer(80);
   // the Authorization header is always collected by ESP8266WebServer
-  web->on("/update", HTTP_GET, []() { if (webAuth()) web->send_P(200, "text/html", UPDATE_PAGE); });
+  web->on("/update", HTTP_GET, []() { if (webAuth(true)) web->send_P(200, "text/html", UPDATE_PAGE); });
   web->on("/update", HTTP_POST,
     []() {
-      if (!webAuth()) return;
+      if (!webAuth(true)) return;
       web->send(200, "text/plain", uploadOk ? F("OK, rebooting into the new firmware...\n") : String(F("FAILED: ")) + Update.getErrorString() + "\n");
       if (uploadOk) { klog(F("ota: web upload done, rebooting")); delay(500); ESP.restart(); }
     },
@@ -123,7 +126,7 @@ static void webStart() {
       HTTPUpload& up = web->upload();
       if (up.status == UPLOAD_FILE_START) {
         uploadOk = false;
-        if (!webAuth()) return;
+        if (!webAuth(true)) return;
         klog(String(F("ota: web upload ")) + up.filename);
         uint32_t space = (ESP.getFreeSketchSpace() - 0x1000) & 0xFFFFF000;
         if (!Update.begin(space)) klog(F("ota: not enough space"));
@@ -134,20 +137,23 @@ static void webStart() {
       }
       yield();
     });
+  webSetupApps(*web);
   web->onNotFound([]() {
     String path = web->uri();
     if (path.endsWith("/")) path += "index.html";
     String full = "/var/www" + path;
     if (path.indexOf("..") < 0 && LittleFS.exists(full) && !fsIsDir(full)) {
       File f = LittleFS.open(full, "r");
-      String type = path.endsWith(".html") ? "text/html" : path.endsWith(".css") ? "text/css" :
-                    path.endsWith(".js") ? "application/javascript" : path.endsWith(".json") ? "application/json" : "text/plain";
-      web->streamFile(f, type);
+      web->streamFile(f, webContentType(path));
       f.close();
       return;
     }
     if (web->uri() == "/") {
-      web->send(200, "text/html", String(F("<h2>")) + shellHostname() + F(" (liftcate " LC_VERSION ")</h2><p>Put files in /var/www. Firmware update: <a href=/update>/update</a></p>"));
+      web->send(200, "text/html", String(F("<!doctype html><meta name=viewport content='width=device-width'><title>")) + shellHostname() +
+                F("</title><body style='font-family:sans-serif;max-width:36em;margin:2em auto;line-height:1.6'><h2>") + shellHostname() +
+                F(" &middot; liftcate " LC_VERSION "</h2><ul><li><a href=/term>Terminal</a> (shell in the browser)</li>"
+                  "<li><a href=/files>Files</a> (browse, upload, download, preview)</li>"
+                  "<li><a href=/update>Firmware update</a></li></ul><p>Put your own site in /var/www (index.html replaces this page).</p>"));
       return;
     }
     web->send(404, "text/plain", F("404 not found\n"));

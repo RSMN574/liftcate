@@ -46,7 +46,8 @@ void fsPopulateDefaults(bool force) {
   ensureFile("/var/www/index.html",
              "<!doctype html><meta charset=utf-8><title>liftcate</title>"
              "<h1>liftcate " LC_VERSION "</h1><p>This page is /var/www/index.html on the board.</p>"
-             "<p><a href=/update>Firmware update</a></p>\n", force);
+             "<ul><li><a href=/term>Terminal</a></li><li><a href=/files>Files</a></li>"
+             "<li><a href=/update>Firmware update</a></li></ul>\n", force);
   ensureFile("/root/hello.py",
              "# run me: python hello.py   (or in the background: python hello.py &)\n"
              "import time\n"

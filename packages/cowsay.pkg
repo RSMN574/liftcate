@@ -1,0 +1,28 @@
+Package: cowsay
+Version: 1.0
+Description: a talking cow: cowsay <text>
+=== /bin/cowsay
+#!/bin/python
+import sys
+text = " ".join(sys.argv[1:]) or "Moo!"
+lines = []
+while len(text) > 36:
+    cut = text.rfind(" ", 0, 36)
+    if cut <= 0: cut = 36
+    lines.append(text[:cut])
+    text = text[cut:].strip()
+lines.append(text)
+w = max(len(l) for l in lines)
+print(" " + "_" * (w + 2))
+if len(lines) == 1:
+    print("< " + lines[0] + " >")
+else:
+    for i, l in enumerate(lines):
+        a, b = ("/", "\\") if i == 0 else ("\\", "/") if i == len(lines) - 1 else ("|", "|")
+        print(a + " " + l.ljust(w) + " " + b)
+print(" " + "-" * (w + 2))
+print("        \\   ^__^")
+print("         \\  (oo)\\_______")
+print("            (__)\\       )\\/\\")
+print("                ||----w |")
+print("                ||     ||")

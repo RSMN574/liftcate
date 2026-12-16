@@ -1,0 +1,28 @@
+Package: fortune
+Version: 1.0
+Description: prints a random saying from /usr/share/fortune
+=== /bin/fortune
+#!/bin/python
+import random
+lines = [l.strip() for l in open("/usr/share/fortune/sayings").read().split("%") if l.strip()]
+print(random.choice(lines))
+=== /usr/share/fortune/sayings
+There is no place like 127.0.0.1
+%
+Talk is cheap. Show me the code. -- Linus Torvalds
+%
+Simplicity is prerequisite for reliability. -- Edsger Dijkstra
+%
+Premature optimization is the root of all evil. -- Donald Knuth
+%
+It works on my ESP8266.
+%
+The best way to predict the future is to invent it. -- Alan Kay
+%
+80 KB of RAM ought to be enough for anybody.
+%
+Programs must be written for people to read, and only incidentally for machines to execute. -- Harold Abelson
+%
+First, solve the problem. Then, write the code. -- John Johnson
+%
+Any sufficiently advanced technology is indistinguishable from magic. -- Arthur C. Clarke

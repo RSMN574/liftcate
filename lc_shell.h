@@ -61,6 +61,27 @@ class NullOut : public Print {
   size_t write(const uint8_t*, size_t n) override { return n; }
 };
 
+// A terminal that lives in a web browser: the page posts keystrokes and polls for output.
+class WebPipe : public Stream {
+ public:
+  String in, out;
+  unsigned long lastPoll = 0;
+  uint32_t token = 0;
+  size_t write(uint8_t c) override {
+    if (out.length() < 8192) out += (char)c;
+    return 1;
+  }
+  size_t write(const uint8_t* b, size_t n) override { for (size_t i = 0; i < n; i++) write(b[i]); return n; }
+  int available() override { return in.length(); }
+  int read() override {
+    if (!in.length()) return -1;
+    int c = (uint8_t)in[0];
+    in.remove(0, 1);
+    return c;
+  }
+  int peek() override { return in.length() ? (uint8_t)in[0] : -1; }
+};
+
 // Per-shell state: who we are and where we are. A foreground job shares its
 // terminal's context (so `cd` sticks); a background job gets its own copy.
 struct ShellCtx {
@@ -75,6 +96,8 @@ struct LcSession {
   enum State { OFF, LOGIN_USER, LOGIN_PASS, SHELL, EDIT };
   State state = OFF;
   bool telnet = false;
+  bool web = false;          // a browser terminal (pipe below)
+  WebPipe* pipe = nullptr;
   WiFiClient client;
   Stream* io = nullptr;
   TermOut term;
@@ -121,5 +144,7 @@ void envPrint(Print& out);
 void shellPrompt(LcSession& s);
 void shellBeginEdit(LcSession& s, const String& path);
 bool shellAttachTelnet(WiFiClient& c);
+int  shellAttachWeb(const String& user);   // logged-in browser terminal; returns session index or -1
+WebPipe* shellWebPipe(int idx, uint32_t token);
 String homeOf(const String& user);
 Print& consoleOut();

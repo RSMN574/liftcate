@@ -168,6 +168,11 @@ static int httpGet(ShellCtx& s, Print& out, const String& url, const String& out
   return code >= 200 && code < 400 ? 0 : 1;
 }
 
+// download url into an absolute path (used by apt)
+int netFetchFile(ShellCtx& s, Print& out, const String& url, const String& path, bool quiet, bool insecure) {
+  return httpGet(s, out, url, path, quiet, insecure);
+}
+
 int cmd_wget(ARGS) {
   String url, outFile;
   bool quiet = false, insecure = false;

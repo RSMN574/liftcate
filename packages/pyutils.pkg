@@ -1,0 +1,37 @@
+Package: pyutils
+Version: 1.0
+Description: Python helpers in /lib/pyutils.py (load_json, save_json, human_size, table)
+=== /lib/pyutils.py
+import json, os
+
+def load_json(path, default=None):
+    try:
+        return json.loads(open(path).read())
+    except Exception:
+        return default
+
+def save_json(path, data):
+    f = open(path, "w")
+    f.write(json.dumps(data))
+    f.close()
+
+def human_size(n):
+    for unit in ("B", "K", "M", "G"):
+        if n < 1024:
+            return f"{n:.0f}{unit}" if unit == "B" else f"{n:.1f}{unit}"
+        n /= 1024
+    return f"{n:.1f}T"
+
+def table(rows, header=None):
+    rows = [[str(c) for c in r] for r in rows]
+    if header:
+        rows.insert(0, [str(h) for h in header])
+    if not rows:
+        return ""
+    w = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
+    out = []
+    for n, r in enumerate(rows):
+        out.append("  ".join(c.ljust(w[i]) for i, c in enumerate(r)).rstrip())
+        if header and n == 0:
+            out.append("  ".join("-" * x for x in w))
+    return "\n".join(out)

@@ -1,0 +1,8 @@
+Package: greet
+Version: 1.0
+Description: the classic greeting, as a Python command: greet [name]
+=== /bin/greet
+#!/bin/python
+import sys
+who = sys.argv[1] if len(sys.argv) > 1 else "world"
+print(f"Hello, {who}! (from an apt package)")

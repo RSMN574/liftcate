@@ -509,9 +509,11 @@ static void loginOk(LcSession& s, const String& user) {
 static void closeSession(LcSession& s) {
   klog(String(F("logout: ")) + (s.state >= LcSession::SHELL ? s.ctx.user : String("-")) + F(" on ") + s.tty);
   if (s.fgPid) { int f = s.fgPid; s.fgPid = 0; procKill(f, 1); }
-  if (s.telnet) {
+  if (s.telnet || s.web) {
     s.term.flushOut();
-    s.client.stop();
+    if (s.telnet) s.client.stop();
+    if (s.pipe) { delete s.pipe; s.pipe = nullptr; }
+    s.web = false;
     s.state = LcSession::OFF;
     s.io = nullptr;
     s.term.io = nullptr;
@@ -631,7 +633,7 @@ static void submitLine(LcSession& s) {
         klog(String(F("login: FAILED for '")) + s.pendingUser + F("' on ") + s.tty);
         o.println(F("Login incorrect"));
         s.failedLogins++;
-        if (s.telnet && s.failedLogins >= 3) { closeSession(s); return; }
+        if ((s.telnet || s.web) && s.failedLogins >= 3) { closeSession(s); return; }
         s.state = LcSession::LOGIN_USER;
         shellPrompt(s);
       }
@@ -811,7 +813,7 @@ void shellInit() {
 bool shellAttachTelnet(WiFiClient& c) {
   for (int i = 1; i < sessionCount; i++) {
     LcSession& s = sessions[i];
-    if (s.state != LcSession::OFF && s.client.connected()) continue;
+    if (s.state != LcSession::OFF && (s.web || s.client.connected())) continue;
     if (s.state != LcSession::OFF) closeSession(s);
     s = LcSession();
     s.idx = i;
@@ -831,6 +833,36 @@ bool shellAttachTelnet(WiFiClient& c) {
   return false;
 }
 
+int shellAttachWeb(const String& user) {
+  for (int i = 1; i < sessionCount; i++) {
+    LcSession& s = sessions[i];
+    if (s.state != LcSession::OFF) {
+      if (s.telnet && !s.client.connected()) closeSession(s);
+      else continue;
+    }
+    s = LcSession();
+    s.idx = i;
+    s.web = true;
+    s.pipe = new WebPipe();
+    s.pipe->lastPoll = millis();
+    s.pipe->token = RANDOM_REG32;
+    s.io = s.pipe;
+    s.term.io = s.pipe;
+    s.tty = String(F("pts/")) + (i - 1);
+    klog(String(F("httpd: web terminal for ")) + user + " -> " + s.tty);
+    loginOk(s, user);
+    return i;
+  }
+  return -1;
+}
+WebPipe* shellWebPipe(int idx, uint32_t token) {
+  if (idx < 1 || idx >= sessionCount) return nullptr;
+  LcSession& s = sessions[idx];
+  if (s.state == LcSession::OFF || !s.web || !s.pipe || s.pipe->token != token) return nullptr;
+  s.pipe->lastPoll = millis();
+  return s.pipe;
+}
+
 static uint8_t shellDepth = 0;
 void shellLoop() {
   if (shellDepth) return;  // not re-entrant (lcIdle inside a command)
@@ -840,6 +872,11 @@ void shellLoop() {
     if (s.state == LcSession::OFF || !s.io) continue;
     if (s.telnet && !s.client.connected()) {
       klog(String(F("telnetd: ")) + s.tty + F(" disconnected"));
+      closeSession(s);
+      continue;
+    }
+    if (s.web && s.pipe && millis() - s.pipe->lastPoll > 60000) {
+      klog(String(F("httpd: web terminal ")) + s.tty + F(" timed out"));
       closeSession(s);
       continue;
     }

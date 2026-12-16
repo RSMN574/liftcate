@@ -1,0 +1,12 @@
+Package: weather
+Version: 1.0
+Description: current weather from wttr.in: weather [city]
+=== /bin/weather
+#!/bin/python
+import sys, requests
+city = "+".join(sys.argv[1:]) or "Taipei"
+r = requests.get("http://wttr.in/" + city + "?format=3")
+if r.status_code == 200:
+    print(r.text.strip())
+else:
+    print("weather: HTTP " + str(r.status_code))

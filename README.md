@@ -89,10 +89,10 @@ Download from the [latest release](https://github.com/RSMN574/liftcate/releases/
 
 | Flash | Boards | File | Filesystem | What's in it |
 |---|---|---|---|---|
-| **4 MB** | NodeMCU, Wemos D1 mini, most ESP-12E/F | `liftcate-0.5.0-nodemcu-4M.bin` | 2 MB | everything |
-| **16 MB** | Wemos D1 mini Pro | `liftcate-0.5.0-d1minipro-16M.bin` | 14 MB | everything |
-| **2 MB** | ESP-WROOM-02, some ESP-12 modules | `liftcate-0.5.0-generic-2M.bin` | 256 KB | everything (DOUT flash mode) |
-| **1 MB** | ESP-01 / ESP-01S, Sonoff and other 1 MB modules | `liftcate-0.5.0-lite-1M.bin` | 64 KB | no HTTPS / `ai` / mDNS, no OTA (DOUT flash mode) |
+| **4 MB** | NodeMCU, Wemos D1 mini, most ESP-12E/F | `liftcate-0.5.1-nodemcu-4M.bin` | 2 MB | everything |
+| **16 MB** | Wemos D1 mini Pro | `liftcate-0.5.1-d1minipro-16M.bin` | 14 MB | everything |
+| **2 MB** | ESP-WROOM-02, some ESP-12 modules | `liftcate-0.5.1-generic-2M.bin` | 256 KB | everything (DOUT flash mode) |
+| **1 MB** | ESP-01 / ESP-01S, Sonoff and other 1 MB modules | `liftcate-0.5.1-lite-1M.bin` | 64 KB | no HTTPS / `ai` / mDNS, no OTA (DOUT flash mode) |
 
 Not sure how much flash your board has? Run `python -m esptool --port COM3 flash_id` and look at "Detected flash size".
 
@@ -100,7 +100,7 @@ Not sure how much flash your board has? Run `python -m esptool --port COM3 flash
 
 ```bash
 pip install esptool
-python -m esptool --port COM3 write_flash 0x0 liftcate-0.5.0-nodemcu-4M.bin
+python -m esptool --port COM3 write_flash 0x0 liftcate-0.5.1-nodemcu-4M.bin
 ```
 
 Replace `COM3` with your serial port (`/dev/ttyUSB0` on Linux, `/dev/cu.usbserial-*` on macOS). If no port shows up, install the CH340 or CP2102 driver.
@@ -199,6 +199,7 @@ Open a VNC viewer (RealVNC Viewer, TightVNC, TigerVNC, the macOS Screen Sharing 
 - The terminal is a normal shell (it logs in as the `user=` in `/etc/vnc.conf`, root by default). Type into it, use Ctrl-C, or paste text from your computer's clipboard.
 - The board has no memory for a screen buffer, so the desktop is drawn row by row while it is sent and only changed parts are sent again. RRE compression keeps a full screen around 30 KB.
 - One viewer at a time. `service vncd stop` turns it off.
+- A viewer needs about 15 KB of free memory (`free`). If there is not enough, the viewer shows a message; stop services you don't use, for example `service ftpd stop`.
 
 ### Browser terminal and file manager
 
@@ -320,6 +321,7 @@ Ideas and pull requests are welcome. Please open an [issue](https://github.com/R
 
 ## Versions
 
+- **0.5.1**: VNC no longer crashes the board when memory is short (needs about 15 KB free, otherwise the viewer shows why), uses 1.5 KB less RAM, skips huge clipboard pastes; CPU runs at 160 MHz (`cpufreq 80` to save power); Python dicts with many keys are about 20x faster
 - **0.5.0 "forest"**: VNC desktop with windows, terminal, system monitor and files
 - **0.4.1**: Markdown pages, folder listings, audio/video preview and more file types on the web server
 - **0.4.0 "orchard"**: `mqtt` command and Python module, `ota github`, about 2 KB more free RAM

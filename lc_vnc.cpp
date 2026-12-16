@@ -11,6 +11,7 @@
 #include <ESP8266WiFi.h>
 #include <LittleFS.h>
 #include <time.h>
+#include <new>
 #include <bearssl/bearssl.h>
 #include "lc_kernel.h"
 #include "lc_fs.h"
@@ -91,8 +92,11 @@ struct Vnc {
   std::vector<uint8_t> rx;
   Px px;
   uint8_t pix[C_COUNT][4];  // palette converted to the viewer's pixel format
-  uint8_t* out = nullptr;   // one encoded row
+  uint8_t* out = nullptr;   // one encoded row (RRE), or the next piece of a raw row
   uint16_t outLen = 0, outPos = 0;  // part of `out` still waiting for room in the TCP buffer
+  bool rawPending = false;  // a raw row is being streamed from `row`, rawX is the next pixel
+  int16_t rawX = 0;
+  uint32_t skip = 0;        // bytes of an over-long clipboard message still to drop
   bool rre = false;
   // update requests and the update being sent
   bool want = false;
@@ -107,6 +111,9 @@ struct Vnc {
   uint32_t lastMon = 0, lastClock = 0, last = 0;
 };
 static Vnc* V;
+static const int OUTCAP = 512;   // bytes; raw rows are streamed through it in pieces
+static const int RXCAP = 600;
+static const uint32_t VNC_MIN_HEAP = 15000, VNC_LOW_HEAP = 6000;
 static WiFiServer server(5900);
 
 static void markDirty(int x, int y, int w, int h) {
@@ -560,16 +567,32 @@ static void vncDes(const String& pw, const uint8_t* in, uint8_t* out) {
   }
 }
 
+static void vncFree() {
+  if (V) { free(V->out); delete V; V = nullptr; }
+  free(row);
+  row = nullptr;
+  for (int k = 0; k < W_COUNT; k++) { delete[] lines[k]; lines[k] = nullptr; }
+}
+// everything a viewer needs, or nothing: leaves enough heap for WiFi and the other services
+static bool vncAlloc() {
+  if (ESP.getFreeHeap() < VNC_MIN_HEAP + (T ? 0 : sizeof(Term)) || ESP.getMaxFreeBlockSize() < 2500) return false;
+  V = new (std::nothrow) Vnc();
+  if (!V) return false;
+  V->out = (uint8_t*)malloc(OUTCAP);
+  row = (uint8_t*)malloc(SW);
+  bool ok = V->out && row;
+  for (int k = W_MON; k < W_COUNT && ok; k++) ok = (lines[k] = new (std::nothrow) Line[LINES]) != nullptr;
+  if (ok && !T) { T = new (std::nothrow) Term(); if (T) termClear(); else ok = false; }
+  if (ok) { V->rx.reserve(RXCAP); ok = V->rx.capacity() >= (size_t)RXCAP; }
+  if (!ok) vncFree();
+  return ok;
+}
+
 static void closeVnc(const __FlashStringHelper* why) {
   if (!V) return;
   klog(String(F("vncd: viewer disconnected (")) + why + ")");
   V->c.stop();
-  free(V->out);
-  delete V;
-  V = nullptr;
-  free(row);
-  row = nullptr;
-  for (int k = 0; k < W_COUNT; k++) { delete[] lines[k]; lines[k] = nullptr; }
+  vncFree();
   // the terminal session keeps running for a minute, so a reconnect finds it again
 }
 
@@ -601,15 +624,24 @@ static void serverInit() {
 
 // writes what fits of the pending row; true when it is all out
 static bool flushOut() {
-  while (V->outPos < V->outLen) {
-    size_t room = V->c.availableForWrite();
-    if (!room) return false;
-    size_t n = min<size_t>(room, V->outLen - V->outPos);
-    size_t w = V->c.write(V->out + V->outPos, n);
-    if (!w) return false;
-    V->outPos += w;
+  for (;;) {
+    while (V->outPos < V->outLen) {
+      size_t room = V->c.availableForWrite();
+      if (!room) return false;
+      size_t n = min<size_t>(room, V->outLen - V->outPos);
+      size_t w = V->c.write(V->out + V->outPos, n);
+      if (!w) return false;
+      V->outPos += w;
+    }
+    if (!V->rawPending) return true;
+    // next piece of the raw row
+    const int bpp = V->px.bpp / 8;
+    uint8_t* p = V->out;
+    while (V->rawX < V->sx1 && p + bpp <= V->out + OUTCAP) { memcpy(p, V->pix[row[V->rawX]], bpp); p += bpp; V->rawX++; }
+    V->outLen = p - V->out;
+    V->outPos = 0;
+    if (V->rawX >= V->sx1) V->rawPending = false;
   }
-  return true;
 }
 
 // sends rows of the current update while the socket has room (lwIP's send
@@ -636,7 +668,7 @@ static void pump() {
       }
     }
     size_t rawLen = w * bpp, rreLen = 4 + bpp + sub * (bpp + 8);
-    bool useRre = V->rre && rreLen < rawLen;
+    bool useRre = V->rre && rreLen < rawLen && 12 + rreLen <= (size_t)OUTCAP;
     uint8_t* p = out;
     put16(p, V->sx0); put16(p + 2, V->sy); put16(p + 4, w); put16(p + 6, 1);
     put32(p + 8, useRre ? 2 : 0);
@@ -655,7 +687,8 @@ static void pump() {
         x = e;
       }
     } else {
-      for (int x = V->sx0; x < V->sx1; x++) { memcpy(p, V->pix[row[x]], bpp); p += bpp; }
+      V->rawX = V->sx0;  // pixels follow from flushOut()
+      V->rawPending = true;
     }
     V->outLen = p - out;
     V->outPos = 0;
@@ -742,7 +775,7 @@ static int handleMsg(const uint8_t* b, size_t n) {
     case 6: {  // ClientCutText: paste into the terminal
       if (n < 8) return 0;
       uint32_t len = get32(b + 4);
-      if (len > 1024) return -1;
+      if (len > (uint32_t)RXCAP - 8) { V->skip = len; return 8; }  // too long to paste: drop it
       if (n < 8 + len) return 0;
       if (topWin() == W_TERM) {
         String s;
@@ -786,13 +819,18 @@ void vncTick() {
   if (server.hasClient()) {
     WiFiClient c = server.accept();
     if (V) { c.stop(); }
-    else if (ESP.getMaxFreeBlockSize() < 4000 || ESP.getFreeHeap() < 12000) { c.stop(); klog(F("vncd: not enough memory for a viewer")); }
-    else {
-      V = new Vnc();
-      row = (uint8_t*)malloc(SW);
-      V->out = (uint8_t*)malloc(12 + SW * 4);
-      for (int k = W_MON; k < W_COUNT; k++) lines[k] = new Line[LINES];
-      if (!T) { T = new Term(); termClear(); }
+    else if (!vncAlloc()) {
+      // tell the viewer why instead of just hanging up (RFB 3.3: security type 0 + reason)
+      static const char why[] PROGMEM = "liftcate: not enough free memory for VNC, stop some services (ftpd, httpd) and try again";
+      uint8_t b[8];
+      put32(b, 0);
+      put32(b + 4, sizeof(why) - 1);
+      c.write((const uint8_t*)"RFB 003.003\n", 12);
+      c.write(b, 8);
+      c.write_P(why, sizeof(why) - 1);
+      c.stop();
+      klog(String(F("vncd: not enough memory for a viewer (")) + ESP.getFreeHeap() + F(" bytes free)"));
+    } else {
       V->c = c;
       V->c.setNoDelay(true);
       V->last = millis();
@@ -811,7 +849,8 @@ void vncTick() {
   }
   if (!V) return;
   if (!V->c.connected()) { closeVnc(F("closed")); return; }
-  while (V->c.available() && V->rx.size() < 1200) V->rx.push_back(V->c.read());
+  if (ESP.getFreeHeap() < VNC_LOW_HEAP) { closeVnc(F("memory is running low")); return; }
+  while (V->c.available() && V->rx.size() < RXCAP) V->rx.push_back(V->c.read());
   if (V->rx.size()) V->last = millis();
   size_t used = 0;
   switch (V->state) {
@@ -869,6 +908,12 @@ void vncTick() {
       break;
     default:
       while (used < V->rx.size()) {
+        if (V->skip) {
+          size_t d = min<size_t>(V->skip, V->rx.size() - used);
+          used += d;
+          V->skip -= d;
+          continue;
+        }
         int r = handleMsg(V->rx.data() + used, V->rx.size() - used);
         if (r < 0) { closeVnc(F("protocol error")); return; }
         if (r == 0) break;

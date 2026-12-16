@@ -133,10 +133,10 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 
 | Flash | 板子 | 韌體檔 | 檔案系統 | 內容 |
 |---|---|---|---|---|
-| **4 MB** | NodeMCU、Wemos D1 mini、大部分 ESP-12E/F | `firmware/liftcate-0.5.0-nodemcu-4M.bin` | 2 MB | 全部功能 |
-| **16 MB** | Wemos D1 mini Pro | `firmware/liftcate-0.5.0-d1minipro-16M.bin` | 14 MB | 全部功能 |
-| **2 MB** | ESP-WROOM-02、部分 ESP-12 模組 | `firmware/liftcate-0.5.0-generic-2M.bin` | 256 KB | 全部功能（DOUT 模式） |
-| **1 MB** | ESP-01 / ESP-01S、Sonoff 等 | `firmware/liftcate-0.5.0-lite-1M.bin` | 64 KB | 沒有 HTTPS／`ai`／mDNS（DOUT 模式） |
+| **4 MB** | NodeMCU、Wemos D1 mini、大部分 ESP-12E/F | `firmware/liftcate-0.5.1-nodemcu-4M.bin` | 2 MB | 全部功能 |
+| **16 MB** | Wemos D1 mini Pro | `firmware/liftcate-0.5.1-d1minipro-16M.bin` | 14 MB | 全部功能 |
+| **2 MB** | ESP-WROOM-02、部分 ESP-12 模組 | `firmware/liftcate-0.5.1-generic-2M.bin` | 256 KB | 全部功能（DOUT 模式） |
+| **1 MB** | ESP-01 / ESP-01S、Sonoff 等 | `firmware/liftcate-0.5.1-lite-1M.bin` | 64 KB | 沒有 HTTPS／`ai`／mDNS（DOUT 模式） |
 
 - 不知道板子的 flash 多大？執行 `python -m esptool --port COM3 flash_id`，看 "Detected flash size"。
 - 1 MB 精簡版因為空間不夠放兩份韌體，**不能用 OTA 更新**，只能接線燒錄。
@@ -147,7 +147,7 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 
 ```powershell
 pip install esptool
-python -m esptool --port COM3 write_flash 0x0 firmware\liftcate-0.5.0-nodemcu-4M.bin
+python -m esptool --port COM3 write_flash 0x0 firmware\liftcate-0.5.1-nodemcu-4M.bin
 ```
 
 - `COM3` 換成你的序列埠，可以在「裝置管理員 → 連接埠 (COM 和 LPT)」查到。找不到的話，先裝 CH340 或 CP2102 驅動。
@@ -364,6 +364,7 @@ ftp liftcate.local                         # 也可以用 FileZilla（被動模�
 - 終端機就是一般的 shell（以 `/etc/vnc.conf` 的 `user=` 登入，預設 root），可以打字、按 Ctrl-C，也能貼上電腦剪貼簿的文字。
 - 板子沒有記憶體放整張畫面，所以畫面是一行一行邊畫邊送，只重送有變動的部分，並用 RRE 壓縮，整個畫面約 30 KB。
 - 一次只能一個人連，`service vncd stop` 可以關掉。
+- 連線需要約 15 KB 可用記憶體（用 `free` 查看）。不夠時 Viewer 會顯示訊息，可以先關掉不用的服務，例如 `service ftpd stop`。
 - VNC 不加密，密碼機制也比較弱，只在自己的網路使用。
 
 ## 11. MQTT（智慧家庭）
@@ -514,6 +515,7 @@ ai config                        # 查看目前設定
 
 ## 版本
 
+- 0.5.1：記憶體不夠時 VNC 不再讓板子當機（需要約 15 KB 可用記憶體，不夠時 Viewer 會顯示原因），VNC 少用 1.5 KB RAM，太長的剪貼簿會略過；CPU 改跑 160 MHz（`cpufreq 80` 可省電）；Python 大字典查找快約 20 倍
 - 0.5.0 "forest"：VNC 圖形桌面（視窗、終端機、系統監視器、檔案）
 - 0.4.1：網頁伺服器支援 Markdown、資料夾清單、音樂影片預覽與更多檔案格式
 - 0.4.0 "orchard"：MQTT、`ota github`、多出約 2 KB RAM

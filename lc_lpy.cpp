@@ -13,7 +13,7 @@
 // @property), decorators, global, return, yield (collected eagerly into a list),
 // try/except/else/finally, raise, assert, with, del, import/from (also your own
 // modules: /lib/<name>.py or ./<name>.py), list/dict/set comprehensions, slices with step.
-// Library: time math random os os.path sys gpio json re collections string base64 requests.
+// Library: time math random os os.path sys gpio json re collections string base64 requests mqtt.
 // Not supported: generators that never end, async, big integers (ints are 32 bit).
 #include "lc_lpy.h"
 #include <vector>
@@ -23,6 +23,7 @@
 #include <LittleFS.h>
 #include "lc_fs.h"
 #include "lc_job.h"
+#include "lc_mqtt.h"
 
 // ============================================================ values
 enum VT : uint8_t { T_UNDEF, T_NONE, T_BOOL, T_INT, T_FLOAT, T_FUNC, T_BUILTIN, T_MODULE,
@@ -136,7 +137,9 @@ static DictObj* newDict(Value& out) { DictObj* d = new DictObj(); out = mkObj(T_
   X(F_odict, "collections.OrderedDict") X(F_deque, "collections.deque") X(F_namedtuple, "collections.namedtuple") \
   X(F_b64enc, "base64.b64encode") X(F_b64dec, "base64.b64decode") \
   X(F_rqget, "requests.get") X(F_rqpost, "requests.post") X(F_rqput, "requests.put") X(F_rqdelete, "requests.delete") \
-  X(F_freemem, "gc.mem_free") X(F_gccollect, "gc.collect")
+  X(F_freemem, "gc.mem_free") X(F_gccollect, "gc.collect") \
+  X(F_mqconnect, "mqtt.connect") X(F_mqpub, "mqtt.publish") X(F_mqsub, "mqtt.subscribe") \
+  X(F_mqcheck, "mqtt.check") X(F_mqclose, "mqtt.disconnect")
 
 #define LPY_CONSTS(X) \
   X(C_pi, "math.pi") X(C_e, "math.e") X(C_argv, "sys.argv") X(C_platform, "sys.platform") \
@@ -153,7 +156,7 @@ static DictObj* newDict(Value& out) { DictObj* d = new DictObj(); out = mkObj(T_
 #define LPY_MODULES(X) X(MD_time, "time") X(MD_math, "math") X(MD_random, "random") \
   X(MD_os, "os") X(MD_sys, "sys") X(MD_gpio, "gpio") X(MD_path, "os.path") X(MD_json, "json") \
   X(MD_re, "re") X(MD_coll, "collections") X(MD_string, "string") X(MD_b64, "base64") \
-  X(MD_requests, "requests") X(MD_gc, "gc")
+  X(MD_requests, "requests") X(MD_gc, "gc") X(MD_mqtt, "mqtt")
 
 #define LPY_METHODS(X) \
   X(M_append, "append") X(M_pop, "pop") X(M_insert, "insert") X(M_remove, "remove") \
@@ -260,7 +263,9 @@ struct Frame {
 };
 struct Handler { uint32_t pc; uint16_t frames; uint16_t sp; };
 
+class MqttClient;
 struct LpyVM {
+  MqttClient* mqtt = nullptr;  // mqtt.connect() of this program, closed when it ends
   std::vector<uint8_t> code;
   std::vector<Value> consts;
   std::vector<String> names;
@@ -3161,6 +3166,53 @@ static String b64dec(const String& in) {
   return o;
 }
 
+// ============================================================ mqtt
+// One connection per Python program: mqtt.connect(host, port=1883, user=, password=),
+// mqtt.publish(topic, msg, retain=False), mqtt.subscribe(topic),
+// mqtt.check() -> (topic, msg) or None (never blocks), mqtt.disconnect().
+static void lpyMqttCleanup(LpyVM& vm) {
+  if (vm.mqtt) { vm.mqtt->close(); delete vm.mqtt; vm.mqtt = nullptr; }
+}
+
+static void mqttCall(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Value& r) {
+  if (id == F_mqconnect) {
+    MqttConf c = mqttLoadConf();
+    const Value* v;
+    if (n > 0 && a[0].t != T_NONE) c.host = toStr(a[0]);
+    if ((v = n > 1 ? &a[1] : kw.get("port"))) c.port = asI(*v);
+    if ((v = kw.get("user"))) c.user = toStr(*v);
+    if ((v = kw.get("password"))) c.pass = toStr(*v);
+    if ((v = kw.get("client_id"))) c.clientId = toStr(*v);
+    lpyMqttCleanup(vm);
+    vm.mqtt = new MqttClient();
+    String err;
+    if (!vm.mqtt->connect(c, err)) { lpyMqttCleanup(vm); lfail(vm, F("OSError"), "mqtt: " + err); }
+    return;
+  }
+  if (id == F_mqclose) { lpyMqttCleanup(vm); return; }
+  if (!vm.mqtt) { lfail(vm, F("OSError"), F("mqtt: not connected, call mqtt.connect() first")); return; }
+  if (id == F_mqpub) {
+    if (n < 2) { lfail(vm, F("TypeError"), F("publish(topic, msg)")); return; }
+    const Value* rv = n > 2 ? &a[2] : kw.get("retain");
+    if (!vm.mqtt->publish(toStr(a[0]), toStr(a[1]), rv && truthy(*rv))) lfail(vm, F("OSError"), F("mqtt: publish failed"));
+    return;
+  }
+  if (id == F_mqsub) {
+    if (n < 1) { lfail(vm, F("TypeError"), F("subscribe(topic)")); return; }
+    if (!vm.mqtt->subscribe(toStr(a[0]))) lfail(vm, F("OSError"), F("mqtt: subscribe failed"));
+    return;
+  }
+  // check
+  String t, p;
+  int got = vm.mqtt->poll(t, p);
+  if (got < 0) { lfail(vm, F("OSError"), F("mqtt: connection lost")); return; }
+  if (got == 0) return;  // None
+  std::vector<Value> v;
+  v.push_back(mkStr(t));
+  v.push_back(mkStr(p));
+  r = listFrom(std::move(v), true);
+}
+
 // ============================================================ requests
 #if LC_WITH_WGET
 int netHttp(const String& method, const String& url, const String& body, const String& headers, int& code, String& resp, String& err);
@@ -3935,6 +3987,9 @@ static void callBuiltin(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Va
     case F_rqdelete: httpCall(vm, "DELETE", a, n, kw, r); return;
     case F_freemem: r = mkInt(ESP.getFreeHeap()); return;
     case F_gccollect: return;
+    case F_mqconnect: case F_mqpub: case F_mqsub: case F_mqcheck: case F_mqclose:
+      mqttCall(vm, id, a, n, kw, r);
+      return;
   }
   TYPEERR(F("not callable"));
 }
@@ -4567,7 +4622,8 @@ static int moduleByName(const char* nm) {
   static const char* const AL[] = {"machine", "gpio", "utime", "time", "ujson", "json", "ure", "re",
                                    "urequests", "requests", "uos", "os", "urandom", "random",
                                    "ucollections", "collections", "ubinascii", "base64", "usys", "sys",
-                                   "binascii", "base64", "ustring", "string"};
+                                   "binascii", "base64", "ustring", "string",
+                                   "umqtt.simple", "mqtt", "umqtt", "mqtt"};
   for (size_t i = 0; i < sizeof(AL) / sizeof(AL[0]); i += 2)
     if (!strcmp(nm, AL[i])) return tblFind(T_MODS, AL[i + 1]);
   return -1;
@@ -5356,7 +5412,7 @@ LpyVM* lpyCreate(const String& prog, String& err, const String& dir) {
   gVM = vm;
   bool ok = compileProg(*vm, prog, err);
   gLpyDir = String();
-  if (!ok) { delete vm; return nullptr; }
+  if (!ok) { lpyMqttCleanup(*vm); delete vm; return nullptr; }
   return vm;
 }
 
@@ -5367,7 +5423,7 @@ static String scriptDir(ShellCtx& ctx, const String* argv, int argc) {
   return ctx.cwd;
 }
 
-void lpyDestroy(LpyVM* vm) { if (gVM == vm) gVM = nullptr; delete vm; }
+void lpyDestroy(LpyVM* vm) { if (gVM == vm) gVM = nullptr; lpyMqttCleanup(*vm); delete vm; }
 
 int lpyStep(LpyVM* vm, ShellCtx& ctx, Print& out, String* args, int nargs, Proc& p, uint32_t sliceMs) {
   vm->ctx = &ctx;
@@ -5394,6 +5450,7 @@ int lpyRunSync(const String& prog, ShellCtx& ctx, Print& out, String* argv, int 
   vm->sync = true;
   gVM = vm;
   int rc = run(*vm, nullptr, 0);
+  lpyMqttCleanup(*vm);
   delete vm;
   gVM = prev;
   return rc;

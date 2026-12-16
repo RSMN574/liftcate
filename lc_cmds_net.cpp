@@ -269,10 +269,14 @@ int cmd_httpd(ARGS) {
 #endif
 }
 
+int otaGithub(Print& out, int argc, String* argv, bool insecure);
+int otaFlash(Print& out, const String& url, bool insecure);
+
 int cmd_ota(ARGS) {
   if (argc < 2 || argv[1] == "status") {
     out.printf_P(PSTR("running %s %s, %u bytes; free space for a new firmware: %u bytes\n"), LC_NAME, LC_VERSION,
                  ESP.getSketchSize(), ESP.getFreeSketchSpace());
+    out.println(F("update from GitHub:     ota github   (ota check: only look for a new version)"));
     out.println(F("update from a URL:      ota http://host/liftcate.bin   (https too)"));
 #if LC_WITH_HTTPD
     out.printf_P(PSTR("update from a browser:  http://%s/update   (user root)\n"), WiFi.localIP().toString().c_str());
@@ -283,9 +287,100 @@ int cmd_ota(ARGS) {
     return 0;
   }
   if (!needRoot(s, out, "ota")) return 1;
-  String url = argv[argc - 1];
   bool insecure = hasFlag(argc, argv, "-k");
   if (WiFi.status() != WL_CONNECTED) { out.println(F("ota: network is down")); return 1; }
+  if (argv[1] == "github" || argv[1] == "check") return otaGithub(out, argc, argv, insecure);
+  return otaFlash(out, argv[argc - 1], insecure);
+}
+
+// Flash sizes map to the firmware files that CI publishes in firmware/.
+static const char* otaVariant() {
+  uint32_t mb = ESP.getFlashChipSize() >> 20;
+  if (mb <= 1) return "1M";
+  if (mb == 2) return "2M";
+  if (mb >= 16) return "16M";
+  return "4M";
+}
+
+// compares "0.3.10" and "0.4.0" numerically, returns <0, 0, >0
+static int otaVersionCmp(const String& a, const String& b) {
+  int i = 0, j = 0;
+  while (i < (int)a.length() || j < (int)b.length()) {
+    long x = 0, y = 0;
+    while (i < (int)a.length() && isdigit(a[i])) x = x * 10 + (a[i++] - '0');
+    while (j < (int)b.length() && isdigit(b[j])) y = y * 10 + (b[j++] - '0');
+    if (x != y) return x < y ? -1 : 1;
+    i++; j++;
+  }
+  return 0;
+}
+
+// Services that can be stopped for a moment to make room for the TLS buffers.
+static const char* const OTA_SPARE_SERVICES[] = {"sshd", "ftpd"};
+
+int otaGithub(Print& out, int argc, String* argv, bool insecure) {
+  String base = F(LC_OTA_REPO);
+  String conf = fsReadFile("/etc/ota.conf");
+  int at = conf.indexOf(F("repo="));
+  if (at >= 0) {
+    int e = conf.indexOf('\n', at);
+    base = conf.substring(at + 5, e < 0 ? conf.length() : e);
+    base.trim();
+  }
+  while (base.endsWith("/")) base.remove(base.length() - 1);
+  bool checkOnly = argv[1] == "check" || hasFlag(argc, argv, "-n");
+  bool force = hasFlag(argc, argv, "-f");
+
+  // TLS needs one ~22 KB block; stop the file servers for a moment if the heap is short
+  bool stopped[2] = {false, false};
+  if (base.startsWith("https://") && ESP.getMaxFreeBlockSize() < 22000) {
+    for (int i = 0; i < 2; i++)
+      if (serviceRunning(OTA_SPARE_SERVICES[i])) { serviceStop(OTA_SPARE_SERVICES[i]); stopped[i] = true; }
+    if (stopped[0] || stopped[1]) out.println(F("ota: stopped sshd/ftpd for a moment to free memory"));
+  }
+  auto restart = [&]() {
+    for (int i = 0; i < 2; i++) if (stopped[i]) serviceStart(OTA_SPARE_SERVICES[i]);
+  };
+
+  out.println("ota: checking " + base + F("/manifest.txt"));
+  out.flush();
+  int code = 0;
+  String body, err;
+  if (netHttp(F("GET"), base + F("/manifest.txt"), "", "", code, body, err) || code != 200) {
+    out.println(String(F("ota: could not read the manifest: ")) + (err.length() ? err : String(F("HTTP ")) + code));
+    restart();
+    return 1;
+  }
+  String latest, file, key = String(otaVariant()) + "=";
+  int st = 0;
+  while (st < (int)body.length()) {
+    int e = body.indexOf('\n', st);
+    if (e < 0) e = body.length();
+    String line = body.substring(st, e);
+    line.trim();
+    if (line.startsWith(F("version="))) latest = line.substring(8);
+    else if (line.startsWith(key)) file = line.substring(key.length());
+    st = e + 1;
+  }
+  if (!latest.length() || !file.length()) {
+    out.printf_P(PSTR("ota: the manifest has no firmware for %s flash\n"), otaVariant());
+    restart();
+    return 1;
+  }
+  int cmp = otaVersionCmp(LC_VERSION, latest);
+  out.printf_P(PSTR("installed %s, latest %s (%s flash: %s)\n"), LC_VERSION, latest.c_str(), otaVariant(), file.c_str());
+  if (checkOnly || (cmp >= 0 && !force)) {
+    if (!checkOnly) out.println(F("ota: already up to date (use -f to reinstall)"));
+    else if (cmp < 0) out.println(F("an update is available: run  ota github"));
+    restart();
+    return 0;
+  }
+  int r = otaFlash(out, base + "/" + file, insecure);
+  restart();  // only reached when the update failed
+  return r;
+}
+
+int otaFlash(Print& out, const String& url, bool insecure) {
   out.println("ota: downloading " + url);
   out.flush();
   klog("ota: update from " + url);

@@ -9,6 +9,10 @@ static void ensureDir(const char* p) {
 static void ensureFile(const char* p, const String& content, bool force) {
   if (force || !LittleFS.exists(p)) fsWriteFile(p, content);
 }
+// default files live in flash (PROGMEM) so they don't take RAM
+static void ensureFile(const char* p, const __FlashStringHelper* content, bool force) {
+  if (force || !LittleFS.exists(p)) fsWriteFile(p, String(content));
+}
 
 static void ensureStdDirs() {
   ensureDir("/bin");
@@ -23,49 +27,41 @@ static void ensureStdDirs() {
 
 void fsPopulateDefaults(bool force) {
   ensureStdDirs();
-  ensureFile("/etc/hostname", "liftcate\n", force);
-  ensureFile("/etc/os-release",
-             "NAME=\"" LC_NAME "\"\nVERSION=\"" LC_VERSION " (" LC_CODENAME ")\"\n"
+  ensureFile("/etc/hostname", F("liftcate\n"), force);
+  ensureFile("/etc/os-release", F("NAME=\"" LC_NAME "\"\nVERSION=\"" LC_VERSION " (" LC_CODENAME ")\"\n"
              "ID=liftcate\nPRETTY_NAME=\"" LC_NAME " " LC_VERSION "\"\n"
-             "HOME_URL=\"local\"\n", force);
-  ensureFile("/etc/motd",
-             "\n  Welcome to liftcate!\n"
-             "  Type 'help' to see available commands.\n\n", force);
-  ensureFile("/etc/timezone", "CST-8\n", force);
-  ensureFile("/etc/rc.local",
-             "# commands here run at boot (one per line)\n"
-             "# example: gpio mode 2 out\n", force);
+             "HOME_URL=\"local\"\n"), force);
+  ensureFile("/etc/motd", F("\n  Welcome to liftcate!\n"
+             "  Type 'help' to see available commands.\n\n"), force);
+  ensureFile("/etc/timezone", F("CST-8\n"), force);
+  ensureFile("/etc/rc.local", F("# commands here run at boot (one per line)\n"
+             "# example: gpio mode 2 out\n"), force);
   ensureFile("/etc/passwd", authDefaultPasswd(), force);
-  ensureFile("/etc/ai.conf",
-             "# settings for the `ai` command (Claude API)\n"
+  ensureFile("/etc/ai.conf", F("# settings for the `ai` command (Claude API)\n"
              "# get a key at https://console.anthropic.com and put it here:\n"
              "# key=sk-ant-...\n"
              "model=claude-opus-5-5\n"
              "effort=low\n"
-             "max_tokens=2048\n", force);
-  ensureFile("/var/www/index.html",
-             "<!doctype html><meta charset=utf-8><title>liftcate</title>"
+             "max_tokens=2048\n"), force);
+  ensureFile("/var/www/index.html", F("<!doctype html><meta charset=utf-8><title>liftcate</title>"
              "<h1>liftcate " LC_VERSION "</h1><p>This page is /var/www/index.html on the board.</p>"
              "<ul><li><a href=/term>Terminal</a></li><li><a href=/files>Files</a></li>"
-             "<li><a href=/update>Firmware update</a></li></ul>\n", force);
-  ensureFile("/root/hello.py",
-             "# run me: python hello.py   (or in the background: python hello.py &)\n"
+             "<li><a href=/update>Firmware update</a></li></ul>\n"), force);
+  ensureFile("/root/hello.py", F("# run me: python hello.py   (or in the background: python hello.py &)\n"
              "import time\n"
              "name = input('your name? ')\n"
              "for i in range(3):\n"
              "    print(f'hello {name}! ({i + 1}/3)')\n"
              "    time.sleep(1)\n"
-             "print('free heap is shown by: free')\n", force);
-  ensureFile("/root/blink.py",
-             "# blink the on-board LED 10 times (Ctrl-C to stop early)\n"
+             "print('free heap is shown by: free')\n"), force);
+  ensureFile("/root/blink.py", F("# blink the on-board LED 10 times (Ctrl-C to stop early)\n"
              "import gpio, time\n"
              "for i in range(10):\n"
              "    gpio.led(i % 2 == 0)\n"
              "    time.sleep(0.5)\n"
-             "gpio.led(False)\n", force);
-  ensureFile("/root/readme.txt",
-             "This is root's home directory on liftcate.\n"
-             "Try: ls -l /, cat /etc/os-release, wifi scan, liftfetch\n", force);
+             "gpio.led(False)\n"), force);
+  ensureFile("/root/readme.txt", F("This is root's home directory on liftcate.\n"
+             "Try: ls -l /, cat /etc/os-release, wifi scan, liftfetch\n"), force);
 }
 
 bool fsInit() {

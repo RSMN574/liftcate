@@ -842,7 +842,7 @@ int cmd_sha1sum(ARGS); int cmd_diff(ARGS); int cmd_xargs(ARGS); int cmd_yes(ARGS
 int cmd_base64(ARGS); int cmd_cal(ARGS);
 // defined in lc_cmds_net.cpp
 int cmd_ifconfig(ARGS); int cmd_wifi(ARGS); int cmd_nslookup(ARGS); int cmd_ping(ARGS); int cmd_wget(ARGS);
-int cmd_curl(ARGS); int cmd_ota(ARGS); int cmd_gpio(ARGS); int cmd_adc(ARGS); int cmd_led(ARGS);
+int cmd_curl(ARGS); int cmd_ota(ARGS); int cmd_mqtt(ARGS); int cmd_gpio(ARGS); int cmd_adc(ARGS); int cmd_led(ARGS);
 int cmd_ai(ARGS); int cmd_httpd(ARGS);
 int cmd_apt(ARGS);  // lc_apt.cpp
 static int cmd_help(ARGS);
@@ -865,7 +865,7 @@ static int cmd_sh(ARGS) {
   return jobRunSync(fsReadFile(path), s, out, argv + 1, argc - 1);
 }
 
-const Command commands[] = {
+const BuiltinCmd commands[] PROGMEM = {
   {"help", cmd_help}, {"ls", cmd_ls}, {"cd", cmd_cd}, {"pwd", cmd_pwd}, {"cat", cmd_cat},
   {"echo", cmd_echo}, {"touch", cmd_touch}, {"mkdir", cmd_mkdir}, {"rm", cmd_rm}, {"rmdir", cmd_rmdir},
   {"cp", cmd_cp}, {"mv", cmd_mv}, {"tree", cmd_tree}, {"find", cmd_find}, {"du", cmd_du}, {"stat", cmd_stat},
@@ -889,7 +889,7 @@ const Command commands[] = {
   {"whoami", cmd_whoami}, {"id", cmd_id}, {"who", cmd_who}, {"passwd", cmd_passwd}, {"useradd", cmd_useradd},
   {"userdel", cmd_userdel}, {"su", cmd_su},
   {"ifconfig", cmd_ifconfig}, {"ip", cmd_ifconfig}, {"wifi", cmd_wifi}, {"nslookup", cmd_nslookup},
-  {"ping", cmd_ping}, {"wget", cmd_wget}, {"curl", cmd_curl}, {"httpd", cmd_httpd}, {"ota", cmd_ota},
+  {"ping", cmd_ping}, {"wget", cmd_wget}, {"curl", cmd_curl}, {"httpd", cmd_httpd}, {"ota", cmd_ota}, {"mqtt", cmd_mqtt},
   {"ai", cmd_ai}, {"apt", cmd_apt}, {"apt-get", cmd_apt},
   {"gpio", cmd_gpio}, {"adc", cmd_adc}, {"led", cmd_led},
   {"mkfs", cmd_mkfs}, {"reboot", cmd_reboot}, {"poweroff", cmd_poweroff}, {"liftfetch", cmd_liftfetch},
@@ -907,7 +907,7 @@ static const char HELP[] PROGMEM =
   "system     uname hostname uptime free df mount dmesg date cal sync nproc\n"
   "           logger reboot poweroff mkfs liftfetch\n"
   "users      whoami id who passwd useradd userdel su\n"
-  "network    ifconfig wifi nslookup ping wget curl httpd ota ai\n"
+  "network    ifconfig wifi nslookup ping wget curl httpd ota mqtt ai\n"
   "hardware   gpio adc led\n"
   "packages   apt update | install | remove | list | search | show | upgrade\n"
   "programs   python <file.py>   apps (C++ programs built into the firmware)\n"

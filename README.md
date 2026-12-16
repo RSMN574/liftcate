@@ -36,7 +36,8 @@
 | 🧩 **C++ apps** | drop an `app_*.cpp` next to the sketch and it becomes a new command |
 | 🤖 **`ai` command** | ask Claude from the shell, answers stream in live; pipe logs into it: `dmesg \| ai "anything wrong?"` |
 | 📡 **Networking** | WiFi + AP fallback, telnetd, sshd, ftpd, httpd serving `/var/www` (HTML, images, CSS, JS), `wget`/`curl`, `ping`, NTP, mDNS (`liftcate.local`), HTTPS with certificate checks |
-| 🔄 **OTA updates** | `ota <url>`, browser upload at `/update`, or Arduino IDE network port |
+| 🔄 **OTA updates** | `ota github` picks the right file for your flash size and installs the latest release; also `ota <url>`, browser upload at `/update`, or Arduino IDE network port |
+| 🏠 **MQTT** | `mqtt pub` / `mqtt sub` from the shell and a Python `mqtt` module, for Home Assistant, Node-RED or any broker |
 | 👥 **Multi-user** | `/etc/passwd` with hashed passwords, `useradd`, `su`, `passwd` |
 | 📁 **Filesystem** | LittleFS root with `/etc /bin /root /home /tmp /var` plus `/proc` (`cpuinfo`, `meminfo`, `loadavg`, `<pid>/status`) |
 | 🪶 **Small** | builds for 1, 2, 4 and 16 MB flash; the full build is 772 KB and the lite build fits 1 MB boards such as the ESP-01 |
@@ -83,10 +84,10 @@ Download from the [latest release](https://github.com/RSMN574/liftcate/releases/
 
 | Flash | Boards | File | Filesystem | What's in it |
 |---|---|---|---|---|
-| **4 MB** | NodeMCU, Wemos D1 mini, most ESP-12E/F | `liftcate-0.3.1-nodemcu-4M.bin` | 2 MB | everything |
-| **16 MB** | Wemos D1 mini Pro | `liftcate-0.3.1-d1minipro-16M.bin` | 14 MB | everything |
-| **2 MB** | ESP-WROOM-02, some ESP-12 modules | `liftcate-0.3.1-generic-2M.bin` | 256 KB | everything (DOUT flash mode) |
-| **1 MB** | ESP-01 / ESP-01S, Sonoff and other 1 MB modules | `liftcate-0.3.1-lite-1M.bin` | 64 KB | no HTTPS / `ai` / mDNS, no OTA (DOUT flash mode) |
+| **4 MB** | NodeMCU, Wemos D1 mini, most ESP-12E/F | `liftcate-0.4.0-nodemcu-4M.bin` | 2 MB | everything |
+| **16 MB** | Wemos D1 mini Pro | `liftcate-0.4.0-d1minipro-16M.bin` | 14 MB | everything |
+| **2 MB** | ESP-WROOM-02, some ESP-12 modules | `liftcate-0.4.0-generic-2M.bin` | 256 KB | everything (DOUT flash mode) |
+| **1 MB** | ESP-01 / ESP-01S, Sonoff and other 1 MB modules | `liftcate-0.4.0-lite-1M.bin` | 64 KB | no HTTPS / `ai` / mDNS, no OTA (DOUT flash mode) |
 
 Not sure how much flash your board has? Run `python -m esptool --port COM3 flash_id` and look at "Detected flash size".
 
@@ -94,7 +95,7 @@ Not sure how much flash your board has? Run `python -m esptool --port COM3 flash
 
 ```bash
 pip install esptool
-python -m esptool --port COM3 write_flash 0x0 liftcate-0.3.1-nodemcu-4M.bin
+python -m esptool --port COM3 write_flash 0x0 liftcate-0.4.0-nodemcu-4M.bin
 ```
 
 Replace `COM3` with your serial port (`/dev/ttyUSB0` on Linux, `/dev/cu.usbserial-*` on macOS). If no port shows up, install the CH340 or CP2102 driver.
@@ -140,7 +141,11 @@ ai explain the ESP8266 in one sentence
 dmesg | ai are these boot messages OK?
 
 # update the firmware over WiFi
-ota http://192.168.1.10:8000/liftcate.bin
+ota check                      # is there a newer version on GitHub?
+ota github                     # download and install it
+
+# MQTT
+mqtt pub home/room/temp 24.5
 ```
 
 ### Python (`lpy`)
@@ -184,6 +189,33 @@ The board makes its SSH host key on first boot. `dmesg | grep sshd` shows its fi
 
 Open `http://liftcate.local/` (or the board IP) and log in with a board user. `/term` is a full shell, with Ctrl-C, Ctrl-Z, Tab and history buttons for phones. `/files` (root only) lets you browse, upload, download, preview and delete files. Anything you put in `/var/www`, such as `wget -O /var/www/cat.jpg <url>`, is served as a web page or image.
 
+### MQTT
+
+Put your broker in `/etc/mqtt.conf` (`host=`, `port=`, `user=`, `pass=`), or pass `-h -p -u -P` each time.
+
+```sh
+mqtt pub home/room/temp 24.5            # publish (-r keeps it as the retained value)
+adc | mqtt pub home/room/light          # publish what a command prints
+mqtt sub 'home/#'                       # print messages until Ctrl-C
+mqtt sub home/led/set &                 # or listen in the background
+```
+
+From Python (one connection per program, QoS 0):
+
+```python
+import mqtt, gpio, time
+mqtt.connect('192.168.0.10')            # or mqtt.connect(None) to use /etc/mqtt.conf
+mqtt.subscribe('home/led/set')
+while True:
+    m = mqtt.check()                    # (topic, message) or None, never waits
+    if m:
+        gpio.led(m[1] == 'on')
+        mqtt.publish('home/led/state', m[1])
+    time.sleep(0.1)
+```
+
+`mqtt pub` is an ordinary command, so it also works from scripts and cron, for example a crontab line `@every 300 echo $(uptime) | mqtt pub home/board/uptime`.
+
 ### C++ apps
 
 The board can't compile C++, so apps are built into the firmware. Add `app_<name>.cpp` next to `liftcate.ino`:
@@ -205,6 +237,10 @@ Rebuild and `hello` is a new command that works with pipes, redirects and `&`. U
 3. `ai <question>`, or pipe text into it. `ai config` shows the settings.
 
 Defaults are model `claude-opus-5-5`, effort `low` and 2048 max tokens. Change them in `/etc/ai.conf` (`model=`, `effort=`, `max_tokens=`, `system=`) or per call with `-m -e -t -s`. TLS needs about 22 KB of free heap; `service httpd stop` frees some. Any user on the board can read `/etc/ai.conf`, so don't store a key on a shared board.
+
+### Updating from GitHub
+
+`ota check` reads [`firmware/manifest.txt`](firmware/manifest.txt) in this repo and says whether a newer version exists. `ota github` downloads the file for your board's flash size and reboots into it; your files are kept. HTTPS needs about 22 KB of free memory in one piece, so it stops `sshd` and `ftpd` for a moment when memory is short. To follow your own fork, put `repo=https://raw.githubusercontent.com/<you>/liftcate/main/firmware` in `/etc/ota.conf`. 1 MB boards can't update over WiFi.
 
 ### Feature flags
 
@@ -241,6 +277,7 @@ Turn features off in `lc_config.h` to save flash:
 | `lc_web.cpp` | browser terminal and file manager |
 | `lc_ssh.cpp` | SSH server, scp and sftp |
 | `lc_ftp.cpp` | FTP server |
+| `lc_mqtt.*` | MQTT client and `mqtt` command |
 | `lc_apt.cpp`, `packages/` | package manager and the package repo |
 | `lc_ai.cpp` | `ai` command |
 | `lc_app.h`, `app_*.cpp` | C++ app API and examples |
@@ -249,9 +286,9 @@ Turn features off in `lc_config.h` to save flash:
 ## 🗺️ Roadmap
 
 - [ ] Test reports from more boards (ESP-01, Wemos D1 mini, Sonoff…)
-- [ ] MQTT client command
 - [ ] SSH public-key login
 - [ ] More `apt` packages (send yours as a pull request)
+- [x] MQTT client (0.4.0)
 - [x] `lpy` classes, lambdas and generators (0.3.0)
 - [x] SSH, scp and sftp (0.3.0)
 
@@ -259,6 +296,7 @@ Ideas and pull requests are welcome. Please open an [issue](https://github.com/R
 
 ## Versions
 
+- **0.4.0 "orchard"**: `mqtt` command and Python module, `ota github`, about 2 KB more free RAM
 - **0.3.1**: fixes a crash (abort) when an SSH client connects while memory is fragmented
 - **0.3.0 "grove"**: Python classes/closures/generators and `json`/`re`/`collections`, `apt`, SSH/scp/sftp, FTP, browser terminal and file manager, 1/2/4/16 MB builds
 - **0.2.0 "sapling"**: multitasking, POSIX shell, Python, C++ apps, `ai`, OTA, lite build

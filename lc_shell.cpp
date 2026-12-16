@@ -47,11 +47,11 @@ void shellSetHostname(const String& h) {
   if (!hostname.length()) hostname = "liftcate";
 }
 
-const Command* findCommand(const String& name) {
+CmdFn findCommand(const String& name) {
   for (int i = 0; i < commandCount; i++)
-    if (name == commands[i].name) return &commands[i];
+    if (!strcmp_P(name.c_str(), commands[i].name)) return (CmdFn)pgm_read_ptr(&commands[i].fn);
   for (LcApp* a = lcApps; a; a = a->next)
-    if (name == a->cmd.name) return &a->cmd;
+    if (name == a->cmd.name) return a->cmd.fn;
   return nullptr;
 }
 
@@ -344,7 +344,7 @@ static int runSimple(ShellCtx& s, const String& seg, Print& out, const String* i
     in = &inBuf;
   }
 
-  const Command* cmd = findCommand(argv[0]);
+  CmdFn cmd = findCommand(argv[0]);
   if (!cmd) {
     String path;
     if (isScriptPath(s, argv[0], path)) {
@@ -368,7 +368,7 @@ static int runSimple(ShellCtx& s, const String& seg, Print& out, const String* i
       target = &fo;
     }
   }
-  int rc = cmd->fn(s, *target, argc, argv, in);
+  int rc = cmd(s, *target, argc, argv, in);
   if (fo.f) fo.f.close();
   return rc;
 }
@@ -764,7 +764,7 @@ static void handleChar(LcSession& s, uint8_t c) {
     int count = 0;
     if (sp < 0) {
       for (int i = 0; i < commandCount; i++)
-        if (String(commands[i].name).startsWith(word)) { match = commands[i].name; count++; }
+        if (strncmp_P(word.c_str(), commands[i].name, word.length()) == 0) { match = FPSTR(commands[i].name); count++; }
       for (LcApp* a = lcApps; a; a = a->next)
         if (String(a->cmd.name).startsWith(word)) { match = a->cmd.name; count++; }
     }

@@ -125,13 +125,18 @@ struct Command {
   CmdFn fn;
 };
 
-extern const Command commands[];
+// built-in commands live in flash: name inline, read with strcmp_P / pgm_read_ptr
+struct BuiltinCmd {
+  char name[12];
+  CmdFn fn;
+};
+extern const BuiltinCmd commands[] PROGMEM;
 extern const int commandCount;
 extern LcSession sessions[];
 extern const int sessionCount;
 
 void shellInit();
-const Command* findCommand(const String& name);   // built-ins + C++ apps
+CmdFn findCommand(const String& name);   // built-ins + C++ apps, nullptr if unknown
 int  shellExecStatement(ShellCtx& s, const String& stmt, Print& out);  // && || | > (no ; or control flow)
 int  tokenize(ShellCtx& s, const String& line, String* argv, String& outFile, bool& append, String& inFile);
 String expandWord(ShellCtx& s, const String& w);

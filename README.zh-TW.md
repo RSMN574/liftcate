@@ -28,7 +28,8 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 - **瀏覽器終端機與檔案管理**
 - 用 C++ 寫的外掛程式
 - 呼叫 **Claude AI** 的 `ai` 指令
-- 三種 **OTA 無線更新**
+- **OTA 無線更新**：`ota github` 一個指令就從 GitHub 更新到最新版
+- **MQTT**：接 Home Assistant、Node-RED 等智慧家庭系統
 - 1、2、4、16 MB flash 各有對應的韌體
 
 可以從 USB 序列埠、Telnet、SSH 或瀏覽器登入。
@@ -75,6 +76,12 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 
 ---
 
+## 0.4.0 "orchard" 新功能
+
+- **`ota github`**：自動依照板子的 flash 大小，從 GitHub 下載最新韌體更新，檔案都會保留。`ota check` 只檢查有沒有新版。
+- **MQTT**：shell 的 `mqtt pub`／`mqtt sub` 指令，以及 Python 的 `mqtt` 模組。
+- **省記憶體**：指令表和預設檔案搬到 flash，多出約 2 KB 的 RAM。
+
 ## 0.3.0 "grove" 新功能
 
 - **Python 大幅擴充**：
@@ -117,10 +124,10 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 
 | Flash | 板子 | 韌體檔 | 檔案系統 | 內容 |
 |---|---|---|---|---|
-| **4 MB** | NodeMCU、Wemos D1 mini、大部分 ESP-12E/F | `firmware/liftcate-0.3.1-nodemcu-4M.bin` | 2 MB | 全部功能 |
-| **16 MB** | Wemos D1 mini Pro | `firmware/liftcate-0.3.1-d1minipro-16M.bin` | 14 MB | 全部功能 |
-| **2 MB** | ESP-WROOM-02、部分 ESP-12 模組 | `firmware/liftcate-0.3.1-generic-2M.bin` | 256 KB | 全部功能（DOUT 模式） |
-| **1 MB** | ESP-01 / ESP-01S、Sonoff 等 | `firmware/liftcate-0.3.1-lite-1M.bin` | 64 KB | 沒有 HTTPS／`ai`／mDNS（DOUT 模式） |
+| **4 MB** | NodeMCU、Wemos D1 mini、大部分 ESP-12E/F | `firmware/liftcate-0.4.0-nodemcu-4M.bin` | 2 MB | 全部功能 |
+| **16 MB** | Wemos D1 mini Pro | `firmware/liftcate-0.4.0-d1minipro-16M.bin` | 14 MB | 全部功能 |
+| **2 MB** | ESP-WROOM-02、部分 ESP-12 模組 | `firmware/liftcate-0.4.0-generic-2M.bin` | 256 KB | 全部功能（DOUT 模式） |
+| **1 MB** | ESP-01 / ESP-01S、Sonoff 等 | `firmware/liftcate-0.4.0-lite-1M.bin` | 64 KB | 沒有 HTTPS／`ai`／mDNS（DOUT 模式） |
 
 - 不知道板子的 flash 多大？執行 `python -m esptool --port COM3 flash_id`，看 "Detected flash size"。
 - 1 MB 精簡版因為空間不夠放兩份韌體，**不能用 OTA 更新**，只能接線燒錄。
@@ -131,7 +138,7 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 
 ```powershell
 pip install esptool
-python -m esptool --port COM3 write_flash 0x0 firmware\liftcate-0.3.1-nodemcu-4M.bin
+python -m esptool --port COM3 write_flash 0x0 firmware\liftcate-0.4.0-nodemcu-4M.bin
 ```
 
 - `COM3` 換成你的序列埠，可以在「裝置管理員 → 連接埠 (COM 和 LPT)」查到。找不到的話，先裝 CH340 或 CP2102 驅動。
@@ -332,7 +339,32 @@ ftp liftcate.local                         # 也可以用 FileZilla（被動模�
 - `/files`（限 root）：瀏覽、上傳、下載、預覽、刪除、建資料夾。
 - `/var/www` 裡的東西會變成網頁，圖片也可以，例如 `wget -O /var/www/cat.jpg 圖片網址`，再開 `http://板子IP/cat.jpg`。
 
-## 10. 用 C++ 寫程式
+## 10. MQTT（智慧家庭）
+
+把 broker 寫進 `/etc/mqtt.conf`（`host=`、`port=`、`user=`、`pass=`），或每次用 `-h -p -u -P` 指定。
+
+```sh
+mqtt pub home/room/temp 24.5            # 發佈（加 -r 會保留為最新值）
+adc | mqtt pub home/room/light          # 把指令的輸出發佈出去
+mqtt sub 'home/#'                       # 顯示收到的訊息，Ctrl-C 結束
+mqtt sub home/led/set &                 # 也可以在背景聽
+```
+
+Python（每個程式一條連線，QoS 0）：
+
+```python
+import mqtt, gpio, time
+mqtt.connect('192.168.0.10')            # 或 mqtt.connect(None) 使用 /etc/mqtt.conf
+mqtt.subscribe('home/led/set')
+while True:
+    m = mqtt.check()                    # 有訊息回傳 (topic, 內容)，沒有就回傳 None，不會卡住
+    if m:
+        gpio.led(m[1] == 'on')
+        mqtt.publish('home/led/state', m[1])
+    time.sleep(0.1)
+```
+
+## 11. 用 C++ 寫程式
 
 板子上沒辦法編譯 C++，所以 C++ 程式要和系統一起編譯進韌體。
 
@@ -352,7 +384,7 @@ LC_APP(hello, "print a greeting") {
 
 需要等待時，請用 `lcSleep(毫秒)` 取代 `delay()`。這樣其他工作才能繼續執行，而且在使用者按 `Ctrl-C` 時會回傳 false。輸入 `apps` 可以列出編進去的 C++ 程式。
 
-## 11. AI 指令（Claude）
+## 12. AI 指令（Claude）
 
 1. 到 https://console.anthropic.com 申請 API key。
 2. 用 root 登入後執行：`echo key=sk-ant-你的key > /etc/ai.conf`
@@ -374,21 +406,24 @@ ai config                        # 查看目前設定
 - **時間要正確**：憑證檢查需要正確的時間，連上 WiFi 後 ntpd 會自動校時。如果還是連不上，可以加 `-k` 跳過憑證檢查。
 - **安全提醒**：`/etc/ai.conf` 裡的 key 其他使用者也讀得到，不要在共用的板子上放 key。
 
-## 12. OTA 無線更新（2 MB 以上的板子）
+## 13. OTA 無線更新（2 MB 以上的板子）
 
 | 方法 | 怎麼做 |
 |---|---|
+| GitHub | `ota check` 檢查新版，`ota github` 下載並安裝（自動選對 flash 大小的檔案） |
 | 指令 | `ota http://192.168.1.10:8000/liftcate.bin`（也支援 https；用 `ota` 查看目前版本與剩餘空間） |
 | 瀏覽器 | 開 `http://板子IP/update`，用 root 帳密登入後選擇 `.bin` 上傳 |
 | Arduino IDE | 連接埠選網路上的 `liftcate`，密碼 `liftcate` |
 
+`ota github` 讀的是本專案的 [`firmware/manifest.txt`](firmware/manifest.txt)。HTTPS 需要約 22 KB 連續記憶體，不夠時會暫停 sshd、ftpd。想改用自己 fork 的版本，在 `/etc/ota.conf` 寫 `repo=https://raw.githubusercontent.com/你的帳號/liftcate/main/firmware`。
+
 從電腦提供韌體檔最簡單的方法是在韌體所在的資料夾執行 `python -m http.server 8000`。
 
-## 13. 網頁伺服器
+## 14. 網頁伺服器
 
 `httpd` 預設開啟，會把 `/var/www` 裡的檔案放到 `http://板子IP/`。不需要的話，可以用 `service httpd stop` 關掉來省記憶體。
 
-## 14. 縮小體積與功能開關
+## 15. 縮小體積與功能開關
 
 `lc_config.h` 可以關掉不需要的功能：
 
@@ -403,7 +438,7 @@ ai config                        # 查看目前設定
 
 0.2.0 也改用 lwIP 的低記憶體版本，又省了約 10 KB。
 
-## 15. 檔案系統配置
+## 16. 檔案系統配置
 
 ```
 /bin            自己寫的腳本與 Python 程式（可以直接用檔名執行）
@@ -418,7 +453,7 @@ ai config                        # 查看目前設定
 /root  /home/<user>  /tmp  /var/log
 ```
 
-## 16. 安全注意事項
+## 17. 安全注意事項
 
 - 一定要改掉預設的 root 密碼。
 - Telnet、FTP、HTTP（包含瀏覽器終端機）都不加密，只能在信任的區域網路上使用。能用 SSH／scp／sftp 就用它們，不用的服務可以關掉：`service ftpd stop`、`service telnetd stop`。
@@ -426,7 +461,7 @@ ai config                        # 查看目前設定
 - OTA 與熱點密碼寫在 `lc_net.cpp` 的 `AP_PASSWORD`，正式使用前請改掉再自己編譯。
 - 網頁上傳韌體需要 root 帳密。
 
-## 17. 原始碼結構
+## 18. 原始碼結構
 
 | 檔案 | 內容 |
 |---|---|
@@ -442,6 +477,7 @@ ai config                        # 查看目前設定
 | `lc_web.cpp` | 瀏覽器終端機與檔案管理 |
 | `lc_ssh.cpp` | SSH 伺服器、scp、sftp |
 | `lc_ftp.cpp` | FTP 伺服器 |
+| `lc_mqtt.*` | MQTT 用戶端與 `mqtt` 指令 |
 | `lc_apt.cpp`、`packages/` | 套件管理與套件庫 |
 | `lc_ai.cpp` | `ai` 指令 |
 | `lc_app.h`、`app_*.cpp` | C++ 程式介面與範例 |
@@ -449,6 +485,7 @@ ai config                        # 查看目前設定
 
 ## 版本
 
+- 0.4.0 "orchard"：MQTT、`ota github`、多出約 2 KB RAM
 - 0.3.1：修正記憶體零碎時 SSH 連線會讓系統當機（Abort called）的問題
 - 0.3.0 "grove"：Python class／generator／json／re、apt、SSH／scp／sftp、FTP、瀏覽器終端機與檔案管理、1／2／4／16 MB 韌體
 - 0.2.0 "sapling"：多工、POSIX shell、Python、C++ 程式、AI、OTA、精簡版

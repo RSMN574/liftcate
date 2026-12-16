@@ -20,6 +20,10 @@
 #ifndef LC_WITH_OTA
 #define LC_WITH_OTA   1   // firmware update over WiFi   (~ +15 KB)
 #endif
+// where `ota github` looks for manifest.txt and the firmware files
+#ifndef LC_OTA_REPO
+#define LC_OTA_REPO "https://raw.githubusercontent.com/RSMN574/liftcate/main/firmware"
+#endif
 #ifndef LC_WITH_MDNS
 #define LC_WITH_MDNS  1   // reach the board as name.local (~ +25 KB)
 #endif

@@ -1,0 +1,302 @@
+# liftcate
+
+liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
+
+- 核心訊息（`dmesg`）與 `/proc`
+- 根檔案系統（LittleFS）
+- 多使用者登入，以及類 POSIX 的 shell（`lsh`）
+- **多工**（背景工作、`ps`/`top`/`kill`、`cron`）
+- 內建的**迷你 Python**
+- 用 C++ 寫的外掛程式
+- 呼叫 **Claude AI** 的 `ai` 指令
+- 三種 **OTA 無線更新**
+
+可以從 USB 序列埠或 WiFi Telnet 登入。
+
+> 為什麼不是「真的」Linux？ESP8266 只有約 80 KB RAM，也沒有 MMU，Linux 核心放不進去。所以 liftcate 自己做了一套小型系統，用起來跟 Linux 很像。
+
+```
+root@liftcate:~# python hello.py &
+[12]
+root@liftcate:~# for i in 1 2 3; do echo $((i * 10)); done
+10
+20
+30
+root@liftcate:~# dmesg | ai "這些開機訊息正常嗎？"
+看起來都正常：檔案系統掛載成功、WiFi 已連線……
+```
+
+---
+
+## 0.2.0 "sapling" 新功能
+
+- **真正的多工**：用 `cmd &` 把工作丟到背景，前景工作可以按 `Ctrl-C` 中止、按 `Ctrl-Z` 暫停。
+  - 工作控制：`jobs`、`fg`、`bg`、`wait`、`nohup`。
+  - 行程管理：`ps`、`top`（看 CPU 使用率與 load average）、`kill`、`killall`、`pidof`。
+  - 背景跑無窮迴圈時，shell 一樣順暢。
+- **POSIX shell 語法**：
+  - 流程控制：`if/elif/else/fi`、`while`、`until`、`for … in`、`break`、`continue`。
+  - 展開：算術 `$(( ))`、指令替換 `$( )`、萬用字元 `*` `?`。
+  - 腳本相關：`read`、`test`/`[ ]`、腳本參數 `$1 $# $@`、`$?`、`$$`、`$!`。
+  - 其他：`&&`、`||`、`!`、`<` 輸入導向，以及 `~/.profile`、`PS1`。
+  - 輸入：按 Tab 補完指令與檔名，`!!`、`!n` 重複執行歷史指令。
+- **約 110 個指令**，新增的有：
+  - 文字處理：`sort` `uniq` `cut` `tr` `rev` `tee` `nl` `diff` `xargs` `seq` `printf` `expr` `basename` `dirname`。
+  - 編碼與雜湊：`base64` `md5sum` `sha1sum`。
+  - 其他：`find` `du` `stat` `cal` `watch` `time`。
+  - 網路：`ping` `curl` `crontab`。
+  - `/proc`：`/proc/cpuinfo`、`meminfo`、`loadavg`、`<pid>/status` 等。
+- **迷你 Python（lpy）**：`python app.py` 可以在背景跑，也能控制 GPIO。
+- **C++ 程式**：寫成 `app_*.cpp` 編進韌體，就會變成新指令。
+- **`ai` 指令**：從 shell 直接問 Claude，回答會即時串流顯示。
+- **OTA 更新**：可以用指令從網址更新、從瀏覽器上傳，或用 Arduino IDE 透過網路更新。
+- **網頁伺服器**：`/var/www` 裡的檔案會放到網路上。
+- **HTTPS 會驗證憑證**：韌體內建 Google Trust Services 與 Let's Encrypt 的根憑證。
+- **兩種韌體**：4 MB 完整版，以及給 ESP-01 這類 1 MB 板子用的精簡版。
+
+## 1. 硬體與韌體檔
+
+| 板子 | 韌體檔 | 內容 |
+|---|---|---|
+| NodeMCU、Wemos D1 mini 等 **4 MB** 板子 | `firmware/liftcate-0.2.0-nodemcu-4M.bin`（657 KB） | 全部功能 |
+| ESP-01 / ESP-01S 等 **1 MB** 板子 | `firmware/liftcate-0.2.0-lite-1M.bin`（537 KB） | 沒有 HTTPS／`ai`／mDNS，檔案系統 64 KB |
+
+> 精簡版因為 1 MB 空間不夠放兩份韌體，**不能用 OTA 更新**，只能接線燒錄。
+
+## 2. 燒錄
+
+### 方法 A：直接燒入編好的韌體（最快）
+
+```powershell
+pip install esptool
+python -m esptool --port COM3 write_flash 0x0 firmware\liftcate-0.2.0-nodemcu-4M.bin
+```
+
+- `COM3` 換成你的序列埠，可以在「裝置管理員 → 連接埠 (COM 和 LPT)」查到。找不到的話，先裝 CH340 或 CP2102 驅動。
+- 從 0.1.0 升級時，檔案系統裡原本的檔案（密碼、WiFi 設定、腳本）都會保留。
+- 已經在跑 0.1.0 的板子，也可以用 Arduino IDE 的網路連接埠升級（OTA 密碼 `liftcate`）。
+
+### 方法 B：Arduino IDE
+
+1. 在「偏好設定 → 額外的開發板管理員網址」加入 `https://arduino.esp8266.com/stable/package_esp8266com_index.json`。
+2. 在開發板管理員安裝 **esp8266**（3.1.2 版已測試）。
+3. 打開 `liftcate.ino`，資料夾名稱必須是 `liftcate`。
+4. 選擇開發板與設定：
+   - 4 MB 板子：開發板選 **NodeMCU 1.0**，Flash Size 選 **4MB (FS:2MB OTA:~1019KB)**，lwIP Variant 選 **v2 Lower Memory (no features)**。
+   - 1 MB 板子（ESP-01）：開發板選 **Generic ESP8266 Module**，Flash Size 選 **1MB (FS:64KB OTA:~470KB)**，並把 `lc_config.h` 裡的 `LC_WITH_TLS` 和 `LC_WITH_MDNS` 改成 0。
+5. 上傳。
+
+### 方法 C：PlatformIO
+
+```bash
+pio run -e nodemcuv2 -t upload     # 4 MB 完整版
+pio run -e lite1m -t upload        # 1 MB 精簡版
+```
+
+（`platformio.ini` 已設定好，不過我只用 Arduino 工具鏈實際編譯過。）
+
+## 3. 第一次開機
+
+1. 用序列埠終端機連線，鮑率 **115200**。
+2. 登入：帳號 **root**，密碼 **liftcate**。
+3. **立刻改密碼**：`passwd 你的新密碼`
+4. 連上 WiFi：`wifi connect "我家WiFi" 密碼`。設定會存起來，之後開機自動連線。
+   - 30 秒內連不上時，會自己開熱點 `liftcate-XXXXXX`（密碼 `liftcate`）。連上熱點後，裝置的 IP 是 `192.168.4.1`。
+5. 從電腦登入：`telnet 板子的IP`，或用 `telnet liftcate.local`。
+
+## 4. 多工
+
+ESP8266 只有一個 CPU 核心，liftcate 用「合作式多工」：每個工作最多連續執行 15 毫秒，就把 CPU 交給下一個工作、終端機和網路服務。
+
+```
+root@liftcate:~# python blink.py &          # 丟到背景
+[12]
+root@liftcate:~# for i in 1 2 3; do echo bg $i; sleep 1; done &
+root@liftcate:~# jobs
+root@liftcate:~# top                         # 按 Ctrl-C 離開
+root@liftcate:~# kill 12                     # 或 killall python
+root@liftcate:~# python loop.py              # 前景執行
+^Z                                           # Ctrl-Z 暫停
+[15]+  Stopped                 python loop.py
+root@liftcate:~# bg                          # 讓它在背景繼續跑
+```
+
+`/etc/rc.local` 會在開機時以背景工作執行。排程用 `crontab -e` 或直接編輯 `/etc/crontab`，支援三種寫法：
+- 標準 5 欄位格式
+- `@reboot`
+- `@every 秒數`
+
+## 5. Shell 腳本
+
+```sh
+# /bin/check  （存好後直接打 check 執行）
+n=0
+for f in /etc/*; do
+  n=$((n + 1))
+done
+echo "/etc 有 $n 個檔案"
+if [ $n -gt 5 ]; then echo 很多; else echo 很少; fi
+echo -n "你的名字? "; read name
+echo "哈囉 $name，今天是 $(date +%A)"
+```
+
+用 `edit 檔名` 編輯檔案，指令說明見 `help`。
+
+## 6. 迷你 Python（lpy）
+
+`python 檔案.py`、`python3`、`python -c '程式'` 都可以用。
+
+- 程式會先編譯成位元組碼再執行，跟 shell 一樣能多工，也可以放到背景（`python app.py &`）。
+- 開頭寫 `#!/bin/python` 的檔案放在 `/bin`，可以直接用檔名執行。
+- 範例在 `/root/hello.py` 與 `/root/blink.py`。
+
+```python
+import gpio, time, os
+gpio.mode(5, 'out')                      # D1
+for i in range(10):
+    gpio.write(5, i % 2)
+    print(f'第 {i} 次，A0 = {gpio.adc()}')
+    time.sleep(0.5)
+temp = {'room': 24.5}
+with open('/tmp/log.txt', 'a') as f:
+    f.write(str(temp) + '\n')
+print(os.popen('uptime').read())         # 執行 shell 指令並取得輸出
+```
+
+**支援的語法**：
+- 型別：int、float（32 位元）、str（中文長度正確）、list、tuple、dict、None、bool。
+- 運算：`+ - * / // % **`、位元運算、比較、`and/or/not`、`in`、`x if c else y`、切片 `a[1:3]`。
+- 字串格式：f-string、`%` 與 `.format()`。
+- 流程控制：`if/elif/else`、`while`、`for`、`break/continue`。
+- 函式：`def`（可用預設值和關鍵字參數）、`global`、`return`。
+- 其他：`try/except/raise`、`assert`、`with`、`del`、`import`、list comprehension、多重指定 `a, b = b, a`。
+
+**內建函式**：
+- 一般：`print input len str int float bool range abs min max sum sorted reversed enumerate zip list tuple dict ord chr round hex bin any all divmod pow repr type open exit`。
+- 字串、list、dict 常用的方法都有。
+
+**模組**：
+
+| 模組 | 內容 |
+|---|---|
+| `time` | `sleep`、`sleep_ms`、`time`、`ticks_ms`、`localtime` |
+| `math` | `sqrt`、`sin`、`cos`、`floor`、`pi` 等 |
+| `random` | `randint`、`random`、`choice` |
+| `os` | `system`、`popen`、`listdir`、`getenv`、`remove`、`mkdir`、`getcwd` |
+| `sys` | `argv`、`exit` |
+| `gpio` | `mode`、`write`、`read`、`adc`、`pwm`、`led` |
+
+**不支援**：class、lambda、generator、`*args`、set。
+
+## 7. 用 C++ 寫程式
+
+板子上沒辦法編譯 C++，所以 C++ 程式要和系統一起編譯進韌體。
+
+1. 在 `liftcate.ino` 旁邊新增 `app_名稱.cpp`。
+2. 寫好後重新編譯、燒錄，它就變成一個新指令。
+3. 新指令可以用在管線、重新導向，也可以用 `&` 放到背景。
+
+範例在 `app_hello.cpp` 和 `app_blink.cpp`：
+
+```cpp
+#include "lc_app.h"
+LC_APP(hello, "print a greeting") {
+  out.println("Hello, " + (argc > 1 ? argv[1] : s.user));
+  return 0;                      // 結束碼 $?
+}
+```
+
+需要等待時，請用 `lcSleep(毫秒)` 取代 `delay()`。這樣其他工作才能繼續執行，而且在使用者按 `Ctrl-C` 時會回傳 false。輸入 `apps` 可以列出編進去的 C++ 程式。
+
+## 8. AI 指令（Claude）
+
+1. 到 https://console.anthropic.com 申請 API key。
+2. 用 root 登入後執行：`echo key=sk-ant-你的key > /etc/ai.conf`
+3. 開始使用：
+
+```
+ai 用一句話解釋 ESP8266
+ai -e high 幫我寫一個讀取 DHT11 的 Python 範例
+dmesg | ai 這些開機訊息有沒有問題？
+cat /tmp/log.txt | ai 幫我整理成表格
+ai config                        # 查看目前設定
+```
+
+- **預設設定**：模型 `claude-opus-5-5`，思考程度 `low`，最多 2048 tokens。
+  - 可以在 `/etc/ai.conf` 改 `model=`、`effort=`（low/medium/high/xhigh/max）、`max_tokens=`、`system=`。
+  - 也可以用 `-m`、`-e`、`-t`、`-s` 參數臨時指定。
+- **備援模型**：已開啟。如果 Claude 的安全機制拒答，會自動改用其他模型回答。
+- **記憶體**：HTTPS 連線需要約 22 KB 空閒記憶體。不夠時，先用 `service httpd stop` 或 `service mdnsd stop` 釋放。
+- **時間要正確**：憑證檢查需要正確的時間，連上 WiFi 後 ntpd 會自動校時。如果還是連不上，可以加 `-k` 跳過憑證檢查。
+- **安全提醒**：`/etc/ai.conf` 裡的 key 其他使用者也讀得到，不要在共用的板子上放 key。
+
+## 9. OTA 無線更新（4 MB 板子）
+
+| 方法 | 怎麼做 |
+|---|---|
+| 指令 | `ota http://192.168.1.10:8000/liftcate.bin`（也支援 https；用 `ota` 查看目前版本與剩餘空間） |
+| 瀏覽器 | 開 `http://板子IP/update`，用 root 帳密登入後選擇 `.bin` 上傳 |
+| Arduino IDE | 連接埠選網路上的 `liftcate`，密碼 `liftcate` |
+
+從電腦提供韌體檔最簡單的方法是在韌體所在的資料夾執行 `python -m http.server 8000`。
+
+## 10. 網頁伺服器
+
+`httpd` 預設開啟，會把 `/var/www` 裡的檔案放到 `http://板子IP/`。不需要的話，可以用 `service httpd stop` 關掉來省記憶體。
+
+## 11. 縮小體積與功能開關
+
+`lc_config.h` 可以關掉不需要的功能：
+
+| 開關 | 功能 | 約佔 flash |
+|---|---|---|
+| `LC_WITH_TLS` | HTTPS 與 `ai` | 110 KB |
+| `LC_WITH_HTTPD` | 網頁伺服器 | 25 KB |
+| `LC_WITH_MDNS` | mDNS | 25 KB |
+| `LC_WITH_OTA` | Arduino OTA | 15 KB |
+
+0.2.0 也改用 lwIP 的低記憶體版本，又省了約 10 KB。
+
+## 12. 檔案系統配置
+
+```
+/bin            自己寫的腳本與 Python 程式（可以直接用檔名執行）
+/etc/passwd     使用者與密碼雜湊
+/etc/rc.local   開機時在背景執行的腳本
+/etc/crontab    排程
+/etc/ai.conf    ai 指令設定
+/etc/wifi.conf  WiFi 設定
+/etc/timezone   時區（預設 CST-8，台灣時間）
+/var/www        網頁伺服器的檔案
+/proc           系統資訊（cpuinfo、meminfo、loadavg、<pid>/status……）
+/root  /home/<user>  /tmp  /var/log
+```
+
+## 13. 安全注意事項
+
+- 一定要改掉預設的 root 密碼。
+- Telnet 和 HTTP 都不加密，只能在信任的區域網路上使用。
+- OTA 與熱點密碼寫在 `lc_net.cpp` 的 `AP_PASSWORD`，正式使用前請改掉再自己編譯。
+- 網頁上傳韌體需要 root 帳密。
+
+## 14. 原始碼結構
+
+| 檔案 | 內容 |
+|---|---|
+| `lc_main.cpp` | 開機流程、主迴圈 |
+| `lc_kernel.*` | 行程表、排程器、服務、dmesg |
+| `lc_shell.*` | 終端機、登入、行編輯、指令解析與展開 |
+| `lc_job.*` | 腳本直譯器（if/for/while、背景工作） |
+| `lc_lpy.*` | 迷你 Python 編譯器與虛擬機 |
+| `lc_cmds*.cpp` | 內建指令 |
+| `lc_procfs.cpp` | `/proc` 與 `/dev` |
+| `lc_cron.cpp` | crond |
+| `lc_net.*` | WiFi、telnetd、ntpd、mDNS、OTA、httpd、TLS |
+| `lc_ai.cpp` | `ai` 指令 |
+| `lc_app.h`、`app_*.cpp` | C++ 程式介面與範例 |
+| `lc_config.h` | 功能開關 |
+
+## 版本
+
+- 0.2.0 "sapling"：多工、POSIX shell、Python、C++ 程式、AI、OTA、精簡版
+- 0.1.0 "sprout"：第一版

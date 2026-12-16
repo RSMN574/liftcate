@@ -1,0 +1,26 @@
+// lc_config.h : build-time feature switches. Turn features off to make the
+// firmware smaller (each line shows roughly how much flash it costs).
+#pragma once
+
+#ifndef LC_WITH_TLS
+#define LC_WITH_TLS   1   // https (ai, wget https://, ota https://)  (~ +110 KB flash)
+#endif
+#ifndef LC_WITH_AI
+#define LC_WITH_AI    LC_WITH_TLS   // `ai` command (Claude API), needs TLS
+#endif
+#ifndef LC_WITH_HTTPD
+#define LC_WITH_HTTPD 1   // web server: /var/www + firmware upload page (~ +25 KB)
+#endif
+#ifndef LC_WITH_OTA
+#define LC_WITH_OTA   1   // firmware update over WiFi   (~ +15 KB)
+#endif
+#ifndef LC_WITH_MDNS
+#define LC_WITH_MDNS  1   // reach the board as name.local (~ +25 KB)
+#endif
+#ifndef LC_WITH_WGET
+#define LC_WITH_WGET  1   // wget / curl over http       (~ +20 KB)
+#endif
+
+#define LC_MAX_PROCS   16   // process table size
+#define LC_MAX_TELNET  2    // simultaneous telnet logins
+#define LC_SLICE_MS    15   // max time a job may run before the scheduler switches

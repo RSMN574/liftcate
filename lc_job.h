@@ -1,0 +1,58 @@
+// lc_job.h : jobs = processes that run shell scripts (or lpy programs) step by step
+#pragma once
+#include <Arduino.h>
+#include <vector>
+#include "lc_kernel.h"
+#include "lc_shell.h"
+
+struct LpyVM;
+
+// Sends a job's output to the terminal it was started from (if still logged in).
+class JobOut : public Print {
+ public:
+  int8_t tty = -1;
+  int16_t ttyPid = 0;
+  size_t write(uint8_t c) override;
+  size_t write(const uint8_t* b, size_t n) override;
+};
+
+struct Job {
+  enum Engine : uint8_t { SHELL, PYTHON };
+  Engine engine = SHELL;
+  // compiled script
+  std::vector<String> st;
+  std::vector<int16_t> jmp, end, iter;
+  int pc = 0;
+  bool resume = false;     // re-entering a loop head from done/continue
+  bool jumped = false;     // arrived at elif/else by a jump
+  // context
+  ShellCtx* ctx = nullptr;
+  ShellCtx own;
+  String args[10];
+  uint8_t nargs = 0;
+  int lastRc = 0;
+  // read builtin
+  String readVar;
+  bool readWait = false;
+  // output
+  JobOut jout;
+  Print* out = nullptr;
+  bool sync = false;       // runs inline (inside $(...), &&, time), may block
+  LpyVM* py = nullptr;
+};
+
+extern Job* curJob;
+extern int16_t lastBgPid;
+
+// Start a job process. shared != nullptr: run in that context (foreground);
+// otherwise in a copy of base (background / subshell).
+Proc* jobSpawn(const String& prog, const String& name, ShellCtx* shared, const ShellCtx& base,
+               int ppid, int tty, bool fg, const String* args = nullptr, int nargs = 0,
+               Job::Engine engine = Job::SHELL);
+// Run a script to completion right now (used by $(...), time, scripts inside && / |).
+int jobRunSync(const String& prog, ShellCtx& ctx, Print& out, const String* args = nullptr, int nargs = 0);
+// Deliver a line typed at the terminal to a job blocked in `read`.
+bool jobDeliverLine(Proc& p, const String& line);
+String jobArg(int i);
+int jobArgCount();
+bool isScriptPath(ShellCtx& s, const String& word, String& path);

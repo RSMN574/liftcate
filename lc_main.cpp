@@ -1,0 +1,36 @@
+// lc_main.cpp : boot sequence (setup) and main loop
+#include <Arduino.h>
+#include "lc_kernel.h"
+#include "lc_fs.h"
+#include "lc_net.h"
+#include "lc_shell.h"
+#include "lc_job.h"
+
+void setup() {
+  Serial.begin(115200);
+  delay(200);
+  Serial.println();
+  Serial.println();
+  klog(F(LC_NAME " version " LC_VERSION " (" LC_CODENAME ")"));
+  klog(String(F("cpu: ESP8266 chip ")) + String(ESP.getChipId(), HEX) + F(" @ ") + ESP.getCpuFreqMHz() + F(" MHz"));
+  klog(String(F("mem: ")) + ESP.getFreeHeap() + F(" bytes heap free"));
+  klog(String(F("flash: ")) + (ESP.getFlashChipRealSize() / 1024) + F("K, reset reason: ") + ESP.getResetReason());
+  procAlloc(P_INIT, F("init"), F("root"), 0);  // pid 1
+  if (!fsInit()) klog(F("init: running without a root filesystem!"));
+  netInit();
+  klog(F("init: entering runlevel 3"));
+  shellInit();
+  // /etc/rc.local runs as a background job owned by init; its output goes to the serial console
+  String rc = fsReadFile(F("/etc/rc.local"));
+  if (rc.length()) {
+    ShellCtx root;
+    if (jobSpawn(rc, F("/etc/rc.local"), nullptr, root, 1, -2, false)) klog(F("init: started /etc/rc.local"));
+  }
+}
+
+void loop() {
+  netLoop();
+  shellLoop();
+  schedTick();
+  delay(1);
+}

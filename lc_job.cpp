@@ -1,0 +1,437 @@
+// lc_job.cpp : the lsh script interpreter. A script is compiled into a list of
+// statements; the scheduler executes a few of them per time slice, so many
+// scripts (and the terminals) run at the same time.
+#include "lc_job.h"
+#include "lc_fs.h"
+#include "lc_lpy.h"
+
+Job* curJob = nullptr;
+int16_t lastBgPid = 0;
+
+// ---------------- output ----------------
+size_t JobOut::write(uint8_t c) { return write(&c, 1); }
+size_t JobOut::write(const uint8_t* b, size_t n) {
+  if (tty == -2) { consoleOut().write(b, n); return n; }
+  if (tty < 0 || tty >= sessionCount) return n;
+  LcSession& s = sessions[tty];
+  if (s.state == LcSession::OFF || s.pid != ttyPid) return n;
+  s.term.write(b, n);
+  return n;
+}
+
+// ---------------- helpers ----------------
+static String firstWord(const String& s, String* rest = nullptr) {
+  int i = 0;
+  while (i < (int)s.length() && s[i] != ' ' && s[i] != '\t') i++;
+  String w = s.substring(0, i);  // s may alias *rest
+  if (rest) { String r = s.substring(i); r.trim(); *rest = r; }
+  return w;
+}
+
+static bool isKeyword(const String& w) {
+  return w == "if" || w == "then" || w == "elif" || w == "else" || w == "fi" || w == "while" ||
+         w == "until" || w == "for" || w == "do" || w == "done" || w == "break" || w == "continue";
+}
+
+String jobArg(int i) {
+  if (!curJob || i < 0 || i >= curJob->nargs) return String();
+  return curJob->args[i];
+}
+int jobArgCount() { return curJob ? max(0, curJob->nargs - 1) : 0; }
+
+bool isScriptPath(ShellCtx& s, const String& word, String& path) {
+  if (word.indexOf('/') >= 0) path = fsResolve(s.cwd, homeOf(s.user), word);
+  else path = "/bin/" + word;
+  return LittleFS.exists(path) && !fsIsDir(path);
+}
+
+// ---------------- compiler ----------------
+static void pushStmt(Job& j, String s) {
+  s.trim();
+  if (!s.length() || s[0] == '#') return;
+  // "then cmd", "do cmd", "else cmd" -> keyword + statement
+  String rest;
+  String w = firstWord(s, &rest);
+  if ((w == "then" || w == "do" || w == "else") && rest.length()) {
+    j.st.push_back(w);
+    pushStmt(j, rest);
+    return;
+  }
+  j.st.push_back(s);
+}
+
+static bool compile(Job& j, const String& prog, String& err) {
+  String cur;
+  char q = 0;
+  int paren = 0;
+  for (unsigned i = 0; i < prog.length(); i++) {
+    char c = prog[i];
+    if (q) { cur += c; if (c == q) q = 0; continue; }
+    if (c == '\\' && i + 1 < prog.length()) { cur += c; cur += prog[++i]; continue; }
+    if (c == '\'' || c == '"') { q = c; cur += c; continue; }
+    if (c == '(') paren++;
+    if (c == ')' && paren) paren--;
+    if (c == '#' && !paren && (cur.length() == 0 || cur.endsWith(" "))) {  // comment
+      while (i + 1 < prog.length() && prog[i + 1] != '\n') i++;
+      continue;
+    }
+    if ((c == '\n' || c == ';' || c == '\r') && !paren) { pushStmt(j, cur); cur = ""; continue; }
+    cur += c;
+  }
+  pushStmt(j, cur);
+
+  int n = j.st.size();
+  j.jmp.assign(n, -1);
+  j.end.assign(n, -1);
+  j.iter.assign(n, -1);
+  std::vector<int16_t> stack;     // open if/loop statements
+  std::vector<int16_t> branches;  // if/elif/else indices of open ifs (-1 separates ifs)
+  for (int i = 0; i < n; i++) {
+    String w = firstWord(j.st[i]);
+    if (w == "if") { stack.push_back(i); branches.push_back(-1); branches.push_back(i); }
+    else if (w == "elif" || w == "else") {
+      if (stack.empty() || firstWord(j.st[stack.back()]) != "if") { err = w + " without if"; return false; }
+      j.jmp[branches.back()] = i;
+      branches.push_back(i);
+    } else if (w == "fi") {
+      if (stack.empty() || firstWord(j.st[stack.back()]) != "if") { err = "fi without if"; return false; }
+      j.jmp[branches.back()] = i;
+      while (!branches.empty() && branches.back() != -1) { j.end[branches.back()] = i; branches.pop_back(); }
+      if (!branches.empty()) branches.pop_back();
+      stack.pop_back();
+    } else if (w == "while" || w == "until" || w == "for") {
+      stack.push_back(i);
+    } else if (w == "done") {
+      if (stack.empty() || firstWord(j.st[stack.back()]) == "if") { err = "done without do"; return false; }
+      j.jmp[stack.back()] = i;
+      j.jmp[i] = stack.back();
+      stack.pop_back();
+    } else if (w == "break" || w == "continue") {
+      int loop = -1;
+      for (int k = stack.size() - 1; k >= 0; k--)
+        if (firstWord(j.st[stack[k]]) != "if") { loop = stack[k]; break; }
+      if (loop < 0) { err = w + " outside a loop"; return false; }
+      j.jmp[i] = loop;
+    }
+  }
+  if (!stack.empty()) { err = "unexpected end of script (missing fi/done)"; return false; }
+  return true;
+}
+
+// ---------------- execution ----------------
+static Proc* spawnChild(Job& j, Proc* p, const String& prog, const String& name, bool share,
+                        const String* args, int nargs, Job::Engine eng = Job::SHELL) {
+  int tty = p ? p->tty : -1;
+  return jobSpawn(prog, name, share ? j.ctx : nullptr, *j.ctx, p ? p->pid : 1, tty,
+                  p ? p->fg : false, args, nargs, eng);
+}
+
+static int runScriptFile(Job& j, Proc* p, const String& path, int argc, String* argv, bool share,
+                         bool& paused) {
+  String prog = fsReadFile(path);
+  bool py = path.endsWith(".py") || prog.startsWith("#!/bin/python") || prog.startsWith("#!/usr/bin/python");
+  if (j.sync) {
+    if (py) return lpyRunSync(prog, *j.ctx, *j.out, argv, argc);
+    return jobRunSync(prog, *j.ctx, *j.out, argv, argc);
+  }
+  Proc* c = spawnChild(j, p, prog, path, share, argv, argc, py ? Job::PYTHON : Job::SHELL);
+  if (!c) return 1;  // jobSpawn already said why
+  p->waitPid = c->pid;
+  p->state = 'S';
+  paused = true;
+  return 0;
+}
+
+// Executes the statement at pc. Returns false when the job must pause.
+static bool stepStmt(Job& j, Proc* p) {
+  String stmt = j.st[j.pc];
+  String rest;
+  String w = firstWord(stmt, &rest);
+  Print& out = *j.out;
+  bool jumped = j.jumped;
+  j.jumped = false;
+
+  if (isKeyword(w)) {
+    if (w == "if" || w == "elif") {
+      if (w == "elif" && !jumped) { j.pc = j.end[j.pc] + 1; return true; }  // previous branch ran
+      int rc = shellExecStatement(*j.ctx, rest, out);
+      if (rc == 0) j.pc++;
+      else { j.pc = j.jmp[j.pc]; j.jumped = true; if (firstWord(j.st[j.pc]) == "fi") j.pc++; }
+    } else if (w == "else") {
+      if (jumped) j.pc++;
+      else j.pc = j.end[j.pc] + 1;
+    } else if (w == "then" || w == "do" || w == "fi") {
+      j.pc++;
+    } else if (w == "while" || w == "until") {
+      j.resume = false;
+      int rc = shellExecStatement(*j.ctx, rest, out);
+      bool ok = (rc == 0) != (w == "until");
+      j.pc = ok ? j.pc + 1 : j.jmp[j.pc] + 1;
+      if (!ok) return true;
+      return !(p && p->killed);
+    } else if (w == "for") {
+      // for VAR in words...
+      String var, items;
+      var = firstWord(rest, &items);
+      String inw = firstWord(items, &items);
+      if (inw != "in") { out.println(F("lsh: for: expected 'for VAR in ...'")); j.pc = j.jmp[j.pc] + 1; return true; }
+      String argv[LC_MAX_ARGS];
+      String rf, ri; bool ap;
+      int n = tokenize(*j.ctx, items, argv, rf, ap, ri);
+      // word-split results of expansions like $(ls)
+      std::vector<String> words;
+      for (int k = 0; k < n; k++) {
+        String a = argv[k];
+        a.replace('\n', ' ');
+        int i = 0;
+        while (i < (int)a.length()) {
+          while (i < (int)a.length() && a[i] == ' ') i++;
+          int e = a.indexOf(' ', i);
+          if (e < 0) e = a.length();
+          if (e > i) words.push_back(a.substring(i, e));
+          i = e;
+        }
+      }
+      int16_t& it = j.iter[j.pc];
+      it = j.resume ? it + 1 : 0;
+      j.resume = false;
+      if (it < (int)words.size()) { envSet(var, words[it]); j.pc++; }
+      else { it = -1; j.pc = j.jmp[j.pc] + 1; }
+    } else if (w == "done") {
+      j.pc = j.jmp[j.pc];
+      j.resume = true;
+      return !(p && p->killed);  // let other jobs run between iterations
+    } else if (w == "break") {
+      int loop = j.jmp[j.pc];
+      j.iter[loop] = -1;
+      j.pc = j.jmp[loop] + 1;
+    } else if (w == "continue") {
+      j.pc = j.jmp[j.pc];
+      j.resume = true;
+    }
+    return true;
+  }
+
+  j.pc++;
+  // background: cmd &
+  if (stmt.endsWith("&") && !stmt.endsWith("&&")) {
+    String cmd = stmt.substring(0, stmt.length() - 1);
+    cmd.trim();
+    Proc* c = jobSpawn(cmd, cmd, nullptr, *j.ctx, p ? p->pid : 1, p ? p->tty : -1, false);
+    if (!c) { j.lastRc = 1; return true; }
+    lastBgPid = c->pid;
+    envSet("!", String(c->pid));
+    if (p && p->fg && p->tty >= 0 && j.ctx->sess >= 0) out.printf_P(PSTR("[%d]\n"), c->pid);
+    j.lastRc = 0;
+    return true;
+  }
+
+  bool simple = true;  // no unquoted | & > < (those go through the full shell)
+  {
+    char q = 0;
+    for (unsigned i = 0; i < stmt.length() && simple; i++) {
+      char c = stmt[i];
+      if (q) { if (c == q) q = 0; }
+      else if (c == '"' || c == '\'') q = c;
+      else if (c == '|' || c == '&' || c == '>' || c == '<') simple = false;
+    }
+  }
+  if (simple) {
+    if (w == "sleep") {
+      String a = expandWord(*j.ctx, rest);
+      uint32_t ms = (uint32_t)(a.toFloat() * 1000);
+      if (j.sync || !p) { j.lastRc = lcSleep(ms) ? 0 : 130; return true; }
+      p->wakeAt = millis() + ms;
+      if (!p->wakeAt) p->wakeAt = 1;
+      p->state = 'S';
+      j.lastRc = 0;
+      return false;
+    }
+    // `exit` ends a script or background job; typed at the prompt it logs out (cmd_exit)
+    if (w == "exit" && (j.nargs > 0 || j.sync || !p || !p->fg)) {
+      j.lastRc = rest.length() ? expandWord(*j.ctx, rest).toInt() : j.lastRc;
+      j.pc = j.st.size();
+      return true;
+    }
+    if (w == "wait") {
+      if (!p) return true;
+      for (int i = 0; i < LC_MAX_PROCS; i++)
+        if (procs[i].pid && procs[i].ppid == p->pid && procs[i].type == P_JOB) {
+          j.pc--;  // check again later
+          if (j.sync) { lcIdle(); return true; }
+          p->wakeAt = millis() + 50;
+          p->state = 'S';
+          return false;
+        }
+      j.lastRc = 0;
+      return true;
+    }
+    if (w == "read") {
+      String var = rest.length() ? firstWord(rest) : String("REPLY");
+      if (j.sync || !p || !p->fg || p->tty < 0) { envSet(var, ""); j.lastRc = 1; return true; }
+      j.readVar = var;
+      j.readWait = true;
+      p->state = 'S';
+      p->wakeAt = 0;
+      sessions[p->tty].term.flushOut();
+      return false;
+    }
+    // scripts, sh, source / .
+    String argv[LC_MAX_ARGS];
+    String rf, ri; bool ap;
+    if (w == "sh" || w == "source" || w == "." || w == "python" || w == "python3" || w == "lpy" ||
+        (findCommand(w) == nullptr && w.indexOf('=') < 0 && w.indexOf('$') < 0 && isScriptPath(*j.ctx, w, rf))) {
+      int argc = tokenize(*j.ctx, stmt, argv, rf, ap, ri);
+      if (argc == 0) return true;
+      String path;
+      bool paused = false;
+      if (w == "sh" || w == "source" || w == ".") {
+        if (argc < 2) { out.println(F("usage: sh <script> [args]")); j.lastRc = 2; return true; }
+        path = fsResolve(j.ctx->cwd, homeOf(j.ctx->user), argv[1]);
+        if (!LittleFS.exists(path) || fsIsDir(path)) { out.println("sh: " + argv[1] + F(": No such file")); j.lastRc = 127; return true; }
+        j.lastRc = runScriptFile(j, p, path, argc - 1, argv + 1, w != "sh", paused);
+        return !paused;
+      }
+      if (w == "python" || w == "python3" || w == "lpy") {
+        if (argc < 2) {
+          out.println(F("lpy: interactive mode is not supported, run: python <file.py>"));
+          j.lastRc = 2;
+          return true;
+        }
+        if (argv[1] == "-c" && argc > 2) {
+          String code = argv[2];
+          if (j.sync || !p) { j.lastRc = lpyRunSync(code, *j.ctx, out, argv + 2, argc - 2); return true; }
+          Proc* c = spawnChild(j, p, code, "python -c", true, argv + 2, argc - 2, Job::PYTHON);
+          if (!c) { j.lastRc = 1; return true; }
+          p->waitPid = c->pid; p->state = 'S';
+          return false;
+        }
+        path = fsResolve(j.ctx->cwd, homeOf(j.ctx->user), argv[1]);
+        if (!LittleFS.exists(path) || fsIsDir(path)) { out.println("python: can't open file '" + argv[1] + "'"); j.lastRc = 2; return true; }
+        String prog = fsReadFile(path);
+        if (j.sync || !p) { j.lastRc = lpyRunSync(prog, *j.ctx, out, argv + 1, argc - 1); return true; }
+        Proc* c = spawnChild(j, p, prog, "python " + argv[1], true, argv + 1, argc - 1, Job::PYTHON);
+        if (!c) { j.lastRc = 1; return true; }
+        p->waitPid = c->pid; p->state = 'S';
+        return false;
+      }
+      if (isScriptPath(*j.ctx, argv[0], path)) {
+        j.lastRc = runScriptFile(j, p, path, argc, argv, false, paused);
+        return !paused;
+      }
+    }
+  }
+  j.lastRc = shellExecStatement(*j.ctx, stmt, out);
+  envSet("?", String(j.lastRc));
+  return true;
+}
+
+// ---------------- public ----------------
+static Job* newJob(const String& prog, ShellCtx* shared, const ShellCtx& base, const String* args,
+                   int nargs, Job::Engine engine, String& err) {
+  Job* j = new Job();
+  j->engine = engine;
+  if (shared) j->ctx = shared;
+  else { j->own = base; j->own.sess = -1; j->ctx = &j->own; }
+  j->nargs = min(nargs, 10);
+  for (int i = 0; i < j->nargs; i++) j->args[i] = args[i];
+  if (engine == Job::PYTHON) {
+    j->py = lpyCreate(prog, err);
+    if (!j->py) { delete j; return nullptr; }
+    return j;
+  }
+  if (!compile(*j, prog, err)) { delete j; return nullptr; }
+  return j;
+}
+
+void jobDestroy(Job* j) {
+  if (!j) return;
+  if (j->py) lpyDestroy(j->py);
+  delete j;
+}
+
+Proc* jobSpawn(const String& prog, const String& name, ShellCtx* shared, const ShellCtx& base,
+               int ppid, int tty, bool fg, const String* args, int nargs, Job::Engine engine) {
+  String err;
+  Job* j = newJob(prog, shared, base, args, nargs, engine, err);
+  if (!j) {
+    JobOut o; o.tty = tty; o.ttyPid = (tty >= 0 && tty < sessionCount) ? sessions[tty].pid : 0;
+    o.println((engine == Job::PYTHON ? String(F("lpy: ")) : String(F("lsh: syntax error: "))) + err);
+    return nullptr;
+  }
+  String cmd = name;
+  cmd.replace('\n', ' ');
+  if (cmd.length() > 40) cmd = cmd.substring(0, 37) + "...";
+  Proc* p = procAlloc(P_JOB, cmd, j->ctx->user, ppid);
+  if (!p) {
+    jobDestroy(j);
+    JobOut o; o.tty = tty; o.ttyPid = (tty >= 0 && tty < sessionCount) ? sessions[tty].pid : 0;
+    o.println(F("lsh: fork: no free process slot (too many jobs, see ps)"));
+    return nullptr;
+  }
+  p->job = j;
+  p->fg = fg;
+  p->tty = tty;
+  p->ttyPid = (tty >= 0 && tty < sessionCount) ? sessions[tty].pid : 0;
+  j->jout.tty = tty;
+  j->jout.ttyPid = p->ttyPid;
+  j->out = &j->jout;
+  return p;
+}
+
+void jobStep(Proc& p) {
+  Job& j = *p.job;
+  Job* saved = curJob;
+  curJob = &j;
+  uint32_t t0 = millis();
+  if (j.engine == Job::PYTHON) {
+    int rc = lpyStep(j.py, *j.ctx, *j.out, j.args, j.nargs, p, LC_SLICE_MS);
+    curJob = saved;
+    if (rc >= 0) procExit(&p, rc);
+    return;
+  }
+  int n = 0;
+  while (p.pid && !p.killed && p.state == 'R' && !p.waitPid) {
+    if (j.pc >= (int)j.st.size()) {
+      curJob = saved;
+      procExit(&p, j.lastRc);
+      return;
+    }
+    if (!stepStmt(j, &p)) break;
+    if (++n >= 64 || millis() - t0 >= LC_SLICE_MS) break;
+  }
+  if (p.waitPid) p.exitCode = 0;
+  curJob = saved;
+}
+
+int jobRunSync(const String& prog, ShellCtx& ctx, Print& out, const String* args, int nargs) {
+  String err;
+  Job* j = newJob(prog, &ctx, ctx, args, nargs, Job::SHELL, err);
+  if (!j) { out.println(String(F("lsh: syntax error: ")) + err); return 2; }
+  j->sync = true;
+  j->out = &out;
+  Job* saved = curJob;
+  curJob = j;
+  uint32_t t0 = millis();
+  while (j->pc < (int)j->st.size() && !lcKilled()) {
+    stepStmt(*j, nullptr);
+    if (millis() - t0 > 50) { lcIdle(); t0 = millis(); }  // stay responsive in long loops
+  }
+  int rc = j->lastRc;
+  curJob = saved;
+  jobDestroy(j);
+  return rc;
+}
+
+bool jobDeliverLine(Proc& p, const String& line) {
+  if (p.job && !p.job->readWait && p.waitPid) {  // the reader may be a child (python app.py)
+    Proc* c = procFind(p.waitPid);
+    if (c) return jobDeliverLine(*c, line);
+  }
+  if (!p.job || !p.job->readWait) return false;
+  envSet(p.job->readVar, line);
+  p.job->readWait = false;
+  p.job->lastRc = 0;
+  p.state = 'R';
+  return true;
+}

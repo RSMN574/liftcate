@@ -1,0 +1,296 @@
+#include "lc_net.h"
+#include "lc_kernel.h"
+#include "lc_fs.h"
+#include "lc_shell.h"
+#include "lc_auth.h"
+#include <ESP8266WiFi.h>
+#include <time.h>
+#if LC_WITH_MDNS
+#include <ESP8266mDNS.h>
+#endif
+#if LC_WITH_OTA
+#include <ArduinoOTA.h>
+#endif
+#if LC_WITH_HTTPD
+#include <ESP8266WebServer.h>
+#include <Updater.h>
+#endif
+#if LC_WITH_TLS
+#include "lc_certs.h"
+#endif
+
+#define AP_PASSWORD "liftcate"   // fallback hotspot + Arduino OTA password (>= 8 chars)
+
+static WiFiServer telnetServer(23);
+static bool wasConnected = false;
+static unsigned long connectStarted = 0;
+static bool apStarted = false;
+
+// ---------------- telnetd ----------------
+static void telnetStart() { telnetServer.begin(); telnetServer.setNoDelay(true); }
+static void telnetStop() {
+  telnetServer.stop();
+  for (int i = 1; i < sessionCount; i++) if (sessions[i].state != LcSession::OFF) shellKillSession(i);
+}
+static void telnetTick() {
+  if (!telnetServer.hasClient()) return;
+  WiFiClient c = telnetServer.accept();
+  if (!shellAttachTelnet(c)) {
+    c.print(F("liftcate: too many sessions, try later\r\n"));
+    c.stop();
+  }
+}
+
+// ---------------- ntpd ----------------
+static void ntpStart() {
+  String tz = fsReadFile("/etc/timezone");
+  tz.trim();
+  if (!tz.length()) tz = "CST-8";
+  configTime(tz.c_str(), "pool.ntp.org", "time.google.com", "time.stdtime.gov.tw");
+}
+
+// ---------------- mdnsd ----------------
+#if LC_WITH_MDNS
+static bool mdnsReady = false;
+static void mdnsStart() {
+  mdnsReady = MDNS.begin(shellHostname().c_str());
+  if (mdnsReady) { MDNS.addService("telnet", "tcp", 23); MDNS.addService("http", "tcp", 80); }
+}
+static void mdnsStop() { MDNS.close(); mdnsReady = false; }
+static void mdnsTick() { if (mdnsReady) MDNS.update(); }
+#endif
+
+// ---------------- otad (Arduino IDE / espota network upload) ----------------
+#if LC_WITH_OTA
+static void otaStart() {
+  ArduinoOTA.setHostname(shellHostname().c_str());
+  ArduinoOTA.setPassword(AP_PASSWORD);
+  ArduinoOTA.onStart([]() { klog(F("ota: network update started")); });
+  ArduinoOTA.onEnd([]() { klog(F("ota: update finished, rebooting")); });
+  ArduinoOTA.onError([](ota_error_t e) { klog(String(F("ota: error ")) + (int)e); });
+  ArduinoOTA.begin(false);
+}
+static void otaTick() { ArduinoOTA.handle(); }
+#endif
+
+// ---------------- httpd: static files from /var/www + firmware upload at /update ----------------
+#if LC_WITH_HTTPD
+static ESP8266WebServer* web = nullptr;
+
+static bool webAuth() {
+  // HTTP basic auth checked against /etc/passwd (root only)
+  if (!web->hasHeader("Authorization")) { web->requestAuthentication(BASIC_AUTH, "liftcate"); return false; }
+  String h = web->header("Authorization");
+  if (!h.startsWith("Basic ")) { web->requestAuthentication(BASIC_AUTH, "liftcate"); return false; }
+  static const char* T = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  String enc = h.substring(6), dec;
+  uint32_t acc = 0;
+  int bits = 0;
+  for (unsigned i = 0; i < enc.length(); i++) {
+    const char* p = strchr(T, enc[i]);
+    if (!p || !enc[i]) continue;
+    acc = (acc << 6) | (p - T);
+    bits += 6;
+    if (bits >= 8) { bits -= 8; dec += (char)((acc >> bits) & 0xff); }
+  }
+  int c = dec.indexOf(':');
+  String u = dec.substring(0, c), pw = dec.substring(c + 1);
+  if (c > 0 && u == "root" && authCheck(u, pw)) return true;
+  klog(F("httpd: failed login for /update"));
+  web->requestAuthentication(BASIC_AUTH, "liftcate");
+  return false;
+}
+
+static const char UPDATE_PAGE[] PROGMEM =
+  "<!doctype html><meta name=viewport content='width=device-width'><title>liftcate update</title>"
+  "<body style='font-family:sans-serif;max-width:32em;margin:2em auto'>"
+  "<h2>liftcate firmware update</h2><p>Running version: " LC_VERSION "</p>"
+  "<form method=POST enctype=multipart/form-data><input type=file name=fw accept=.bin> "
+  "<button>Upload &amp; flash</button></form><p>The board reboots when the upload finishes.</p>";
+
+static bool uploadOk = false;
+static void webStart() {
+  web = new ESP8266WebServer(80);
+  // the Authorization header is always collected by ESP8266WebServer
+  web->on("/update", HTTP_GET, []() { if (webAuth()) web->send_P(200, "text/html", UPDATE_PAGE); });
+  web->on("/update", HTTP_POST,
+    []() {
+      if (!webAuth()) return;
+      web->send(200, "text/plain", uploadOk ? F("OK, rebooting into the new firmware...\n") : String(F("FAILED: ")) + Update.getErrorString() + "\n");
+      if (uploadOk) { klog(F("ota: web upload done, rebooting")); delay(500); ESP.restart(); }
+    },
+    []() {
+      HTTPUpload& up = web->upload();
+      if (up.status == UPLOAD_FILE_START) {
+        uploadOk = false;
+        if (!webAuth()) return;
+        klog(String(F("ota: web upload ")) + up.filename);
+        uint32_t space = (ESP.getFreeSketchSpace() - 0x1000) & 0xFFFFF000;
+        if (!Update.begin(space)) klog(F("ota: not enough space"));
+      } else if (up.status == UPLOAD_FILE_WRITE) {
+        if (Update.isRunning() && Update.write(up.buf, up.currentSize) != up.currentSize) klog(F("ota: write failed"));
+      } else if (up.status == UPLOAD_FILE_END) {
+        uploadOk = Update.isRunning() && Update.end(true);
+      }
+      yield();
+    });
+  web->onNotFound([]() {
+    String path = web->uri();
+    if (path.endsWith("/")) path += "index.html";
+    String full = "/var/www" + path;
+    if (path.indexOf("..") < 0 && LittleFS.exists(full) && !fsIsDir(full)) {
+      File f = LittleFS.open(full, "r");
+      String type = path.endsWith(".html") ? "text/html" : path.endsWith(".css") ? "text/css" :
+                    path.endsWith(".js") ? "application/javascript" : path.endsWith(".json") ? "application/json" : "text/plain";
+      web->streamFile(f, type);
+      f.close();
+      return;
+    }
+    if (web->uri() == "/") {
+      web->send(200, "text/html", String(F("<h2>")) + shellHostname() + F(" (liftcate " LC_VERSION ")</h2><p>Put files in /var/www. Firmware update: <a href=/update>/update</a></p>"));
+      return;
+    }
+    web->send(404, "text/plain", F("404 not found\n"));
+  });
+  web->begin();
+}
+static void webStop() { if (web) { web->stop(); delete web; web = nullptr; } }
+static void webTick() { if (web) web->handleClient(); }
+#endif
+
+Service services[] = {
+  {"telnetd", telnetStart, telnetStop, telnetTick, 0},
+  {"ntpd",    ntpStart,    nullptr,    nullptr,    0},
+  {"crond",   cronStart,   nullptr,    cronTick,   0},
+#if LC_WITH_MDNS
+  {"mdnsd",   mdnsStart,   mdnsStop,   mdnsTick,   0},
+#endif
+#if LC_WITH_OTA
+  {"otad",    otaStart,    nullptr,    otaTick,    0},
+#endif
+#if LC_WITH_HTTPD
+  {"httpd",   webStart,    webStop,    webTick,    0},
+#endif
+};
+const int serviceCount = sizeof(services) / sizeof(services[0]);
+
+// ---------------- TLS ----------------
+#if LC_WITH_TLS
+static BearSSL::X509List* trust = nullptr;
+BearSSL::WiFiClientSecure* netNewTls(const String& host, bool insecure, Print& out) {
+  auto* c = new BearSSL::WiFiClientSecure();
+  if (insecure) c->setInsecure();
+  else {
+    if (!trust) {
+      String pem = FPSTR(LC_CA_CERTS);
+      trust = new BearSSL::X509List(pem.c_str());
+      String extra = fsReadFile("/etc/ssl/certs.pem");
+      if (extra.length()) trust->append(extra.c_str());
+    }
+    c->setTrustAnchors(trust);
+    if (!netTimeValid()) out.println(F("warning: clock not synced yet, certificate check may fail"));
+  }
+  // small buffers if the server supports it, otherwise TLS needs a 16 KB receive buffer
+  if (BearSSL::WiFiClientSecure::probeMaxFragmentLength(host, 443, 1024)) c->setBufferSizes(1024, 1024);
+  else if (ESP.getMaxFreeBlockSize() < 22000) {
+    out.printf_P(PSTR("tls: not enough memory (%u bytes free, need ~22000). Stop some jobs/services and retry.\n"),
+                 ESP.getMaxFreeBlockSize());
+    delete c;
+    return nullptr;
+  } else c->setBufferSizes(16384, 512);
+  return c;
+}
+#endif
+
+// ---------------- wifi ----------------
+String netApName() {
+  char buf[24];
+  snprintf_P(buf, sizeof(buf), PSTR("liftcate-%06X"), ESP.getChipId());
+  return String(buf);
+}
+
+void netStartAP() {
+  if (apStarted) return;
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.softAP(netApName().c_str(), AP_PASSWORD);
+  apStarted = true;
+  klog(String(F("wlan: access point '")) + netApName() + F("' up at ") + WiFi.softAPIP().toString() +
+       F(" (password: " AP_PASSWORD ")"));
+}
+
+bool netConnect(const String& ssid, const String& pass, bool save, Print* out) {
+  if (save) fsWriteFile("/etc/wifi.conf", ssid + "\n" + pass + "\n");
+  WiFi.mode(apStarted ? WIFI_AP_STA : WIFI_STA);
+  WiFi.hostname(shellHostname());
+  WiFi.begin(ssid.c_str(), pass.c_str());
+  connectStarted = millis();
+  klog(String(F("wlan: connecting to '")) + ssid + "'");
+  if (!out) return true;
+  out->print(F("connecting"));
+  for (int i = 0; i < 40 && WiFi.status() != WL_CONNECTED; i++) {
+    if (!lcSleep(250)) break;
+    if (i % 4 == 0) { out->print('.'); out->flush(); }
+  }
+  out->println();
+  if (WiFi.status() == WL_CONNECTED) {
+    out->println(String(F("connected, ip ")) + WiFi.localIP().toString());
+    return true;
+  }
+  out->println(F("not connected yet (will keep trying in background)"));
+  return false;
+}
+
+void netForget() {
+  fsRemove("/etc/wifi.conf");
+  WiFi.disconnect(true);
+  klog(F("wlan: saved network forgotten"));
+}
+
+bool netTimeValid() { return time(nullptr) > 1600000000; }
+
+void netInit() {
+  WiFi.persistent(false);
+  WiFi.setAutoReconnect(true);
+  String conf = fsReadFile("/etc/wifi.conf");
+  int nl = conf.indexOf('\n');
+  String ssid = nl < 0 ? conf : conf.substring(0, nl);
+  String pass = nl < 0 ? String() : conf.substring(nl + 1);
+  ssid.trim();
+  pass.trim();
+  if (ssid.length()) netConnect(ssid, pass, false, nullptr);
+  else {
+    klog(F("wlan: no saved network (use 'wifi connect <ssid> <password>')"));
+    netStartAP();
+  }
+  serviceStart("telnetd");
+  serviceStart("ntpd");
+  serviceStart("crond");
+#if LC_WITH_HTTPD
+  serviceStart("httpd");
+#endif
+}
+
+void netLoop() {
+  bool up = WiFi.status() == WL_CONNECTED;
+  if (up && !wasConnected) {
+    klog(String(F("wlan: connected, ip ")) + WiFi.localIP().toString() + F(", rssi ") + WiFi.RSSI() + F(" dBm"));
+#if LC_WITH_MDNS
+    serviceStart("mdnsd");
+#endif
+#if LC_WITH_OTA
+    serviceStart("otad");
+#endif
+    if (apStarted) {
+      WiFi.softAPdisconnect(true);
+      WiFi.mode(WIFI_STA);
+      apStarted = false;
+      klog(F("wlan: access point stopped"));
+    }
+  } else if (!up && wasConnected) {
+    klog(F("wlan: link down"));
+    connectStarted = millis();
+  }
+  wasConnected = up;
+  // fall back to an access point if we can't connect for 30 s
+  if (!up && !apStarted && connectStarted && millis() - connectStarted > 30000) netStartAP();
+}

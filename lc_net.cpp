@@ -54,7 +54,7 @@ static void ntpStart() {
 static bool mdnsReady = false;
 static void mdnsStart() {
   mdnsReady = MDNS.begin(shellHostname().c_str());
-  if (mdnsReady) { MDNS.addService("telnet", "tcp", 23); MDNS.addService("http", "tcp", 80); MDNS.addService("ftp", "tcp", 21); }
+  if (mdnsReady) { MDNS.addService("telnet", "tcp", 23); MDNS.addService("http", "tcp", 80); MDNS.addService("ftp", "tcp", 21); MDNS.addService("ssh", "tcp", 22); }
 }
 static void mdnsStop() { MDNS.close(); mdnsReady = false; }
 static void mdnsTick() { if (mdnsReady) MDNS.update(); }
@@ -167,6 +167,9 @@ static void webTick() { if (web) web->handleClient(); }
 #if LC_WITH_FTPD
 void ftpStart(); void ftpStop(); void ftpTick();  // lc_ftp.cpp
 #endif
+#if LC_WITH_SSHD
+void sshStart(); void sshStop(); void sshTick();  // lc_ssh.cpp
+#endif
 
 Service services[] = {
   {"telnetd", telnetStart, telnetStop, telnetTick, 0},
@@ -183,6 +186,9 @@ Service services[] = {
 #endif
 #if LC_WITH_FTPD
   {"ftpd",    ftpStart,    ftpStop,    ftpTick,    0},
+#endif
+#if LC_WITH_SSHD
+  {"sshd",    sshStart,    sshStop,    sshTick,    0},
 #endif
 };
 const int serviceCount = sizeof(services) / sizeof(services[0]);
@@ -283,6 +289,9 @@ void netInit() {
 #endif
 #if LC_WITH_FTPD
   serviceStart("ftpd");
+#endif
+#if LC_WITH_SSHD
+  serviceStart("sshd");
 #endif
 }
 

@@ -10,18 +10,23 @@
 extern String webUser;
 bool webAuth(bool rootOnly);
 
+static const char CTYPES[] PROGMEM =
+  ".html text/html .htm text/html .css text/css .js application/javascript .json application/json "
+  ".png image/png .jpg image/jpeg .jpeg image/jpeg .gif image/gif .svg image/svg+xml .ico image/x-icon "
+  ".webp image/webp .bmp image/bmp .pdf application/pdf .mp3 audio/mpeg .wav audio/wav .xml text/xml "
+  ".csv text/csv .bin application/octet-stream .gz application/gzip ";
 String webContentType(const String& p) {
-  String x = p;
+  String x = p, t = FPSTR(CTYPES);
   x.toLowerCase();
-  static const char* const T[] = {
-    ".html", "text/html", ".htm", "text/html", ".css", "text/css", ".js", "application/javascript",
-    ".json", "application/json", ".png", "image/png", ".jpg", "image/jpeg", ".jpeg", "image/jpeg",
-    ".gif", "image/gif", ".svg", "image/svg+xml", ".ico", "image/x-icon", ".webp", "image/webp",
-    ".bmp", "image/bmp", ".pdf", "application/pdf", ".mp3", "audio/mpeg", ".wav", "audio/wav",
-    ".xml", "text/xml", ".csv", "text/csv", ".bin", "application/octet-stream", ".gz", "application/gzip"};
-  for (size_t i = 0; i < sizeof(T) / sizeof(T[0]); i += 2)
-    if (x.endsWith(T[i])) return T[i + 1];
-  return "text/plain; charset=utf-8";
+  int dot = x.lastIndexOf('.');
+  if (dot >= 0) {
+    int k = t.indexOf(x.substring(dot) + " ");
+    if (k >= 0 && (k == 0 || t[k - 1] == ' ')) {
+      int a = t.indexOf(' ', k) + 1;
+      return t.substring(a, t.indexOf(' ', a));
+    }
+  }
+  return F("text/plain; charset=utf-8");
 }
 
 static const char TERM_PAGE[] PROGMEM = R"HTML(<!doctype html><html><head><meta charset=utf-8>
@@ -136,17 +141,17 @@ static String upErr;
 
 void webSetupApps(ESP8266WebServer& w) {
   W = &w;
-  w.on("/term", HTTP_GET, []() { if (webAuth(false)) W->send_P(200, "text/html", TERM_PAGE); });
-  w.on("/files", HTTP_GET, []() { if (webAuth(true)) W->send_P(200, "text/html", FILES_PAGE); });
+  w.on(F("/term"), HTTP_GET, []() { if (webAuth(false)) W->send_P(200, "text/html", TERM_PAGE); });
+  w.on(F("/files"), HTTP_GET, []() { if (webAuth(true)) W->send_P(200, "text/html", FILES_PAGE); });
 
   // ---- terminal
-  w.on("/api/term/new", HTTP_POST, []() {
+  w.on(F("/api/term/new"), HTTP_POST, []() {
     if (!webAuth(false)) return;
     int idx = shellAttachWeb(webUser);
     if (idx < 0) { W->send(200, "text/plain", F("too many sessions (close a telnet or browser terminal)\n")); return; }
     W->send(200, "text/plain", String(idx) + " " + String(sessions[idx].pipe->token));
   });
-  w.on("/api/term", HTTP_POST, []() {
+  w.on(F("/api/term"), HTTP_POST, []() {
     if (!webAuth(false)) return;
     WebPipe* p = shellWebPipe(W->arg("s").toInt(), strtoul(W->arg("t").c_str(), nullptr, 10));
     if (!p) { W->send(410, "text/plain", F("gone")); return; }
@@ -159,7 +164,7 @@ void webSetupApps(ESP8266WebServer& w) {
   });
 
   // ---- files (root only)
-  w.on("/api/ls", HTTP_GET, []() {
+  w.on(F("/api/ls"), HTTP_GET, []() {
     if (!webAuth(true)) return;
     String p = W->arg("p");
     if (!safePath(p) || !fsIsDir(p)) { W->send(404, "application/json", "[]"); return; }
@@ -181,7 +186,7 @@ void webSetupApps(ESP8266WebServer& w) {
     o += ']';
     W->send(200, "application/json", o);
   });
-  w.on("/api/dl", HTTP_GET, []() {
+  w.on(F("/api/dl"), HTTP_GET, []() {
     if (!webAuth(true)) return;
     String p = W->arg("p");
     if (!safePath(p) || !LittleFS.exists(p) || fsIsDir(p)) { W->send(404, "text/plain", F("not found\n")); return; }
@@ -190,7 +195,7 @@ void webSetupApps(ESP8266WebServer& w) {
     W->streamFile(f, webContentType(p));
     f.close();
   });
-  w.on("/api/rm", HTTP_POST, []() {
+  w.on(F("/api/rm"), HTTP_POST, []() {
     if (!webAuth(true)) return;
     String p = W->arg("p");
     if (!safePath(p) || p == "/" || !LittleFS.exists(p)) { W->send(404, "text/plain", F("not found")); return; }
@@ -198,12 +203,12 @@ void webSetupApps(ESP8266WebServer& w) {
     klog(String(F("httpd: ")) + webUser + F(" deleted ") + p);
     W->send(200, "text/plain", ok ? String(F("deleted ")) + p : String(F("delete failed")));
   });
-  w.on("/api/mkdir", HTTP_POST, []() {
+  w.on(F("/api/mkdir"), HTTP_POST, []() {
     if (!webAuth(true)) return;
     String p = W->arg("p");
     W->send(200, "text/plain", safePath(p) && fsMkdirs(p) ? F("ok") : F("failed"));
   });
-  w.on("/api/up", HTTP_POST,
+  w.on(F("/api/up"), HTTP_POST,
     []() {
       if (!webAuth(true)) return;
       W->send(200, "text/plain", upErr.length() ? upErr : String(F("ok")));

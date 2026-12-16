@@ -144,7 +144,7 @@ void envPrint(Print& out);
 void shellPrompt(LcSession& s);
 void shellBeginEdit(LcSession& s, const String& path);
 bool shellAttachTelnet(WiFiClient& c);
-int  shellAttachWeb(const String& user);   // logged-in browser terminal; returns session index or -1
+int  shellAttachWeb(const String& user, const char* tty = "pts/");  // logged-in pipe terminal (browser, ssh); session index or -1
 WebPipe* shellWebPipe(int idx, uint32_t token);
 String homeOf(const String& user);
 Print& consoleOut();

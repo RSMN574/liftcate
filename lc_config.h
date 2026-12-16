@@ -14,6 +14,9 @@
 #ifndef LC_WITH_FTPD
 #define LC_WITH_FTPD  1   // FTP server on port 21 (~ +8 KB)
 #endif
+#ifndef LC_WITH_SSHD
+#define LC_WITH_SSHD  1   // SSH server on port 22: shell, exec, scp, sftp (~ +25 KB, more without TLS)
+#endif
 #ifndef LC_WITH_OTA
 #define LC_WITH_OTA   1   // firmware update over WiFi   (~ +15 KB)
 #endif

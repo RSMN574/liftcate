@@ -833,7 +833,7 @@ bool shellAttachTelnet(WiFiClient& c) {
   return false;
 }
 
-int shellAttachWeb(const String& user) {
+int shellAttachWeb(const String& user, const char* tty) {
   for (int i = 1; i < sessionCount; i++) {
     LcSession& s = sessions[i];
     if (s.state != LcSession::OFF) {
@@ -848,8 +848,8 @@ int shellAttachWeb(const String& user) {
     s.pipe->token = RANDOM_REG32;
     s.io = s.pipe;
     s.term.io = s.pipe;
-    s.tty = String(F("pts/")) + (i - 1);
-    klog(String(F("httpd: web terminal for ")) + user + " -> " + s.tty);
+    s.tty = String(tty) + (i - 1);
+    klog(String(F("terminal for ")) + user + " -> " + s.tty);
     loginOk(s, user);
     return i;
   }

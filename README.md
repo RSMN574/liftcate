@@ -32,6 +32,7 @@
 | 📦 **`apt` packages** | `apt update`, `apt search`, `apt install cowsay` with dependencies, `apt upgrade`, `apt remove`, from a package repo on GitHub |
 | 🔐 **SSH, scp, sftp** | `ssh root@liftcate.local`, `scp file root@board:/tmp/`, `sftp`, remote commands; curve25519 + AES-CTR + HMAC-SHA256 with an ECDSA host key |
 | 📂 **FTP server** | passive-mode FTP on port 21 for FileZilla, Windows Explorer or `ftp` |
+| 🪟 **VNC desktop** | connect any VNC viewer to port 5900: desktop icons, draggable windows, a terminal, a system monitor and a file browser, all drawn on the chip |
 | 🖥️ **Browser terminal and file manager** | `http://<board>/term` is a full shell in the browser; `/files` uploads, downloads, previews and deletes files |
 | 🧩 **C++ apps** | drop an `app_*.cpp` next to the sketch and it becomes a new command |
 | 🤖 **`ai` command** | ask Claude from the shell, answers stream in live; pipe logs into it: `dmesg \| ai "anything wrong?"` |
@@ -57,6 +58,10 @@ All screenshots are real sessions captured from liftcate running in the ESP8266 
 **System tools and C++ apps.**
 
 <img src="docs/img/system.svg" alt="ls, df, /proc/meminfo, apps" width="720">
+
+**VNC desktop.** A real VNC session from the board: terminal, system monitor, files, draggable windows.
+
+<img src="docs/img/vnc-desktop.png" alt="liftcate VNC desktop with a terminal and the system monitor" width="720">
 
 **Browser terminal (`/term`).** The same shell as telnet and SSH, in any browser on your network.
 
@@ -84,10 +89,10 @@ Download from the [latest release](https://github.com/RSMN574/liftcate/releases/
 
 | Flash | Boards | File | Filesystem | What's in it |
 |---|---|---|---|---|
-| **4 MB** | NodeMCU, Wemos D1 mini, most ESP-12E/F | `liftcate-0.4.1-nodemcu-4M.bin` | 2 MB | everything |
-| **16 MB** | Wemos D1 mini Pro | `liftcate-0.4.1-d1minipro-16M.bin` | 14 MB | everything |
-| **2 MB** | ESP-WROOM-02, some ESP-12 modules | `liftcate-0.4.1-generic-2M.bin` | 256 KB | everything (DOUT flash mode) |
-| **1 MB** | ESP-01 / ESP-01S, Sonoff and other 1 MB modules | `liftcate-0.4.1-lite-1M.bin` | 64 KB | no HTTPS / `ai` / mDNS, no OTA (DOUT flash mode) |
+| **4 MB** | NodeMCU, Wemos D1 mini, most ESP-12E/F | `liftcate-0.5.0-nodemcu-4M.bin` | 2 MB | everything |
+| **16 MB** | Wemos D1 mini Pro | `liftcate-0.5.0-d1minipro-16M.bin` | 14 MB | everything |
+| **2 MB** | ESP-WROOM-02, some ESP-12 modules | `liftcate-0.5.0-generic-2M.bin` | 256 KB | everything (DOUT flash mode) |
+| **1 MB** | ESP-01 / ESP-01S, Sonoff and other 1 MB modules | `liftcate-0.5.0-lite-1M.bin` | 64 KB | no HTTPS / `ai` / mDNS, no OTA (DOUT flash mode) |
 
 Not sure how much flash your board has? Run `python -m esptool --port COM3 flash_id` and look at "Detected flash size".
 
@@ -95,7 +100,7 @@ Not sure how much flash your board has? Run `python -m esptool --port COM3 flash
 
 ```bash
 pip install esptool
-python -m esptool --port COM3 write_flash 0x0 liftcate-0.4.1-nodemcu-4M.bin
+python -m esptool --port COM3 write_flash 0x0 liftcate-0.5.0-nodemcu-4M.bin
 ```
 
 Replace `COM3` with your serial port (`/dev/ttyUSB0` on Linux, `/dev/cu.usbserial-*` on macOS). If no port shows up, install the CH340 or CP2102 driver.
@@ -185,6 +190,16 @@ ftp liftcate.local                         # or FileZilla, passive mode, port 21
 
 The board makes its SSH host key on first boot. `dmesg | grep sshd` shows its fingerprint so you can check it the first time you connect. Logins use the same users and passwords as the console. The board handles one SSH and one FTP client at a time.
 
+### VNC desktop
+
+Open a VNC viewer (RealVNC Viewer, TightVNC, TigerVNC, the macOS Screen Sharing app…) and connect to `<board-ip>:5900` (or `<board-ip>::5900`). The default VNC password is `liftcate`; change it right away as root with `vncpasswd <new>` (VNC uses at most 8 characters).
+
+- 480 × 320 desktop with **Terminal**, **Monitor**, **Files** and **About** icons, a taskbar and a clock.
+- Windows open with one click, move by dragging the title bar and close with the red ×.
+- The terminal is a normal shell (it logs in as the `user=` in `/etc/vnc.conf`, root by default). Type into it, use Ctrl-C, or paste text from your computer's clipboard.
+- The board has no memory for a screen buffer, so the desktop is drawn row by row while it is sent and only changed parts are sent again. RRE compression keeps a full screen around 30 KB.
+- One viewer at a time. `service vncd stop` turns it off.
+
 ### Browser terminal and file manager
 
 Open `http://liftcate.local/` (or the board IP) and log in with a board user. `/term` is a full shell, with Ctrl-C, Ctrl-Z, Tab and history buttons for phones. `/files` (root only) lets you browse, upload, download, preview and delete files. Anything you put in `/var/www` is published at `http://<board>/`:
@@ -257,6 +272,7 @@ Turn features off in `lc_config.h` to save flash:
 | `LC_WITH_TLS` | HTTPS and `ai` | ~110 KB |
 | `LC_WITH_HTTPD` | web server, browser terminal, file manager and `/update` page | ~25 KB |
 | `LC_WITH_SSHD` | SSH server with scp and sftp | ~25 KB |
+| `LC_WITH_VNC` | VNC desktop | ~15 KB |
 | `LC_WITH_FTPD` | FTP server | ~8 KB |
 | `LC_WITH_MDNS` | `name.local` | ~25 KB |
 | `LC_WITH_OTA` | Arduino OTA | ~15 KB |
@@ -265,6 +281,7 @@ Turn features off in `lc_config.h` to save flash:
 
 - Change the default root password right after the first boot.
 - Telnet, FTP and HTTP (including the browser terminal) are not encrypted. Use SSH, scp or sftp when you can, and only use the others on a network you trust. Turn off what you don't use: `service ftpd stop`, `service telnetd stop`.
+- VNC is not encrypted either, and its password protocol is weak. Change the VNC password with `vncpasswd`, and use it only on your own network.
 - Check the SSH host key fingerprint (`dmesg | grep sshd`) the first time you connect.
 - The OTA and access point password is `AP_PASSWORD` in `lc_net.cpp`. Change it and build your own firmware before real use.
 
@@ -281,6 +298,7 @@ Turn features off in `lc_config.h` to save flash:
 | `lc_procfs.cpp` | `/proc` and `/dev` |
 | `lc_net.*` | WiFi, telnetd, ntpd, mDNS, OTA, httpd, TLS |
 | `lc_web.cpp` | browser terminal and file manager |
+| `lc_vnc.cpp`, `lc_font.h` | VNC desktop and its 7×12 font |
 | `lc_ssh.cpp` | SSH server, scp and sftp |
 | `lc_ftp.cpp` | FTP server |
 | `lc_mqtt.*` | MQTT client and `mqtt` command |
@@ -302,6 +320,7 @@ Ideas and pull requests are welcome. Please open an [issue](https://github.com/R
 
 ## Versions
 
+- **0.5.0 "forest"**: VNC desktop with windows, terminal, system monitor and files
 - **0.4.1**: Markdown pages, folder listings, audio/video preview and more file types on the web server
 - **0.4.0 "orchard"**: `mqtt` command and Python module, `ota github`, about 2 KB more free RAM
 - **0.3.1**: fixes a crash (abort) when an SSH client connects while memory is fragmented

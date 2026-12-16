@@ -26,6 +26,7 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 - **`apt` 套件管理**：`apt install cowsay`
 - **SSH、scp、sftp、FTP** 傳檔
 - **瀏覽器終端機與檔案管理**
+- **VNC 圖形桌面**：用 VNC Viewer 連線，有視窗、終端機、系統監視器、檔案
 - 用 C++ 寫的外掛程式
 - 呼叫 **Claude AI** 的 `ai` 指令
 - **OTA 無線更新**：`ota github` 一個指令就從 GitHub 更新到最新版
@@ -56,6 +57,10 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 
 <img src="docs/img/system.svg" alt="ls、df、/proc/meminfo、apps" width="720">
 
+**VNC 桌面**：用 VNC Viewer 連到板子，有終端機、系統監視器、檔案，視窗可以拖曳。
+
+<img src="docs/img/vnc-desktop.png" alt="liftcate 的 VNC 桌面" width="720">
+
 **瀏覽器終端機（`/term`）**：跟 telnet、SSH 一樣的 shell，用瀏覽器就能操作。
 
 <img src="docs/img/web-term.png" alt="瀏覽器終端機執行 liftfetch 與 Python" width="720">
@@ -75,6 +80,10 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 <img src="docs/img/architecture.svg" alt="liftcate 架構圖" width="760">
 
 ---
+
+## 0.5.0 "forest" 新功能
+
+- **VNC 圖形桌面**：任何 VNC Viewer 連 `板子IP:5900` 就能看到桌面，有圖示、工作列、時鐘，以及可以拖曳的終端機、系統監視器、檔案、關於視窗。
 
 ## 0.4.0 "orchard" 新功能
 
@@ -124,10 +133,10 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 
 | Flash | 板子 | 韌體檔 | 檔案系統 | 內容 |
 |---|---|---|---|---|
-| **4 MB** | NodeMCU、Wemos D1 mini、大部分 ESP-12E/F | `firmware/liftcate-0.4.1-nodemcu-4M.bin` | 2 MB | 全部功能 |
-| **16 MB** | Wemos D1 mini Pro | `firmware/liftcate-0.4.1-d1minipro-16M.bin` | 14 MB | 全部功能 |
-| **2 MB** | ESP-WROOM-02、部分 ESP-12 模組 | `firmware/liftcate-0.4.1-generic-2M.bin` | 256 KB | 全部功能（DOUT 模式） |
-| **1 MB** | ESP-01 / ESP-01S、Sonoff 等 | `firmware/liftcate-0.4.1-lite-1M.bin` | 64 KB | 沒有 HTTPS／`ai`／mDNS（DOUT 模式） |
+| **4 MB** | NodeMCU、Wemos D1 mini、大部分 ESP-12E/F | `firmware/liftcate-0.5.0-nodemcu-4M.bin` | 2 MB | 全部功能 |
+| **16 MB** | Wemos D1 mini Pro | `firmware/liftcate-0.5.0-d1minipro-16M.bin` | 14 MB | 全部功能 |
+| **2 MB** | ESP-WROOM-02、部分 ESP-12 模組 | `firmware/liftcate-0.5.0-generic-2M.bin` | 256 KB | 全部功能（DOUT 模式） |
+| **1 MB** | ESP-01 / ESP-01S、Sonoff 等 | `firmware/liftcate-0.5.0-lite-1M.bin` | 64 KB | 沒有 HTTPS／`ai`／mDNS（DOUT 模式） |
 
 - 不知道板子的 flash 多大？執行 `python -m esptool --port COM3 flash_id`，看 "Detected flash size"。
 - 1 MB 精簡版因為空間不夠放兩份韌體，**不能用 OTA 更新**，只能接線燒錄。
@@ -138,7 +147,7 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 
 ```powershell
 pip install esptool
-python -m esptool --port COM3 write_flash 0x0 firmware\liftcate-0.4.1-nodemcu-4M.bin
+python -m esptool --port COM3 write_flash 0x0 firmware\liftcate-0.5.0-nodemcu-4M.bin
 ```
 
 - `COM3` 換成你的序列埠，可以在「裝置管理員 → 連接埠 (COM 和 LPT)」查到。找不到的話，先裝 CH340 或 CP2102 驅動。
@@ -344,7 +353,20 @@ ftp liftcate.local                         # 也可以用 FileZilla（被動模�
   - 傳檔：`scp 圖片.png root@板子IP:/var/www/`（**IP 後面要加冒號和路徑**），或用 `/files` 頁面、sftp、FTP、`wget -O /var/www/cat.jpg 網址`。
   - `/files` 裡可以直接預覽圖片、音樂、影片、Markdown，`/var/www` 的檔案旁邊有「open」可以開網頁。
 
-## 10. MQTT（智慧家庭）
+## 10. VNC 圖形桌面
+
+1. 安裝 VNC Viewer（RealVNC Viewer、TightVNC、TigerVNC 都可以，macOS 內建「螢幕共享」也行）。
+2. 連線到 `板子IP:5900`（有些程式要寫成 `板子IP::5900`）。
+3. 預設 VNC 密碼是 `liftcate`，請馬上用 root 執行 `vncpasswd 新密碼` 改掉（VNC 只用前 8 個字元）。
+
+- 畫面 480×320，左邊有「Terminal」「Monitor」「Files」「About」圖示，下方是工作列和時鐘。
+- 點一下圖示開視窗，拖曳標題列移動，按紅色 × 關閉。
+- 終端機就是一般的 shell（以 `/etc/vnc.conf` 的 `user=` 登入，預設 root），可以打字、按 Ctrl-C，也能貼上電腦剪貼簿的文字。
+- 板子沒有記憶體放整張畫面，所以畫面是一行一行邊畫邊送，只重送有變動的部分，並用 RRE 壓縮，整個畫面約 30 KB。
+- 一次只能一個人連，`service vncd stop` 可以關掉。
+- VNC 不加密，密碼機制也比較弱，只在自己的網路使用。
+
+## 11. MQTT（智慧家庭）
 
 把 broker 寫進 `/etc/mqtt.conf`（`host=`、`port=`、`user=`、`pass=`），或每次用 `-h -p -u -P` 指定。
 
@@ -369,7 +391,7 @@ while True:
     time.sleep(0.1)
 ```
 
-## 11. 用 C++ 寫程式
+## 12. 用 C++ 寫程式
 
 板子上沒辦法編譯 C++，所以 C++ 程式要和系統一起編譯進韌體。
 
@@ -389,7 +411,7 @@ LC_APP(hello, "print a greeting") {
 
 需要等待時，請用 `lcSleep(毫秒)` 取代 `delay()`。這樣其他工作才能繼續執行，而且在使用者按 `Ctrl-C` 時會回傳 false。輸入 `apps` 可以列出編進去的 C++ 程式。
 
-## 12. AI 指令（Claude）
+## 13. AI 指令（Claude）
 
 1. 到 https://console.anthropic.com 申請 API key。
 2. 用 root 登入後執行：`echo key=sk-ant-你的key > /etc/ai.conf`
@@ -411,7 +433,7 @@ ai config                        # 查看目前設定
 - **時間要正確**：憑證檢查需要正確的時間，連上 WiFi 後 ntpd 會自動校時。如果還是連不上，可以加 `-k` 跳過憑證檢查。
 - **安全提醒**：`/etc/ai.conf` 裡的 key 其他使用者也讀得到，不要在共用的板子上放 key。
 
-## 13. OTA 無線更新（2 MB 以上的板子）
+## 14. OTA 無線更新（2 MB 以上的板子）
 
 | 方法 | 怎麼做 |
 |---|---|
@@ -424,11 +446,11 @@ ai config                        # 查看目前設定
 
 從電腦提供韌體檔最簡單的方法是在韌體所在的資料夾執行 `python -m http.server 8000`。
 
-## 14. 網頁伺服器
+## 15. 網頁伺服器
 
 `httpd` 預設開啟，會把 `/var/www` 裡的檔案放到 `http://板子IP/`。不需要的話，可以用 `service httpd stop` 關掉來省記憶體。
 
-## 15. 縮小體積與功能開關
+## 16. 縮小體積與功能開關
 
 `lc_config.h` 可以關掉不需要的功能：
 
@@ -437,13 +459,14 @@ ai config                        # 查看目前設定
 | `LC_WITH_TLS` | HTTPS 與 `ai` | 110 KB |
 | `LC_WITH_HTTPD` | 網頁伺服器、瀏覽器終端機、檔案管理 | 25 KB |
 | `LC_WITH_SSHD` | SSH、scp、sftp | 25 KB |
+| `LC_WITH_VNC` | VNC 桌面 | 15 KB |
 | `LC_WITH_FTPD` | FTP | 8 KB |
 | `LC_WITH_MDNS` | mDNS | 25 KB |
 | `LC_WITH_OTA` | Arduino OTA | 15 KB |
 
 0.2.0 也改用 lwIP 的低記憶體版本，又省了約 10 KB。
 
-## 16. 檔案系統配置
+## 17. 檔案系統配置
 
 ```
 /bin            自己寫的腳本與 Python 程式（可以直接用檔名執行）
@@ -458,7 +481,7 @@ ai config                        # 查看目前設定
 /root  /home/<user>  /tmp  /var/log
 ```
 
-## 17. 安全注意事項
+## 18. 安全注意事項
 
 - 一定要改掉預設的 root 密碼。
 - Telnet、FTP、HTTP（包含瀏覽器終端機）都不加密，只能在信任的區域網路上使用。能用 SSH／scp／sftp 就用它們，不用的服務可以關掉：`service ftpd stop`、`service telnetd stop`。
@@ -466,7 +489,7 @@ ai config                        # 查看目前設定
 - OTA 與熱點密碼寫在 `lc_net.cpp` 的 `AP_PASSWORD`，正式使用前請改掉再自己編譯。
 - 網頁上傳韌體需要 root 帳密。
 
-## 18. 原始碼結構
+## 19. 原始碼結構
 
 | 檔案 | 內容 |
 |---|---|
@@ -480,6 +503,7 @@ ai config                        # 查看目前設定
 | `lc_cron.cpp` | crond |
 | `lc_net.*` | WiFi、telnetd、ntpd、mDNS、OTA、httpd、TLS |
 | `lc_web.cpp` | 瀏覽器終端機與檔案管理 |
+| `lc_vnc.cpp`、`lc_font.h` | VNC 桌面與 7×12 字型 |
 | `lc_ssh.cpp` | SSH 伺服器、scp、sftp |
 | `lc_ftp.cpp` | FTP 伺服器 |
 | `lc_mqtt.*` | MQTT 用戶端與 `mqtt` 指令 |
@@ -490,6 +514,7 @@ ai config                        # 查看目前設定
 
 ## 版本
 
+- 0.5.0 "forest"：VNC 圖形桌面（視窗、終端機、系統監視器、檔案）
 - 0.4.1：網頁伺服器支援 Markdown、資料夾清單、音樂影片預覽與更多檔案格式
 - 0.4.0 "orchard"：MQTT、`ota github`、多出約 2 KB RAM
 - 0.3.1：修正記憶體零碎時 SSH 連線會讓系統當機（Abort called）的問題

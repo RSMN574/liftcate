@@ -17,3 +17,4 @@ String procfsRead(const String& path, bool& ok);
 void procfsList(const String& p, Print& out);
 bool procfsIsDir(const String& p);
 LcSession* sessionOf(ShellCtx& s);
+void cpuApplyConf();  // /etc/cpu.conf: 80 or 160 MHz

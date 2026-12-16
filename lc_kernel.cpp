@@ -141,6 +141,16 @@ static void accountStats() {
   }
 }
 
+bool procRunnable() {
+  for (int i = 0; i < LC_MAX_PROCS; i++) {
+    Proc& p = procs[i];
+    if (!p.pid || p.type != P_JOB || !p.job || p.state == 'T') continue;
+    if (p.state == 'R' && !p.waitPid) return true;
+    if (p.state == 'S' && p.wakeAt && (int32_t)(millis() - p.wakeAt) >= 0) return true;
+  }
+  return false;
+}
+
 void schedTick() {
   for (int i = 0; i < LC_MAX_PROCS; i++) {
     Proc& p = procs[i];

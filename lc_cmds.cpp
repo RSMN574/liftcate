@@ -437,6 +437,29 @@ static int cmd_true(ARGS) { return 0; }
 static int cmd_false(ARGS) { return 1; }
 static int cmd_nproc(ARGS) { out.println(1); return 0; }
 
+// CPU clock: 160 MHz (default) or 80 MHz to save power; kept in /etc/cpu.conf
+static bool cpuSet(int mhz) {
+#ifndef HOST_MOCK
+  return system_update_cpu_freq(mhz);
+#else
+  return mhz == 80 || mhz == 160;
+#endif
+}
+void cpuApplyConf() {
+  int mhz = fsReadFile(F("/etc/cpu.conf")).toInt();
+  if (mhz == 80 || mhz == 160) cpuSet(mhz);
+}
+static int cmd_cpufreq(ARGS) {
+  if (argc < 2) { out.printf_P(PSTR("%u MHz\n"), ESP.getCpuFreqMHz()); return 0; }
+  int mhz = argv[1].toInt();
+  if (mhz != 80 && mhz != 160) { out.println(F("usage: cpufreq [80|160]")); return 1; }
+  if (s.user != "root") { out.println(F("cpufreq: only root can change the clock")); return 1; }
+  if (!cpuSet(mhz)) { out.println(F("cpufreq: failed")); return 1; }
+  fsWriteFile(F("/etc/cpu.conf"), String(mhz) + '\n');
+  out.printf_P(PSTR("cpu now runs at %d MHz (saved in /etc/cpu.conf)\n"), mhz);
+  return 0;
+}
+
 static int cmd_date(ARGS) {
   time_t now = time(nullptr);
   if (now < 1600000000) { out.println(F("date: clock not synced yet (needs WiFi + ntpd)")); return 1; }
@@ -882,7 +905,7 @@ const BuiltinCmd commands[] PROGMEM = {
   {"df", cmd_df}, {"mount", cmd_mount}, {"dmesg", cmd_dmesg}, {"date", cmd_date}, {"cal", cmd_cal},
   {"env", cmd_env}, {"printenv", cmd_env}, {"export", cmd_export}, {"unset", cmd_unset},
   {"history", cmd_history}, {"clear", cmd_clear}, {"sleep", cmd_sleep}, {"time", cmd_time}, {"watch", cmd_watch},
-  {"sync", cmd_sync}, {"nproc", cmd_nproc}, {"logger", cmd_logger},
+  {"sync", cmd_sync}, {"nproc", cmd_nproc}, {"cpufreq", cmd_cpufreq}, {"logger", cmd_logger},
   {"ps", cmd_ps}, {"top", cmd_top}, {"kill", cmd_kill}, {"killall", cmd_killall}, {"pidof", cmd_pidof},
   {"jobs", cmd_jobs}, {"fg", cmd_fg}, {"bg", cmd_bg}, {"nohup", cmd_nohup}, {"service", cmd_service},
   {"crontab", cmd_crontab},
@@ -907,7 +930,7 @@ static const char HELP[] PROGMEM =
   "shell      sh source read test [ expr true false which export unset env\n"
   "           history clear sleep time watch exit logout\n"
   "processes  ps top kill killall pidof jobs fg bg wait nohup service crontab\n"
-  "system     uname hostname uptime free df mount dmesg date cal sync nproc\n"
+  "system     uname hostname uptime free df mount dmesg date cal sync nproc cpufreq\n"
   "           logger reboot poweroff mkfs liftfetch\n"
   "users      whoami id who passwd useradd userdel su vncpasswd\n"
   "network    ifconfig wifi nslookup ping wget curl httpd ota mqtt ai\n"

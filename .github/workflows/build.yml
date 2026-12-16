@@ -34,10 +34,10 @@ jobs:
               --output-dir "build/$1" liftcate
             cp "build/$1/liftcate.ino.bin" "liftcate-$1.bin"
           }
-          build nodemcu-4M   esp8266:esp8266:nodemcuv2:eesz=4M2M,ip=lm2n ""
-          build d1minipro-16M esp8266:esp8266:d1_mini_pro:eesz=16M14M,ip=lm2n ""
-          build generic-2M   esp8266:esp8266:generic:eesz=2M256,FlashMode=dout,ip=lm2n ""
-          build lite-1M      esp8266:esp8266:generic:eesz=1M64,FlashMode=dout,ip=lm2n "-DLC_WITH_TLS=0 -DLC_WITH_MDNS=0"
+          build nodemcu-4M   esp8266:esp8266:nodemcuv2:eesz=4M2M,ip=lm2n,xtal=160 ""
+          build d1minipro-16M esp8266:esp8266:d1_mini_pro:eesz=16M14M,ip=lm2n,xtal=160 ""
+          build generic-2M   esp8266:esp8266:generic:eesz=2M256,FlashMode=dout,ip=lm2n,xtal=160 ""
+          build lite-1M      esp8266:esp8266:generic:eesz=1M64,FlashMode=dout,ip=lm2n,xtal=160 "-DLC_WITH_TLS=0 -DLC_WITH_MDNS=0"
 
       - name: Sizes
         run: ls -l *.bin && sha256sum *.bin | tee SHA256SUMS

@@ -55,7 +55,9 @@ struct Value {
 
 struct StrObj : LObj { String s; };
 struct ListObj : LObj { std::vector<Value> v; bool tuple = false, set = false; };
-struct DictObj : LObj { std::vector<Value> k, v; Value dflt; };  // dflt: defaultdict factory
+// dflt: defaultdict factory. ix: hash index over k (positions + 1, 0 = empty slot) for
+// dicts with 8+ keys, covering k[0..ixN); rebuilt when keys were removed.
+struct DictObj : LObj { std::vector<Value> k, v; Value dflt; std::vector<uint16_t> ix; uint16_t ixN = 0; };
 struct RangeObj : LObj { int32_t a = 0, b = 0, s = 1; };
 struct IterObj : LObj { Value src; int32_t i = 0; };
 struct FileObj : LObj { String path; char mode = 'r'; uint32_t pos = 0; };
@@ -598,8 +600,62 @@ static int cmpv(LpyVM& vm, const Value& a, const Value& b) {
   return 0;
 }
 
+// hash of a key that compares by value (numbers, strings, None, tuples of those);
+// false for anything else, which is then found by a linear scan
+static bool hashKey(const Value& v, uint32_t& h) {
+  switch (v.t) {
+    case T_INT: case T_BOOL: h = (uint32_t)v.u.i * 2654435761u; return true;
+    case T_FLOAT: {
+      float f = v.u.f;
+      if (f == (float)(int32_t)f) { h = (uint32_t)(int32_t)f * 2654435761u; return true; }
+      uint32_t b; memcpy(&b, &f, 4); h = b * 2246822519u; return true;
+    }
+    case T_NONE: h = 0x9e3779b9u; return true;
+    case T_STR: {
+      const String& s = SSTR(v);
+      uint32_t x = 2166136261u;
+      const char* c = s.c_str();
+      for (unsigned i = 0, n = s.length(); i < n; i++) { x ^= (uint8_t)c[i]; x *= 16777619u; }
+      h = x; return true;
+    }
+    case T_LIST: {
+      ListObj* l = LST(v);
+      if (!l->tuple) return false;
+      uint32_t x = 0x345678u;
+      for (auto& e : l->v) { uint32_t eh; if (!hashKey(e, eh)) return false; x = (x ^ eh) * 1000003u; }
+      h = x; return true;
+    }
+    default: return false;
+  }
+}
+static void dictIndexAdd(DictObj* d, size_t p) {
+  uint32_t h;
+  if (!hashKey(d->k[p], h)) return;
+  size_t mask = d->ix.size() - 1, i = h & mask;
+  while (d->ix[i]) i = (i + 1) & mask;
+  d->ix[i] = p + 1;
+}
+static void dictDirty(DictObj* d) { d->ix.clear(); d->ixN = 0; }
 static int dictFind(DictObj* d, const Value& k) {
-  for (size_t i = 0; i < d->k.size(); i++) if (eqv(d->k[i], k)) return i;
+  size_t n = d->k.size();
+  uint32_t h;
+  if (n < 8 || n > 30000 || !hashKey(k, h)) {
+    for (size_t i = 0; i < n; i++) if (eqv(d->k[i], k)) return i;
+    return -1;
+  }
+  if (d->ixN > n || d->ix.size() < n * 2) {  // keys removed, or table too full: rebuild
+    size_t cap = 16;
+    while (cap < n * 3) cap <<= 1;
+    d->ix.assign(cap, 0);
+    d->ixN = 0;
+  }
+  for (; d->ixN < n; d->ixN++) dictIndexAdd(d, d->ixN);
+  size_t mask = d->ix.size() - 1, i = h & mask;
+  while (d->ix[i]) {
+    size_t p = d->ix[i] - 1;
+    if (eqv(d->k[p], k)) return p;
+    i = (i + 1) & mask;
+  }
   return -1;
 }
 static void dictSet(DictObj* d, const Value& k, const Value& v) {
@@ -2398,6 +2454,7 @@ static void delIndex(LpyVM& vm, const Value& o, const Value& idx) {
     if (k < 0) { lfail(vm, F("KeyError"), toRepr(idx)); return; }
     DCT(o)->k.erase(DCT(o)->k.begin() + k);
     DCT(o)->v.erase(DCT(o)->v.begin() + k);
+    dictDirty(DCT(o));
     return;
   }
   TYPEERR(String("'") + typeName(o) + F("' object does not support item deletion"));
@@ -4237,7 +4294,7 @@ static void callMethod(LpyVM& vm, Value& o, uint16_t nm, Value* a, int n, const 
           return;
         }
         r = d->v[i];
-        if (m == M_pop) { d->k.erase(d->k.begin() + i); d->v.erase(d->v.begin() + i); }
+        if (m == M_pop) { d->k.erase(d->k.begin() + i); d->v.erase(d->v.begin() + i); dictDirty(d); }
         return;
       }
       case M_update:
@@ -4267,6 +4324,7 @@ static void callMethod(LpyVM& vm, Value& o, uint16_t nm, Value* a, int n, const 
         p.push_back(d->v.back());
         d->k.pop_back();
         d->v.pop_back();
+        dictDirty(d);
         r = listFrom(std::move(p), true);
         return;
       }
@@ -4305,7 +4363,7 @@ static void callMethod(LpyVM& vm, Value& o, uint16_t nm, Value* a, int n, const 
         for (auto& x : e) dictSet(nd, x, n > 1 ? a[1] : Value());
         return;
       }
-      case M_clear: d->k.clear(); d->v.clear(); return;
+      case M_clear: d->k.clear(); d->v.clear(); dictDirty(d); return;
       case M_copy: { DictObj* c = newDict(r); c->k = d->k; c->v = d->v; return; }
     }
   } else if (o.t == T_STR) {

@@ -46,6 +46,7 @@ extern float loadAvg[3];
 
 Proc* procAlloc(ProcType t, const String& cmd, const String& user, int ppid);
 Proc* procFind(int pid);
+bool procRunnable();                    // a job is ready to run right now
 void procExit(Proc* p, int code);       // job finished: notify parent / terminal, free slot
 bool procKill(int pid, int sig);        // 9/15/2 terminate, 19 stop, 18 continue
 int  procCount();

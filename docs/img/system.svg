@@ -1,0 +1,111 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="708" height="423" viewBox="0 0 708 423">
+<rect width="708" height="423" rx="10" fill="#0d1117"/>
+<rect width="708" height="34" rx="10" fill="#161b22"/><rect y="24" width="708" height="10" fill="#161b22"/>
+<circle cx="20" cy="17.0" r="6" fill="#ff5f56"/>
+<circle cx="40" cy="17.0" r="6" fill="#ffbd2e"/>
+<circle cx="60" cy="17.0" r="6" fill="#27c93f"/>
+<text x="354.0" y="22.0" fill="#8b949e" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" text-anchor="middle">root@liftcate: ~ (telnet)</text>
+<g font-family="SFMono-Regular,Consolas,Liberation Mono,Menlo,monospace" font-size="14" xml:space="preserve">
+<text x="18.0" y="62" fill="#3fb950" font-weight="bold">root@liftcate</text>
+<text x="127.2" y="62" fill="#c9d1d9">:</text>
+<text x="135.6" y="62" fill="#58a6ff" font-weight="bold">~</text>
+<text x="144.0" y="62" fill="#c9d1d9">#</text>
+<text x="160.8" y="62" fill="#f0f6fc" font-weight="bold">ls</text>
+<text x="186.0" y="62" fill="#f0f6fc" font-weight="bold">/</text>
+<text x="18.0" y="81" fill="#c9d1d9">dev/</text>
+<text x="68.4" y="81" fill="#c9d1d9">proc/</text>
+<text x="127.2" y="81" fill="#c9d1d9">bin/</text>
+<text x="177.6" y="81" fill="#c9d1d9">etc/</text>
+<text x="228.0" y="81" fill="#c9d1d9">home/</text>
+<text x="286.8" y="81" fill="#c9d1d9">root/</text>
+<text x="18.0" y="100" fill="#c9d1d9">tmp/</text>
+<text x="68.4" y="100" fill="#c9d1d9">var/</text>
+<text x="18.0" y="119" fill="#3fb950" font-weight="bold">root@liftcate</text>
+<text x="127.2" y="119" fill="#c9d1d9">:</text>
+<text x="135.6" y="119" fill="#58a6ff" font-weight="bold">~</text>
+<text x="144.0" y="119" fill="#c9d1d9">#</text>
+<text x="160.8" y="119" fill="#f0f6fc" font-weight="bold">df</text>
+<text x="18.0" y="138" fill="#e3b341" font-weight="bold">Filesystem</text>
+<text x="144.0" y="138" fill="#e3b341" font-weight="bold">Size</text>
+<text x="219.6" y="138" fill="#e3b341" font-weight="bold">Used</text>
+<text x="286.8" y="138" fill="#e3b341" font-weight="bold">Avail</text>
+<text x="345.6" y="138" fill="#e3b341" font-weight="bold">Use%</text>
+<text x="396.0" y="138" fill="#e3b341" font-weight="bold">Mounted</text>
+<text x="463.2" y="138" fill="#e3b341" font-weight="bold">on</text>
+<text x="18.0" y="157" fill="#c9d1d9">littlefs</text>
+<text x="144.0" y="157" fill="#c9d1d9">1.0M</text>
+<text x="202.8" y="157" fill="#c9d1d9">248.0K</text>
+<text x="278.4" y="157" fill="#c9d1d9">776.0K</text>
+<text x="354.0" y="157" fill="#c9d1d9">24%</text>
+<text x="396.0" y="157" fill="#c9d1d9">/</text>
+<text x="18.0" y="176" fill="#c9d1d9">proc</text>
+<text x="169.2" y="176" fill="#c9d1d9">0</text>
+<text x="244.8" y="176" fill="#c9d1d9">0</text>
+<text x="320.4" y="176" fill="#c9d1d9">0</text>
+<text x="370.8" y="176" fill="#c9d1d9">-</text>
+<text x="404.4" y="176" fill="#c9d1d9">/proc</text>
+<text x="18.0" y="195" fill="#3fb950" font-weight="bold">root@liftcate</text>
+<text x="127.2" y="195" fill="#c9d1d9">:</text>
+<text x="135.6" y="195" fill="#58a6ff" font-weight="bold">~</text>
+<text x="144.0" y="195" fill="#c9d1d9">#</text>
+<text x="160.8" y="195" fill="#f0f6fc" font-weight="bold">cat</text>
+<text x="194.4" y="195" fill="#f0f6fc" font-weight="bold">/proc/meminfo</text>
+<text x="18.0" y="214" fill="#c9d1d9">MemTotal:</text>
+<text x="160.8" y="214" fill="#c9d1d9">80</text>
+<text x="186.0" y="214" fill="#c9d1d9">kB</text>
+<text x="18.0" y="233" fill="#c9d1d9">MemFree:</text>
+<text x="160.8" y="233" fill="#c9d1d9">29</text>
+<text x="186.0" y="233" fill="#c9d1d9">kB</text>
+<text x="18.0" y="252" fill="#c9d1d9">MaxBlock:</text>
+<text x="160.8" y="252" fill="#c9d1d9">19</text>
+<text x="186.0" y="252" fill="#c9d1d9">kB</text>
+<text x="18.0" y="271" fill="#c9d1d9">HeapFrag:</text>
+<text x="169.2" y="271" fill="#c9d1d9">0</text>
+<text x="186.0" y="271" fill="#c9d1d9">%</text>
+<text x="18.0" y="290" fill="#3fb950" font-weight="bold">root@liftcate</text>
+<text x="127.2" y="290" fill="#c9d1d9">:</text>
+<text x="135.6" y="290" fill="#58a6ff" font-weight="bold">~</text>
+<text x="144.0" y="290" fill="#c9d1d9">#</text>
+<text x="160.8" y="290" fill="#f0f6fc" font-weight="bold">apps</text>
+<text x="34.8" y="309" fill="#c9d1d9">hello</text>
+<text x="144.0" y="309" fill="#c9d1d9">print</text>
+<text x="194.4" y="309" fill="#c9d1d9">a</text>
+<text x="211.2" y="309" fill="#c9d1d9">greeting</text>
+<text x="286.8" y="309" fill="#c9d1d9">(example</text>
+<text x="362.4" y="309" fill="#c9d1d9">C++</text>
+<text x="396.0" y="309" fill="#c9d1d9">app)</text>
+<text x="34.8" y="328" fill="#c9d1d9">blink</text>
+<text x="144.0" y="328" fill="#c9d1d9">blink</text>
+<text x="194.4" y="328" fill="#c9d1d9">the</text>
+<text x="228.0" y="328" fill="#c9d1d9">on-board</text>
+<text x="303.6" y="328" fill="#c9d1d9">LED:</text>
+<text x="345.6" y="328" fill="#c9d1d9">blink</text>
+<text x="396.0" y="328" fill="#c9d1d9">[times]</text>
+<text x="463.2" y="328" fill="#c9d1d9">[ms]</text>
+<text x="18.0" y="347" fill="#3fb950" font-weight="bold">root@liftcate</text>
+<text x="127.2" y="347" fill="#c9d1d9">:</text>
+<text x="135.6" y="347" fill="#58a6ff" font-weight="bold">~</text>
+<text x="144.0" y="347" fill="#c9d1d9">#</text>
+<text x="160.8" y="347" fill="#f0f6fc" font-weight="bold">hello</text>
+<text x="18.0" y="366" fill="#c9d1d9">Hello,</text>
+<text x="76.8" y="366" fill="#c9d1d9">root!</text>
+<text x="127.2" y="366" fill="#c9d1d9">This</text>
+<text x="169.2" y="366" fill="#c9d1d9">is</text>
+<text x="194.4" y="366" fill="#c9d1d9">a</text>
+<text x="211.2" y="366" fill="#c9d1d9">C++</text>
+<text x="244.8" y="366" fill="#c9d1d9">program</text>
+<text x="312.0" y="366" fill="#c9d1d9">running</text>
+<text x="379.2" y="366" fill="#c9d1d9">on</text>
+<text x="404.4" y="366" fill="#c9d1d9">liftcate</text>
+<text x="480.0" y="366" fill="#c9d1d9">0.2.0.</text>
+<text x="18.0" y="385" fill="#c9d1d9">free</text>
+<text x="60.0" y="385" fill="#c9d1d9">heap:</text>
+<text x="110.4" y="385" fill="#c9d1d9">30000</text>
+<text x="160.8" y="385" fill="#c9d1d9">bytes,</text>
+<text x="219.6" y="385" fill="#c9d1d9">uptime:</text>
+<text x="286.8" y="385" fill="#c9d1d9">00:00:09</text>
+<text x="18.0" y="404" fill="#3fb950" font-weight="bold">root@liftcate</text>
+<text x="127.2" y="404" fill="#c9d1d9">:</text>
+<text x="135.6" y="404" fill="#58a6ff" font-weight="bold">~</text>
+<text x="144.0" y="404" fill="#c9d1d9">#</text>
+</g></svg>

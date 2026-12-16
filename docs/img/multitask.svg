@@ -1,0 +1,193 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="708" height="518" viewBox="0 0 708 518">
+<rect width="708" height="518" rx="10" fill="#0d1117"/>
+<rect width="708" height="34" rx="10" fill="#161b22"/><rect y="24" width="708" height="10" fill="#161b22"/>
+<circle cx="20" cy="17.0" r="6" fill="#ff5f56"/>
+<circle cx="40" cy="17.0" r="6" fill="#ffbd2e"/>
+<circle cx="60" cy="17.0" r="6" fill="#27c93f"/>
+<text x="354.0" y="22.0" fill="#8b949e" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" text-anchor="middle">root@liftcate: ~ (telnet)</text>
+<g font-family="SFMono-Regular,Consolas,Liberation Mono,Menlo,monospace" font-size="14" xml:space="preserve">
+<text x="18.0" y="62" fill="#3fb950" font-weight="bold">root@liftcate</text>
+<text x="127.2" y="62" fill="#c9d1d9">:</text>
+<text x="135.6" y="62" fill="#58a6ff" font-weight="bold">~</text>
+<text x="144.0" y="62" fill="#c9d1d9">#</text>
+<text x="160.8" y="62" fill="#f0f6fc" font-weight="bold">python</text>
+<text x="219.6" y="62" fill="#f0f6fc" font-weight="bold">-c</text>
+<text x="244.8" y="62" fill="#f0f6fc" font-weight="bold">&quot;while</text>
+<text x="303.6" y="62" fill="#f0f6fc" font-weight="bold">True:</text>
+<text x="354.0" y="62" fill="#f0f6fc" font-weight="bold">pass&quot;</text>
+<text x="404.4" y="62" fill="#f0f6fc" font-weight="bold">&amp;</text>
+<text x="18.0" y="81" fill="#8b949e">[13]</text>
+<text x="18.0" y="100" fill="#3fb950" font-weight="bold">root@liftcate</text>
+<text x="127.2" y="100" fill="#c9d1d9">:</text>
+<text x="135.6" y="100" fill="#58a6ff" font-weight="bold">~</text>
+<text x="144.0" y="100" fill="#c9d1d9">#</text>
+<text x="160.8" y="100" fill="#f0f6fc" font-weight="bold">top</text>
+<text x="194.4" y="100" fill="#f0f6fc" font-weight="bold">-n</text>
+<text x="219.6" y="100" fill="#f0f6fc" font-weight="bold">1</text>
+<text x="18.0" y="119" fill="#e3b341" font-weight="bold">top</text>
+<text x="51.6" y="119" fill="#e3b341" font-weight="bold">-</text>
+<text x="68.4" y="119" fill="#e3b341" font-weight="bold">up</text>
+<text x="93.6" y="119" fill="#e3b341" font-weight="bold">00:00:09,</text>
+<text x="186.0" y="119" fill="#e3b341" font-weight="bold">load</text>
+<text x="228.0" y="119" fill="#e3b341" font-weight="bold">average:</text>
+<text x="303.6" y="119" fill="#e3b341" font-weight="bold">0.00,</text>
+<text x="354.0" y="119" fill="#e3b341" font-weight="bold">0.00,</text>
+<text x="404.4" y="119" fill="#e3b341" font-weight="bold">0.00</text>
+<text x="18.0" y="138" fill="#c9d1d9">Tasks:</text>
+<text x="76.8" y="138" fill="#c9d1d9">9</text>
+<text x="93.6" y="138" fill="#c9d1d9">total,</text>
+<text x="152.4" y="138" fill="#c9d1d9">3</text>
+<text x="169.2" y="138" fill="#c9d1d9">running,</text>
+<text x="244.8" y="138" fill="#c9d1d9">6</text>
+<text x="261.6" y="138" fill="#c9d1d9">sleeping,</text>
+<text x="345.6" y="138" fill="#c9d1d9">0</text>
+<text x="362.4" y="138" fill="#c9d1d9">stopped</text>
+<text x="18.0" y="157" fill="#c9d1d9">Mem:</text>
+<text x="76.8" y="157" fill="#c9d1d9">80K</text>
+<text x="110.4" y="157" fill="#c9d1d9">total,</text>
+<text x="169.2" y="157" fill="#c9d1d9">29K</text>
+<text x="202.8" y="157" fill="#c9d1d9">free,</text>
+<text x="253.2" y="157" fill="#c9d1d9">largest</text>
+<text x="320.4" y="157" fill="#c9d1d9">block</text>
+<text x="370.8" y="157" fill="#c9d1d9">19K,</text>
+<text x="412.8" y="157" fill="#c9d1d9">frag</text>
+<text x="454.8" y="157" fill="#c9d1d9">0%</text>
+<text x="34.8" y="176" fill="#e3b341" font-weight="bold">PID</text>
+<text x="76.8" y="176" fill="#e3b341" font-weight="bold">PPID</text>
+<text x="118.8" y="176" fill="#e3b341" font-weight="bold">USER</text>
+<text x="194.4" y="176" fill="#e3b341" font-weight="bold">STAT</text>
+<text x="236.4" y="176" fill="#e3b341" font-weight="bold">%CPU</text>
+<text x="312.0" y="176" fill="#e3b341" font-weight="bold">TIME</text>
+<text x="354.0" y="176" fill="#e3b341" font-weight="bold">TTY</text>
+<text x="421.2" y="176" fill="#e3b341" font-weight="bold">CMD</text>
+<text x="43.2" y="195" fill="#c9d1d9">14</text>
+<text x="93.6" y="195" fill="#c9d1d9">13</text>
+<text x="118.8" y="195" fill="#c9d1d9">root</text>
+<text x="194.4" y="195" fill="#c9d1d9">R</text>
+<text x="228.0" y="195" fill="#c9d1d9">64</text>
+<text x="270.0" y="195" fill="#c9d1d9">0:02.35</text>
+<text x="337.2" y="195" fill="#c9d1d9">pts/0</text>
+<text x="404.4" y="195" fill="#c9d1d9">python</text>
+<text x="463.2" y="195" fill="#c9d1d9">-c</text>
+<text x="51.6" y="214" fill="#c9d1d9">2</text>
+<text x="102.0" y="214" fill="#c9d1d9">1</text>
+<text x="118.8" y="214" fill="#c9d1d9">root</text>
+<text x="194.4" y="214" fill="#c9d1d9">S</text>
+<text x="236.4" y="214" fill="#c9d1d9">0</text>
+<text x="270.0" y="214" fill="#c9d1d9">0:00.00</text>
+<text x="337.2" y="214" fill="#c9d1d9">?</text>
+<text x="404.4" y="214" fill="#c9d1d9">telnetd</text>
+<text x="51.6" y="233" fill="#c9d1d9">5</text>
+<text x="102.0" y="233" fill="#c9d1d9">1</text>
+<text x="118.8" y="233" fill="#c9d1d9">root</text>
+<text x="194.4" y="233" fill="#c9d1d9">S</text>
+<text x="236.4" y="233" fill="#c9d1d9">0</text>
+<text x="270.0" y="233" fill="#c9d1d9">0:00.00</text>
+<text x="337.2" y="233" fill="#c9d1d9">ttyS0</text>
+<text x="404.4" y="233" fill="#c9d1d9">login</text>
+<text x="51.6" y="252" fill="#c9d1d9">4</text>
+<text x="102.0" y="252" fill="#c9d1d9">1</text>
+<text x="118.8" y="252" fill="#c9d1d9">root</text>
+<text x="194.4" y="252" fill="#c9d1d9">S</text>
+<text x="236.4" y="252" fill="#c9d1d9">0</text>
+<text x="270.0" y="252" fill="#c9d1d9">0:00.00</text>
+<text x="337.2" y="252" fill="#c9d1d9">?</text>
+<text x="404.4" y="252" fill="#c9d1d9">crond</text>
+<text x="43.2" y="271" fill="#c9d1d9">10</text>
+<text x="102.0" y="271" fill="#c9d1d9">1</text>
+<text x="118.8" y="271" fill="#c9d1d9">root</text>
+<text x="194.4" y="271" fill="#c9d1d9">S</text>
+<text x="236.4" y="271" fill="#c9d1d9">0</text>
+<text x="270.0" y="271" fill="#c9d1d9">0:00.00</text>
+<text x="337.2" y="271" fill="#c9d1d9">pts/0</text>
+<text x="404.4" y="271" fill="#c9d1d9">-lsh</text>
+<text x="43.2" y="290" fill="#c9d1d9">13</text>
+<text x="93.6" y="290" fill="#c9d1d9">10</text>
+<text x="118.8" y="290" fill="#c9d1d9">root</text>
+<text x="194.4" y="290" fill="#c9d1d9">S</text>
+<text x="236.4" y="290" fill="#c9d1d9">0</text>
+<text x="270.0" y="290" fill="#c9d1d9">0:00.00</text>
+<text x="337.2" y="290" fill="#c9d1d9">pts/0</text>
+<text x="404.4" y="290" fill="#c9d1d9">python</text>
+<text x="463.2" y="290" fill="#c9d1d9">-c</text>
+<text x="488.4" y="290" fill="#c9d1d9">&quot;while</text>
+<text x="547.2" y="290" fill="#c9d1d9">True:</text>
+<text x="597.6" y="290" fill="#c9d1d9">pass&quot;</text>
+<text x="51.6" y="309" fill="#c9d1d9">1</text>
+<text x="102.0" y="309" fill="#c9d1d9">0</text>
+<text x="118.8" y="309" fill="#c9d1d9">root</text>
+<text x="194.4" y="309" fill="#c9d1d9">R</text>
+<text x="236.4" y="309" fill="#c9d1d9">0</text>
+<text x="270.0" y="309" fill="#c9d1d9">0:00.00</text>
+<text x="337.2" y="309" fill="#c9d1d9">?</text>
+<text x="404.4" y="309" fill="#c9d1d9">init</text>
+<text x="51.6" y="328" fill="#c9d1d9">3</text>
+<text x="102.0" y="328" fill="#c9d1d9">1</text>
+<text x="118.8" y="328" fill="#c9d1d9">root</text>
+<text x="194.4" y="328" fill="#c9d1d9">S</text>
+<text x="236.4" y="328" fill="#c9d1d9">0</text>
+<text x="270.0" y="328" fill="#c9d1d9">0:00.00</text>
+<text x="337.2" y="328" fill="#c9d1d9">?</text>
+<text x="404.4" y="328" fill="#c9d1d9">ntpd</text>
+<text x="43.2" y="347" fill="#c9d1d9">16</text>
+<text x="93.6" y="347" fill="#c9d1d9">10</text>
+<text x="118.8" y="347" fill="#c9d1d9">root</text>
+<text x="194.4" y="347" fill="#c9d1d9">R+</text>
+<text x="236.4" y="347" fill="#c9d1d9">0</text>
+<text x="270.0" y="347" fill="#c9d1d9">0:00.00</text>
+<text x="337.2" y="347" fill="#c9d1d9">pts/0</text>
+<text x="404.4" y="347" fill="#c9d1d9">top</text>
+<text x="438.0" y="347" fill="#c9d1d9">-n</text>
+<text x="463.2" y="347" fill="#c9d1d9">1</text>
+<text x="18.0" y="366" fill="#3fb950" font-weight="bold">root@liftcate</text>
+<text x="127.2" y="366" fill="#c9d1d9">:</text>
+<text x="135.6" y="366" fill="#58a6ff" font-weight="bold">~</text>
+<text x="144.0" y="366" fill="#c9d1d9">#</text>
+<text x="160.8" y="366" fill="#f0f6fc" font-weight="bold">for</text>
+<text x="194.4" y="366" fill="#f0f6fc" font-weight="bold">i</text>
+<text x="211.2" y="366" fill="#f0f6fc" font-weight="bold">in</text>
+<text x="236.4" y="366" fill="#f0f6fc" font-weight="bold">1</text>
+<text x="253.2" y="366" fill="#f0f6fc" font-weight="bold">2</text>
+<text x="270.0" y="366" fill="#f0f6fc" font-weight="bold">3;</text>
+<text x="295.2" y="366" fill="#f0f6fc" font-weight="bold">do</text>
+<text x="320.4" y="366" fill="#f0f6fc" font-weight="bold">echo</text>
+<text x="362.4" y="366" fill="#f0f6fc" font-weight="bold">&quot;job</text>
+<text x="404.4" y="366" fill="#f0f6fc" font-weight="bold">$i:</text>
+<text x="438.0" y="366" fill="#f0f6fc" font-weight="bold">$((</text>
+<text x="471.6" y="366" fill="#f0f6fc" font-weight="bold">i</text>
+<text x="488.4" y="366" fill="#f0f6fc" font-weight="bold">*</text>
+<text x="505.2" y="366" fill="#f0f6fc" font-weight="bold">i</text>
+<text x="522.0" y="366" fill="#f0f6fc" font-weight="bold">))&quot;;</text>
+<text x="564.0" y="366" fill="#f0f6fc" font-weight="bold">done</text>
+<text x="18.0" y="385" fill="#c9d1d9">job</text>
+<text x="51.6" y="385" fill="#c9d1d9">1:</text>
+<text x="76.8" y="385" fill="#c9d1d9">1</text>
+<text x="18.0" y="404" fill="#c9d1d9">job</text>
+<text x="51.6" y="404" fill="#c9d1d9">2:</text>
+<text x="76.8" y="404" fill="#c9d1d9">4</text>
+<text x="18.0" y="423" fill="#c9d1d9">job</text>
+<text x="51.6" y="423" fill="#c9d1d9">3:</text>
+<text x="76.8" y="423" fill="#c9d1d9">9</text>
+<text x="18.0" y="442" fill="#3fb950" font-weight="bold">root@liftcate</text>
+<text x="127.2" y="442" fill="#c9d1d9">:</text>
+<text x="135.6" y="442" fill="#58a6ff" font-weight="bold">~</text>
+<text x="144.0" y="442" fill="#c9d1d9">#</text>
+<text x="160.8" y="442" fill="#f0f6fc" font-weight="bold">kill</text>
+<text x="202.8" y="442" fill="#f0f6fc" font-weight="bold">$!</text>
+<text x="18.0" y="461" fill="#8b949e">[13]+</text>
+<text x="76.8" y="461" fill="#8b949e">Done</text>
+<text x="278.4" y="461" fill="#8b949e">python</text>
+<text x="337.2" y="461" fill="#8b949e">-c</text>
+<text x="362.4" y="461" fill="#8b949e">&quot;while</text>
+<text x="421.2" y="461" fill="#8b949e">True:</text>
+<text x="471.6" y="461" fill="#8b949e">pass&quot;</text>
+<text x="18.0" y="480" fill="#3fb950" font-weight="bold">root@liftcate</text>
+<text x="127.2" y="480" fill="#c9d1d9">:</text>
+<text x="135.6" y="480" fill="#58a6ff" font-weight="bold">~</text>
+<text x="144.0" y="480" fill="#c9d1d9">#</text>
+<text x="160.8" y="480" fill="#f0f6fc" font-weight="bold">jobs</text>
+<text x="18.0" y="499" fill="#3fb950" font-weight="bold">root@liftcate</text>
+<text x="127.2" y="499" fill="#c9d1d9">:</text>
+<text x="135.6" y="499" fill="#58a6ff" font-weight="bold">~</text>
+<text x="144.0" y="499" fill="#c9d1d9">#</text>
+</g></svg>

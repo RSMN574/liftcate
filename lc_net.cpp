@@ -77,6 +77,7 @@ static void otaTick() { ArduinoOTA.handle(); }
 #if LC_WITH_HTTPD
 ESP8266WebServer* web = nullptr;
 void webSetupApps(ESP8266WebServer& w);  // lc_web.cpp: terminal + file manager
+bool webServeWww();                       // lc_web.cpp: /var/www (markdown, folder listings)
 String webContentType(const String& path);
 
 String webUser;  // who logged in for the current request
@@ -139,15 +140,7 @@ static void webStart() {
     });
   webSetupApps(*web);
   web->onNotFound([]() {
-    String path = web->uri();
-    if (path.endsWith("/")) path += "index.html";
-    String full = "/var/www" + path;
-    if (path.indexOf("..") < 0 && LittleFS.exists(full) && !fsIsDir(full)) {
-      File f = LittleFS.open(full, "r");
-      web->streamFile(f, webContentType(path));
-      f.close();
-      return;
-    }
+    if (webServeWww()) return;
     if (web->uri() == "/") {
       web->send(200, "text/html", String(F("<!doctype html><meta name=viewport content='width=device-width'><title>")) + shellHostname() +
                 F("</title><body style='font-family:sans-serif;max-width:36em;margin:2em auto;line-height:1.6'><h2>") + shellHostname() +

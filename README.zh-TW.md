@@ -124,10 +124,10 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 
 | Flash | 板子 | 韌體檔 | 檔案系統 | 內容 |
 |---|---|---|---|---|
-| **4 MB** | NodeMCU、Wemos D1 mini、大部分 ESP-12E/F | `firmware/liftcate-0.4.0-nodemcu-4M.bin` | 2 MB | 全部功能 |
-| **16 MB** | Wemos D1 mini Pro | `firmware/liftcate-0.4.0-d1minipro-16M.bin` | 14 MB | 全部功能 |
-| **2 MB** | ESP-WROOM-02、部分 ESP-12 模組 | `firmware/liftcate-0.4.0-generic-2M.bin` | 256 KB | 全部功能（DOUT 模式） |
-| **1 MB** | ESP-01 / ESP-01S、Sonoff 等 | `firmware/liftcate-0.4.0-lite-1M.bin` | 64 KB | 沒有 HTTPS／`ai`／mDNS（DOUT 模式） |
+| **4 MB** | NodeMCU、Wemos D1 mini、大部分 ESP-12E/F | `firmware/liftcate-0.4.1-nodemcu-4M.bin` | 2 MB | 全部功能 |
+| **16 MB** | Wemos D1 mini Pro | `firmware/liftcate-0.4.1-d1minipro-16M.bin` | 14 MB | 全部功能 |
+| **2 MB** | ESP-WROOM-02、部分 ESP-12 模組 | `firmware/liftcate-0.4.1-generic-2M.bin` | 256 KB | 全部功能（DOUT 模式） |
+| **1 MB** | ESP-01 / ESP-01S、Sonoff 等 | `firmware/liftcate-0.4.1-lite-1M.bin` | 64 KB | 沒有 HTTPS／`ai`／mDNS（DOUT 模式） |
 
 - 不知道板子的 flash 多大？執行 `python -m esptool --port COM3 flash_id`，看 "Detected flash size"。
 - 1 MB 精簡版因為空間不夠放兩份韌體，**不能用 OTA 更新**，只能接線燒錄。
@@ -138,7 +138,7 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 
 ```powershell
 pip install esptool
-python -m esptool --port COM3 write_flash 0x0 firmware\liftcate-0.4.0-nodemcu-4M.bin
+python -m esptool --port COM3 write_flash 0x0 firmware\liftcate-0.4.1-nodemcu-4M.bin
 ```
 
 - `COM3` 換成你的序列埠，可以在「裝置管理員 → 連接埠 (COM 和 LPT)」查到。找不到的話，先裝 CH340 或 CP2102 驅動。
@@ -337,7 +337,12 @@ ftp liftcate.local                         # 也可以用 FileZilla（被動模�
 
 - `/term`：完整的 shell，手機上也有 Ctrl-C、Ctrl-Z、Tab、上一筆的按鈕。
 - `/files`（限 root）：瀏覽、上傳、下載、預覽、刪除、建資料夾。
-- `/var/www` 裡的東西會變成網頁，圖片也可以，例如 `wget -O /var/www/cat.jpg 圖片網址`，再開 `http://板子IP/cat.jpg`。
+- `/var/www` 裡的檔案會放到 `http://板子IP/`：
+  - 支援 HTML、CSS、JS、SVG、JPG、PNG、GIF、WebP、MP3、WAV、OGG、MP4、字型等，瀏覽器可以直接開網頁、看圖、聽音樂、看影片。
+  - `.md` 會排版成網頁（標題、清單、表格、程式碼、連結、圖片），網址加 `?raw` 看原始文字。
+  - 沒有 `index.html` 的資料夾會列出檔案清單。
+  - 傳檔：`scp 圖片.png root@板子IP:/var/www/`（**IP 後面要加冒號和路徑**），或用 `/files` 頁面、sftp、FTP、`wget -O /var/www/cat.jpg 網址`。
+  - `/files` 裡可以直接預覽圖片、音樂、影片、Markdown，`/var/www` 的檔案旁邊有「open」可以開網頁。
 
 ## 10. MQTT（智慧家庭）
 
@@ -485,6 +490,7 @@ ai config                        # 查看目前設定
 
 ## 版本
 
+- 0.4.1：網頁伺服器支援 Markdown、資料夾清單、音樂影片預覽與更多檔案格式
 - 0.4.0 "orchard"：MQTT、`ota github`、多出約 2 KB RAM
 - 0.3.1：修正記憶體零碎時 SSH 連線會讓系統當機（Abort called）的問題
 - 0.3.0 "grove"：Python class／generator／json／re、apt、SSH／scp／sftp、FTP、瀏覽器終端機與檔案管理、1／2／4／16 MB 韌體

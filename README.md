@@ -84,10 +84,10 @@ Download from the [latest release](https://github.com/RSMN574/liftcate/releases/
 
 | Flash | Boards | File | Filesystem | What's in it |
 |---|---|---|---|---|
-| **4 MB** | NodeMCU, Wemos D1 mini, most ESP-12E/F | `liftcate-0.4.0-nodemcu-4M.bin` | 2 MB | everything |
-| **16 MB** | Wemos D1 mini Pro | `liftcate-0.4.0-d1minipro-16M.bin` | 14 MB | everything |
-| **2 MB** | ESP-WROOM-02, some ESP-12 modules | `liftcate-0.4.0-generic-2M.bin` | 256 KB | everything (DOUT flash mode) |
-| **1 MB** | ESP-01 / ESP-01S, Sonoff and other 1 MB modules | `liftcate-0.4.0-lite-1M.bin` | 64 KB | no HTTPS / `ai` / mDNS, no OTA (DOUT flash mode) |
+| **4 MB** | NodeMCU, Wemos D1 mini, most ESP-12E/F | `liftcate-0.4.1-nodemcu-4M.bin` | 2 MB | everything |
+| **16 MB** | Wemos D1 mini Pro | `liftcate-0.4.1-d1minipro-16M.bin` | 14 MB | everything |
+| **2 MB** | ESP-WROOM-02, some ESP-12 modules | `liftcate-0.4.1-generic-2M.bin` | 256 KB | everything (DOUT flash mode) |
+| **1 MB** | ESP-01 / ESP-01S, Sonoff and other 1 MB modules | `liftcate-0.4.1-lite-1M.bin` | 64 KB | no HTTPS / `ai` / mDNS, no OTA (DOUT flash mode) |
 
 Not sure how much flash your board has? Run `python -m esptool --port COM3 flash_id` and look at "Detected flash size".
 
@@ -95,7 +95,7 @@ Not sure how much flash your board has? Run `python -m esptool --port COM3 flash
 
 ```bash
 pip install esptool
-python -m esptool --port COM3 write_flash 0x0 liftcate-0.4.0-nodemcu-4M.bin
+python -m esptool --port COM3 write_flash 0x0 liftcate-0.4.1-nodemcu-4M.bin
 ```
 
 Replace `COM3` with your serial port (`/dev/ttyUSB0` on Linux, `/dev/cu.usbserial-*` on macOS). If no port shows up, install the CH340 or CP2102 driver.
@@ -187,7 +187,13 @@ The board makes its SSH host key on first boot. `dmesg | grep sshd` shows its fi
 
 ### Browser terminal and file manager
 
-Open `http://liftcate.local/` (or the board IP) and log in with a board user. `/term` is a full shell, with Ctrl-C, Ctrl-Z, Tab and history buttons for phones. `/files` (root only) lets you browse, upload, download, preview and delete files. Anything you put in `/var/www`, such as `wget -O /var/www/cat.jpg <url>`, is served as a web page or image.
+Open `http://liftcate.local/` (or the board IP) and log in with a board user. `/term` is a full shell, with Ctrl-C, Ctrl-Z, Tab and history buttons for phones. `/files` (root only) lets you browse, upload, download, preview and delete files. Anything you put in `/var/www` is published at `http://<board>/`:
+
+- HTML, CSS, JS, SVG, JPG, PNG, GIF, WebP, MP3, WAV, OGG, MP4, fonts and more get the right content type, so pages, pictures, music and video play in the browser.
+- `.md` files are shown as formatted pages (headings, lists, tables, code, links, images). Add `?raw` for the plain text.
+- A folder without `index.html` shows a file list.
+- Copy files there with `scp photo.png root@<board-ip>:/var/www/` (note the `:` after the address), the `/files` page, sftp, FTP or `wget -O /var/www/cat.jpg <url>`.
+- In `/files`, pictures, audio, video and Markdown preview in place, and files in `/var/www` get an **open** link.
 
 ### MQTT
 
@@ -296,6 +302,7 @@ Ideas and pull requests are welcome. Please open an [issue](https://github.com/R
 
 ## Versions
 
+- **0.4.1**: Markdown pages, folder listings, audio/video preview and more file types on the web server
 - **0.4.0 "orchard"**: `mqtt` command and Python module, `ota github`, about 2 KB more free RAM
 - **0.3.1**: fixes a crash (abort) when an SSH client connects while memory is fragmented
 - **0.3.0 "grove"**: Python classes/closures/generators and `json`/`re`/`collections`, `apt`, SSH/scp/sftp, FTP, browser terminal and file manager, 1/2/4/16 MB builds

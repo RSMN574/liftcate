@@ -14,7 +14,11 @@ static const char CTYPES[] PROGMEM =
   ".html text/html .htm text/html .css text/css .js application/javascript .json application/json "
   ".png image/png .jpg image/jpeg .jpeg image/jpeg .gif image/gif .svg image/svg+xml .ico image/x-icon "
   ".webp image/webp .bmp image/bmp .pdf application/pdf .mp3 audio/mpeg .wav audio/wav .xml text/xml "
-  ".csv text/csv .bin application/octet-stream .gz application/gzip ";
+  ".csv text/csv .bin application/octet-stream .gz application/gzip .txt text/plain;charset=utf-8 "
+  ".md text/markdown;charset=utf-8 .mjs application/javascript .map application/json .wasm application/wasm "
+  ".mp4 video/mp4 .webm video/webm .ogg audio/ogg .oga audio/ogg .m4a audio/mp4 .aac audio/aac .flac audio/flac "
+  ".woff font/woff .woff2 font/woff2 .ttf font/ttf .otf font/otf .zip application/zip .avif image/avif "
+  ".py text/plain;charset=utf-8 .sh text/plain;charset=utf-8 .conf text/plain;charset=utf-8 ";
 String webContentType(const String& p) {
   String x = p, t = FPSTR(CTYPES);
   x.toLowerCase();
@@ -28,6 +32,41 @@ String webContentType(const String& p) {
   }
   return F("text/plain; charset=utf-8");
 }
+
+// A small Markdown renderer shared by /files and .md pages in /var/www:
+// headings, **bold**, *italic*, `code`, fenced code, links, images, lists,
+// > quotes, tables, --- rules. Input is escaped first, so no raw HTML gets through.
+static const char MD_JS[] PROGMEM = R"JS(function md(src){
+var E=function(s){return s.replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})};
+var U=function(u){return /^\s*javascript:/i.test(u)?'#':u};
+var il=function(s){return E(s).replace(/`([^`]+)`/g,'<code>$1</code>')
+ .replace(/!\[([^\]]*)\]\(([^)\s]+)[^)]*\)/g,function(m,a,u){return '<img alt="'+a+'" src="'+U(u)+'">'})
+ .replace(/\[([^\]]+)\]\(([^)\s]+)[^)]*\)/g,function(m,a,u){return '<a href="'+U(u)+'">'+a+'</a>'})
+ .replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>').replace(/__([^_]+)__/g,'<b>$1</b>')
+ .replace(/(^|[^*])\*([^*\s][^*]*)\*/g,'$1<i>$2</i>').replace(/~~([^~]+)~~/g,'<s>$1</s>')};
+var L=src.replace(/\r/g,'').split('\n'),o='',i=0,para=[];
+var fl=function(){if(para.length){o+='<p>'+il(para.join(' '))+'</p>';para=[]}};
+while(i<L.length){var l=L[i],m;
+ if(/^```/.test(l)){fl();var c=[];i++;while(i<L.length&&!/^```/.test(L[i]))c.push(L[i++]);i++;o+='<pre><code>'+E(c.join('\n'))+'</code></pre>';continue}
+ if(m=l.match(/^(#{1,6})\s+(.*)/)){fl();o+='<h'+m[1].length+'>'+il(m[2])+'</h'+m[1].length+'>';i++;continue}
+ if(/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)){fl();o+='<hr>';i++;continue}
+ if(/^>\s?/.test(l)){fl();var q=[];while(i<L.length&&/^>\s?/.test(L[i]))q.push(L[i++].replace(/^>\s?/,''));o+='<blockquote>'+md(q.join('\n'))+'</blockquote>';continue}
+ if(/^\s*([-*+]|\d+[.)])\s+/.test(l)){fl();var ol=/^\s*\d/.test(l);o+=ol?'<ol>':'<ul>';
+  while(i<L.length&&/^\s*([-*+]|\d+[.)])\s+/.test(L[i])){var t=L[i++].replace(/^\s*([-*+]|\d+[.)])\s+/,'');
+   t=t.replace(/^\[([ xX])\]\s*/,function(m,x){return x==' '?'\u2610 ':'\u2611 '});o+='<li>'+il(t)+'</li>'}
+  o+=ol?'</ol>':'</ul>';continue}
+ if(/\|/.test(l)&&i+1<L.length&&/^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(L[i+1])){fl();
+  var row=function(r){return r.trim().replace(/^\||\|$/g,'').split('|')};o+='<table><tr>'+row(l).map(function(c){return '<th>'+il(c.trim())+'</th>'}).join('')+'</tr>';i+=2;
+  while(i<L.length&&/\|/.test(L[i]))o+='<tr>'+row(L[i++]).map(function(c){return '<td>'+il(c.trim())+'</td>'}).join('')+'</tr>';o+='</table>';continue}
+ if(!l.trim()){fl();i++;continue}
+ para.push(l);i++}
+fl();return o}
+)JS";
+
+static const char MD_CSS[] PROGMEM = "body{font-family:-apple-system,Segoe UI,sans-serif;max-width:46em;margin:2em auto;padding:0 1em;line-height:1.6;color:#1f2328}"
+  "pre{background:#f6f8fa;padding:12px;overflow:auto;border-radius:6px}code{background:#f6f8fa;padding:1px 4px;border-radius:4px}"
+  "pre code{padding:0}img{max-width:100%}blockquote{border-left:4px solid #d0d7de;margin:0;padding:0 1em;color:#59636e}"
+  "table{border-collapse:collapse}th,td{border:1px solid #d0d7de;padding:4px 10px}a{color:#0969da}";
 
 static const char TERM_PAGE[] PROGMEM = R"HTML(<!doctype html><html><head><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1"><title>liftcate terminal</title>
@@ -85,8 +124,9 @@ table{border-collapse:collapse;width:100%}td{padding:4px 8px;border-bottom:1px s
 td a{color:#0969da;text-decoration:none}button,input{font:inherit}
 #tools{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}#pv{margin-top:14px}#pv img{max-width:100%;border:1px solid #d0d7de}
 #pv iframe{width:100%;height:420px;border:1px solid #d0d7de}#pv pre{background:#f6f8fa;padding:10px;overflow:auto;max-height:420px}
-.d{font-weight:600}
-</style></head><body>
+.d{font-weight:600}.md table{border-collapse:collapse;width:auto}.md td,.md th{border:1px solid #d0d7de;padding:3px 8px}
+.md pre,.md code{background:#f6f8fa}.md img{max-width:100%}
+</style><script src=/_lc/md.js></script></head><body>
 <h2>liftcate files</h2><div id=path></div>
 <div id=tools><input type=file id=f multiple><button onclick=up()>Upload here</button><button onclick=mk()>New folder</button>
 <a href=/term target=_blank>Terminal</a> <span id=msg></span></div>
@@ -105,12 +145,17 @@ function load(){var parts=cur.split('/').filter(Boolean),h='<a href="#/" onclick
   var t=cur!='/'?'<tr><td><a href="#" onclick="go(\''+E(cur.replace(/\/[^\/]*$/,'')||'/')+'\');return false">..</a></td><td></td><td></td></tr>':'';
   l.forEach(function(e){var p=J(cur)+'/'+e.n,q=encodeURIComponent(p);
    t+='<tr><td>'+(e.d?'<a class=d href="#" onclick="go(\''+E(p)+'\');return false">'+E(e.n)+'/</a>':'<a href="#" onclick="pv(\''+E(p)+'\');return false">'+E(e.n)+'</a>')+
-   '</td><td class=s>'+(e.d?'':sz(e.s))+'</td><td class=s>'+(e.d?'':'<a href="/api/dl?a=1&p='+q+'">download</a> ')+
+   '</td><td class=s>'+(e.d?'':sz(e.s))+'</td><td class=s>'+(!e.d&&p.indexOf('/var/www/')==0?'<a target=_blank href="'+E(encodeURI(p.slice(8)))+'">open</a> ':'')+(e.d?'':'<a href="/api/dl?a=1&p='+q+'">download</a> ')+
    '<a href="#" onclick="rm(\''+E(p)+'\');return false">delete</a></td></tr>'});
   document.getElementById('ls').innerHTML=t||'<tr><td>(empty)</td></tr>'})}
 function pv(p){var u='/api/dl?p='+encodeURIComponent(p),x=p.toLowerCase(),d=document.getElementById('pv');
- if(/\.(png|jpe?g|gif|svg|webp|bmp|ico)$/.test(x))d.innerHTML='<h3>'+E(p)+'</h3><img src="'+u+'">';
- else if(/\.(html?|pdf)$/.test(x))d.innerHTML='<h3>'+E(p)+'</h3><iframe sandbox src="'+u+'"></iframe>';
+ var h='<h3>'+E(p)+'</h3>';
+ if(/\.(png|jpe?g|gif|svg|webp|bmp|ico|avif)$/.test(x))d.innerHTML=h+'<img src="'+u+'">';
+ else if(/\.(mp3|wav|ogg|oga|m4a|aac|flac)$/.test(x))d.innerHTML=h+'<audio controls autoplay src="'+u+'"></audio>';
+ else if(/\.(mp4|webm)$/.test(x))d.innerHTML=h+'<video controls style="max-width:100%" src="'+u+'"></video>';
+ else if(/\.(html?|pdf)$/.test(x))d.innerHTML=h+'<iframe sandbox src="'+u+'"></iframe>';
+ else if(/\.(md|markdown)$/.test(x))fetch(u).then(function(r){return r.text()}).then(function(s){d.innerHTML=h+'<div class=md>'+md(s)+'</div>'});
+ else if(/\.(zip|gz|bin|wasm|woff2?|ttf|otf)$/.test(x))d.innerHTML=h+'<p>binary file, use download</p>';
  else fetch(u).then(function(r){return r.text()}).then(function(s){d.innerHTML='<h3>'+E(p)+'</h3><pre>'+E(s.slice(0,20000))+'</pre>'})}
 function msg(s){document.getElementById('msg').textContent=s}
 function up(){var fs=document.getElementById('f').files,i=0;if(!fs.length)return;
@@ -139,9 +184,80 @@ static String jsonEsc(const String& s) {
 static File upFile;
 static String upErr;
 
+// ---- public site: /var/www, called from the web server's not-found handler
+static void sendMdPage(const String& path) {
+  String h = F("<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>");
+  h += fsBasename(path);
+  h += F("</title><style>");
+  h += FPSTR(MD_CSS);
+  h += F("</style><script src=/_lc/md.js></script></head><body><div id=c>loading...</div><script>"
+         "fetch(location.pathname+'?raw').then(function(r){return r.text()}).then(function(s){"
+         "document.getElementById('c').innerHTML=md(s);var h=document.querySelector('h1');if(h)document.title=h.textContent})"
+         "</script></body></html>");
+  W->send(200, F("text/html; charset=utf-8"), h);
+}
+
+static void sendDirIndex(const String& url, const String& dir) {
+  String h = F("<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>");
+  h += url;
+  h += F("</title><style>body{font-family:system-ui,sans-serif;max-width:46em;margin:2em auto;padding:0 1em}"
+         "a{color:#0969da;text-decoration:none}td{padding:3px 12px 3px 0}.s{color:#656d76;text-align:right}</style></head><body><h2>Index of ");
+  h += url;
+  h += F("</h2><table><tr><td><a href=../>../</a></td></tr>");
+  Dir d = LittleFS.openDir(dir);
+  while (d.next() && h.length() < 14000) {
+    String n = d.fileName();
+    h += F("<tr><td><a href=\"");
+    h += n;
+    if (d.isDirectory()) h += '/';
+    h += F("\">");
+    h += n;
+    if (d.isDirectory()) h += '/';
+    h += F("</a></td><td class=s>");
+    if (!d.isDirectory()) h += String((uint32_t)d.fileSize());
+    h += F("</td></tr>");
+  }
+  h += F("</table></body></html>");
+  W->send(200, F("text/html; charset=utf-8"), h);
+}
+
+bool webServeWww() {
+  if (!W) return false;
+  String url = ESP8266WebServer::urlDecode(W->uri());
+  if (url.indexOf("..") >= 0 || url.length() > 120) return false;
+  String full = "/var/www" + url;
+  if (full.endsWith("/") && full.length() > 1) full.remove(full.length() - 1);
+  if (!LittleFS.exists(full)) return false;
+  if (fsIsDir(full)) {
+    if (!url.endsWith("/")) {
+      W->sendHeader(F("Location"), W->uri() + "/");
+      W->send(301, "text/plain", "");
+      return true;
+    }
+    if (LittleFS.exists(full + F("/index.html"))) full += F("/index.html");
+    else if (url == "/") return false;  // the built-in home page
+    else { sendDirIndex(url, full); return true; }
+  }
+  String low = full;
+  low.toLowerCase();
+  if ((low.endsWith(F(".md")) || low.endsWith(F(".markdown"))) && !W->hasArg(F("raw"))) {
+    sendMdPage(full);
+    return true;
+  }
+  File f = LittleFS.open(full, "r");
+  W->sendHeader(F("Cache-Control"), F("max-age=60"));
+  W->streamFile(f, webContentType(full));
+  f.close();
+  return true;
+}
+
 void webSetupApps(ESP8266WebServer& w) {
   W = &w;
   w.on(F("/term"), HTTP_GET, []() { if (webAuth(false)) W->send_P(200, "text/html", TERM_PAGE); });
+  w.on(F("/_lc/md.js"), HTTP_GET, []() {
+    W->sendHeader(F("Cache-Control"), F("max-age=86400"));
+    W->send_P(200, PSTR("application/javascript"), MD_JS);
+  });
   w.on(F("/files"), HTTP_GET, []() { if (webAuth(true)) W->send_P(200, "text/html", FILES_PAGE); });
 
   // ---- terminal

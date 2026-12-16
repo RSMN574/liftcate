@@ -11,6 +11,9 @@
 #ifndef LC_WITH_HTTPD
 #define LC_WITH_HTTPD 1   // web server: /var/www + firmware upload page (~ +25 KB)
 #endif
+#ifndef LC_WITH_FTPD
+#define LC_WITH_FTPD  1   // FTP server on port 21 (~ +8 KB)
+#endif
 #ifndef LC_WITH_OTA
 #define LC_WITH_OTA   1   // firmware update over WiFi   (~ +15 KB)
 #endif

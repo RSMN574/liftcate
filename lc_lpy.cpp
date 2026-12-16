@@ -5,12 +5,16 @@
 // text can be freed after compiling) and lets a Python program share the CPU
 // with the shell, servers and other jobs.
 //
-// Supported: int/float/str/list/tuple/dict/None/bool, + - * / // % ** & | ^ ~ << >>,
-// comparisons, and/or/not, in, x if c else y, f-strings, "%" and str.format,
-// if/elif/else, while, for, break/continue, def (defaults, keyword args),
-// global, return, try/except/raise, assert, with, del, import/from,
-// list comprehensions, slices, tuple unpacking.
-// Not supported: classes, lambda, generators, closures, *args/**kwargs, sets.
+// Supported: int/float/str/list/tuple/dict/set/None/bool, + - * / // % ** & | ^ ~ << >>,
+// chained comparisons, and/or/not, in, x if c else y, f-strings, "%" and str.format,
+// if/elif/else, while, for, loop else, break/continue, def (defaults, keyword args,
+// *args, **kwargs), lambda, closures (captured by value), class (inheritance, super(),
+// __init__/__str__/__eq__/__lt__/__len__/__getitem__/... , @staticmethod/@classmethod/
+// @property), decorators, global, return, yield (collected eagerly into a list),
+// try/except/else/finally, raise, assert, with, del, import/from (also your own
+// modules: /lib/<name>.py or ./<name>.py), list/dict/set comprehensions, slices with step.
+// Library: time math random os os.path sys gpio json re collections string base64 requests.
+// Not supported: generators that never end, async, big integers (ints are 32 bit).
 #include "lc_lpy.h"
 #include <vector>
 #include <algorithm>
@@ -22,7 +26,8 @@
 
 // ============================================================ values
 enum VT : uint8_t { T_UNDEF, T_NONE, T_BOOL, T_INT, T_FLOAT, T_FUNC, T_BUILTIN, T_MODULE,
-                    T_STR, T_LIST, T_DICT, T_RANGE, T_ITER, T_FILE };
+                    T_STR, T_LIST, T_DICT, T_RANGE, T_ITER, T_FILE, T_CLASS, T_INST, T_BOUND,
+                    T_CLOS, T_WRAP, T_SUPER };
 static inline bool isObjT(uint8_t t) { return t >= T_STR; }
 
 struct LObj { int16_t rc = 0; virtual ~LObj() {} };
@@ -48,15 +53,31 @@ struct Value {
 };
 
 struct StrObj : LObj { String s; };
-struct ListObj : LObj { std::vector<Value> v; bool tuple = false; };
-struct DictObj : LObj { std::vector<Value> k, v; };
+struct ListObj : LObj { std::vector<Value> v; bool tuple = false, set = false; };
+struct DictObj : LObj { std::vector<Value> k, v; Value dflt; };  // dflt: defaultdict factory
 struct RangeObj : LObj { int32_t a = 0, b = 0, s = 1; };
 struct IterObj : LObj { Value src; int32_t i = 0; };
-struct FileObj : LObj { String path; char mode = 'r'; };
+struct FileObj : LObj { String path; char mode = 'r'; uint32_t pos = 0; };
+// attributes of classes and instances, keyed by name id
+struct AttrMap {
+  std::vector<uint16_t> k;
+  std::vector<Value> v;
+  Value* find(uint16_t id) { for (size_t i = 0; i < k.size(); i++) if (k[i] == id) return &v[i]; return nullptr; }
+  void set(uint16_t id, const Value& x) { Value* p = find(id); if (p) *p = x; else { k.push_back(id); v.push_back(x); } }
+};
+struct ClassObj : LObj { uint16_t name = 0; Value base; AttrMap a; std::vector<uint16_t> fields; };
+// native: 0 user object, 1 http response, 2 regex match, 3 compiled regex
+struct InstObj : LObj { Value cls; AttrMap a; uint8_t native = 0; std::vector<int16_t> nat; String ns; };
+struct BoundObj : LObj { Value self, fn, cls; };
+struct ClosObj : LObj { uint16_t idx = 0; std::vector<uint16_t> ln; std::vector<Value> lv; };
+struct WrapObj : LObj { uint8_t kind = 0; Value fn; };  // 1 staticmethod 2 classmethod 3 property
+struct SuperObj : LObj { Value self, cls; };
 
 #define SSTR(v) (((StrObj*)(v).u.o)->s)
 #define LST(v) ((ListObj*)(v).u.o)
 #define DCT(v) ((DictObj*)(v).u.o)
+#define CLS(v) ((ClassObj*)(v).u.o)
+#define INST(v) ((InstObj*)(v).u.o)
 
 static Value mkObj(uint8_t t, LObj* o) { Value v; v.t = t; v.u.o = o; o->rc = 1; return v; }
 static Value mkInt(int32_t i) { Value v; v.t = T_INT; v.u.i = i; return v; }
@@ -76,7 +97,7 @@ static DictObj* newDict(Value& out) { DictObj* d = new DictObj(); out = mkObj(T_
   X(F_sum, "sum") X(F_input, "input") X(F_type, "type") X(F_list, "list") X(F_tuple, "tuple") \
   X(F_dict, "dict") X(F_ord, "ord") X(F_chr, "chr") X(F_round, "round") X(F_sorted, "sorted") \
   X(F_reversed, "reversed") X(F_enumerate, "enumerate") X(F_zip, "zip") X(F_repr, "repr") \
-  X(F_hex, "hex") X(F_bin, "bin") X(F_any, "any") X(F_all, "all") X(F_divmod, "divmod") \
+  X(F_hex, "hex") X(F_oct, "oct") X(F_bin, "bin") X(F_any, "any") X(F_all, "all") X(F_divmod, "divmod") \
   X(F_pow, "pow") X(F_open, "open") X(F_exit, "exit") X(F_sleep, "sleep") X(F_sleep_ms, "sleep_ms") \
   X(F_ticks_ms, "ticks_ms") \
   X(F_tsleep, "time.sleep") X(F_tsleep_ms, "time.sleep_ms") X(F_ttime, "time.time") \
@@ -91,15 +112,48 @@ static DictObj* newDict(Value& out) { DictObj* d = new DictObj(); out = mkObj(T_
   X(F_remove, "os.remove") X(F_mkdir, "os.mkdir") X(F_getcwd, "os.getcwd") X(F_rename, "os.rename") \
   X(F_exists, "os.exists") X(F_sexit, "sys.exit") \
   X(F_gmode, "gpio.mode") X(F_gwrite, "gpio.write") X(F_gread, "gpio.read") X(F_gadc, "gpio.adc") \
-  X(F_gpwm, "gpio.pwm") X(F_gled, "gpio.led")
+  X(F_gpwm, "gpio.pwm") X(F_gled, "gpio.led") \
+  X(F_isinstance, "isinstance") X(F_hasattr, "hasattr") X(F_getattr, "getattr") X(F_setattr, "setattr") \
+  X(F_callable, "callable") X(F_map, "map") X(F_filter, "filter") X(F_set, "set") X(F_frozenset, "frozenset") \
+  X(F_iter, "iter") X(F_next, "next") X(F_id, "id") X(F_format, "format") X(F_staticmethod, "staticmethod") \
+  X(F_classmethod, "classmethod") X(F_property, "property") X(F_super, "super") X(F_hash, "hash") \
+  X(F_object, "object") X(F_exception, "Exception") X(F_delattr, "delattr") \
+  X(F_asin, "math.asin") X(F_acos, "math.acos") X(F_atan, "math.atan") X(F_log10, "math.log10") \
+  X(F_log2, "math.log2") X(F_hypot, "math.hypot") X(F_degrees, "math.degrees") X(F_radians, "math.radians") \
+  X(F_isnan, "math.isnan") X(F_isinf, "math.isinf") X(F_trunc, "math.trunc") X(F_gcd, "math.gcd") \
+  X(F_factorial, "math.factorial") X(F_isclose, "math.isclose") X(F_fmod, "math.fmod") \
+  X(F_shuffle, "random.shuffle") X(F_seed, "random.seed") X(F_randrange, "random.randrange") \
+  X(F_sample, "random.sample") X(F_getrandbits, "random.getrandbits") \
+  X(F_strftime, "time.strftime") X(F_mktime, "time.mktime") \
+  X(F_pjoin, "os.path.join") X(F_pexists, "os.path.exists") X(F_pisdir, "os.path.isdir") \
+  X(F_pisfile, "os.path.isfile") X(F_pbasename, "os.path.basename") X(F_pdirname, "os.path.dirname") \
+  X(F_psplit, "os.path.split") X(F_psplitext, "os.path.splitext") X(F_pgetsize, "os.path.getsize") \
+  X(F_rmdir, "os.rmdir") X(F_stat, "os.stat") X(F_uname, "os.uname") X(F_chdir, "os.chdir") \
+  X(F_jdumps, "json.dumps") X(F_jloads, "json.loads") X(F_jdump, "json.dump") X(F_jload, "json.load") \
+  X(F_rmatch, "re.match") X(F_rsearch, "re.search") X(F_rfullmatch, "re.fullmatch") X(F_rfindall, "re.findall") \
+  X(F_rsub, "re.sub") X(F_rsplit, "re.split") X(F_rcompile, "re.compile") X(F_rescape, "re.escape") \
+  X(F_defaultdict, "collections.defaultdict") X(F_counter, "collections.Counter") \
+  X(F_odict, "collections.OrderedDict") X(F_deque, "collections.deque") X(F_namedtuple, "collections.namedtuple") \
+  X(F_b64enc, "base64.b64encode") X(F_b64dec, "base64.b64decode") \
+  X(F_rqget, "requests.get") X(F_rqpost, "requests.post") X(F_rqput, "requests.put") X(F_rqdelete, "requests.delete") \
+  X(F_freemem, "gc.mem_free") X(F_gccollect, "gc.collect")
 
 #define LPY_CONSTS(X) \
   X(C_pi, "math.pi") X(C_e, "math.e") X(C_argv, "sys.argv") X(C_platform, "sys.platform") \
   X(C_osname, "os.name") X(C_out, "gpio.OUT") X(C_in, "gpio.IN") X(C_pullup, "gpio.PULLUP") \
-  X(C_high, "gpio.HIGH") X(C_low, "gpio.LOW") X(C_led, "gpio.LED")
+  X(C_high, "gpio.HIGH") X(C_low, "gpio.LOW") X(C_led, "gpio.LED") \
+  X(C_inf, "math.inf") X(C_nan, "math.nan") X(C_tau, "math.tau") X(C_version, "sys.version") \
+  X(C_maxsize, "sys.maxsize") X(C_impl, "sys.implementation") X(C_sep, "os.sep") X(C_psep, "os.path.sep") \
+  X(C_reI, "re.I") X(C_reIC, "re.IGNORECASE") X(C_reM, "re.M") X(C_reMULTI, "re.MULTILINE") \
+  X(C_letters, "string.ascii_letters") X(C_lower, "string.ascii_lowercase") \
+  X(C_upper, "string.ascii_uppercase") X(C_digits, "string.digits") X(C_hexdigits, "string.hexdigits") \
+  X(C_punct, "string.punctuation") X(C_ws, "string.whitespace") X(C_printable, "string.printable") \
+  X(C_versioninfo, "sys.version_info")
 
 #define LPY_MODULES(X) X(MD_time, "time") X(MD_math, "math") X(MD_random, "random") \
-  X(MD_os, "os") X(MD_sys, "sys") X(MD_gpio, "gpio")
+  X(MD_os, "os") X(MD_sys, "sys") X(MD_gpio, "gpio") X(MD_path, "os.path") X(MD_json, "json") \
+  X(MD_re, "re") X(MD_coll, "collections") X(MD_string, "string") X(MD_b64, "base64") \
+  X(MD_requests, "requests") X(MD_gc, "gc")
 
 #define LPY_METHODS(X) \
   X(M_append, "append") X(M_pop, "pop") X(M_insert, "insert") X(M_remove, "remove") \
@@ -110,7 +164,22 @@ static DictObj* newDict(Value& out) { DictObj* d = new DictObj(); out = mkObj(T_
   X(M_rstrip, "rstrip") X(M_split, "split") X(M_join, "join") X(M_replace, "replace") \
   X(M_startswith, "startswith") X(M_endswith, "endswith") X(M_find, "find") X(M_format, "format") \
   X(M_isdigit, "isdigit") X(M_isalpha, "isalpha") X(M_read, "read") X(M_write, "write") \
-  X(M_readlines, "readlines") X(M_close, "close") X(M_splitlines, "splitlines")
+  X(M_readlines, "readlines") X(M_close, "close") X(M_splitlines, "splitlines") \
+  X(M_isupper, "isupper") X(M_islower, "islower") X(M_isspace, "isspace") X(M_isalnum, "isalnum") \
+  X(M_title, "title") X(M_capitalize, "capitalize") X(M_center, "center") X(M_ljust, "ljust") \
+  X(M_rjust, "rjust") X(M_zfill, "zfill") X(M_partition, "partition") X(M_rpartition, "rpartition") \
+  X(M_rfind, "rfind") X(M_rsplit, "rsplit") X(M_swapcase, "swapcase") X(M_encode, "encode") \
+  X(M_decode, "decode") X(M_isnumeric, "isnumeric") X(M_isdecimal, "isdecimal") X(M_rindex, "rindex") \
+  X(M_setdefault, "setdefault") X(M_popitem, "popitem") X(M_most_common, "most_common") \
+  X(M_appendleft, "appendleft") X(M_popleft, "popleft") X(M_add, "add") X(M_discard, "discard") \
+  X(M_union, "union") X(M_intersection, "intersection") X(M_difference, "difference") \
+  X(M_issubset, "issubset") X(M_issuperset, "issuperset") X(M_isdisjoint, "isdisjoint") \
+  X(M_symdiff, "symmetric_difference") X(M_readline, "readline") X(M_json, "json") \
+  X(M_group, "group") X(M_groups, "groups") X(M_start, "start") X(M_end, "end") X(M_span, "span") \
+  X(M_groupdict, "groupdict") X(M_match, "match") X(M_search, "search") X(M_fullmatch, "fullmatch") \
+  X(M_findall, "findall") X(M_sub, "sub") X(M_flush, "flush") X(M_writelines, "writelines") \
+  X(M_fromkeys, "fromkeys") X(M_elements, "elements") X(M_extendleft, "extendleft") X(M_rotate, "rotate") \
+  X(M_asdict, "_asdict")
 
 #define X_ENUM(id, s) id,
 #define X_STR(id, s) s "|"
@@ -161,24 +230,33 @@ enum Op : uint8_t {
   O_END, O_LINE, O_CONST, O_LOAD, O_STOREL, O_STOREG, O_POP, O_DUP2, O_BIN, O_NOT, O_NEG, O_INV,
   O_INDEX, O_STOREIDX, O_DELIDX, O_SLICE, O_LIST, O_DICT, O_LISTAPPEND, O_JMP, O_JF, O_JFK, O_JTK,
   O_ITER, O_FORITER, O_UNPACK, O_CALL, O_CALLM, O_ATTR, O_RET, O_MAKEFUNC, O_SETUPEXC, O_POPEXC,
-  O_EXCMATCH, O_RAISE, O_RERAISE, O_TOSTR, O_FMT
+  O_EXCMATCH, O_RAISE, O_RERAISE, O_TOSTR, O_FMT,
+  O_DUP, O_SWAP, O_ROTUP3, O_ROTDN3, O_STOREATTR, O_MAKECLOS, O_MAKECLASS, O_CLSSET, O_LISTEXT,
+  O_DICTSET, O_DICTUPD, O_CALLX, O_CALLXM, O_DICTADD, O_SETADD, O_YIELD, O_IMPORT, O_DELATTR, O_STORENL
 };
 enum BinOp : uint8_t {
   A_ADD, A_SUB, A_MUL, A_DIV, A_FDIV, A_MOD, A_POW, A_LSH, A_RSH, A_AND, A_OR, A_XOR,
   A_EQ, A_NE, A_LT, A_LE, A_GT, A_GE, A_IN, A_NOTIN
 };
 
+static const uint16_t NO_NAME = 0xFFFF;
 struct FuncInfo {
   uint16_t name = 0;
   uint32_t addr = 0;
   std::vector<uint16_t> params;
   std::vector<int16_t> defs;  // constant index of default value, -1 = required
+  uint16_t varargs = NO_NAME, varkw = NO_NAME;
+  bool gen = false;           // contains yield: returns the list of yielded values
 };
 struct Frame {
   uint32_t ret = 0;
   uint16_t base = 0;
   std::vector<uint16_t> ln;   // local names
   std::vector<Value> lv;      // local values
+  Value env;                  // closure: captured variables
+  Value initSelf;             // __init__: the call returns this object
+  Value defcls;               // class the running method was found on (for super())
+  Value gen;                  // generator: collected values
 };
 struct Handler { uint32_t pc; uint16_t frames; uint16_t sp; };
 
@@ -204,7 +282,10 @@ struct LpyVM {
   String* args = nullptr;
   int nargs = 0;
   bool sync = false;
+  uint8_t nest = 0;             // nested runs (user code called from C++, e.g. sorted(key=...))
 };
+static LpyVM* gVM = nullptr;    // the running VM, for __str__ etc. called from helpers
+static String gLpyDir;          // directory of the program, for importing user modules
 
 static void lfail(LpyVM& vm, const __FlashStringHelper* type, const String& msg) {
   if (vm.err) return;
@@ -217,14 +298,30 @@ static void lfail(LpyVM& vm, const __FlashStringHelper* type, const String& msg)
 #define VALERR(m) lfail(vm, F("ValueError"), m)
 
 // ============================================================ helpers
+static uint16_t rtName(LpyVM& vm, const String& s);
+static bool findAttr(LpyVM& vm, const Value& cls, uint16_t id, Value& r, Value* where = nullptr);
+static bool callValue(LpyVM& vm, const Value& f, Value* a, int n, Value& r);
+static bool dunder(LpyVM& vm, const Value& o, const char* name, Value* a, int n, Value& r);
+static int nameFind(LpyVM& vm, const char* s);
+static int moduleByName(const char* nm);
+static bool getAttr(LpyVM& vm, const Value& o, uint16_t nm, Value& r);
+struct KwArgs;
+static void callMethod(LpyVM& vm, Value& o, uint16_t nm, Value* a, int n, const KwArgs& kw, Value& r);
+
 static const __FlashStringHelper* typeName(const Value& v) {
   switch (v.t) {
+    case T_INST: return F("object");
+    case T_CLASS: return F("type");
+    case T_BOUND: return F("method");
+    case T_CLOS: return F("function");
+    case T_SUPER: return F("super");
+    case T_WRAP: return F("descriptor");
     case T_NONE: return F("NoneType");
     case T_BOOL: return F("bool");
     case T_INT: return F("int");
     case T_FLOAT: return F("float");
     case T_STR: return F("str");
-    case T_LIST: return LST(v)->tuple ? F("tuple") : F("list");
+    case T_LIST: return LST(v)->set ? F("set") : LST(v)->tuple ? F("tuple") : F("list");
     case T_DICT: return F("dict");
     case T_RANGE: return F("range");
     case T_FUNC: return F("function");
@@ -252,6 +349,13 @@ static bool truthy(const Value& v) {
       RangeObj* r = (RangeObj*)v.u.o;
       return r->s > 0 ? r->a < r->b : r->a > r->b;
     }
+    case T_INST:
+      if (gVM && !gVM->err) {
+        Value r;
+        if (dunder(*gVM, v, "__bool__", nullptr, 0, r) || dunder(*gVM, v, "__len__", nullptr, 0, r))
+          return !gVM->err && truthy(r);
+      }
+      return true;
   }
   return true;
 }
@@ -327,16 +431,55 @@ static void reprTo(String& o, const Value& v, bool q) {
     case T_STR: if (q) o += quoteStr(SSTR(v)); else o += SSTR(v); return;
     case T_LIST: {
       ListObj* l = LST(v);
-      o += l->tuple ? '(' : '[';
+      if (l->set && l->v.empty()) { o += F("set()"); return; }
+      o += l->set ? '{' : l->tuple ? '(' : '[';
       for (size_t i = 0; i < l->v.size(); i++) {
         if (i) o += F(", ");
         if (l->v[i].t == T_LIST && l->v[i].u.o == v.u.o) o += F("[...]");
         else reprTo(o, l->v[i], true);
       }
       if (l->tuple && l->v.size() == 1) o += ',';
-      o += l->tuple ? ')' : ']';
+      o += l->set ? '}' : l->tuple ? ')' : ']';
       return;
     }
+    case T_INST: {
+      InstObj* in = INST(v);
+      if (in->native == 2) {
+        o += F("<re.Match object; span=(");
+        o += String(in->nat[0]) + F(", ") + String(in->nat[1]) + F("), match=");
+        o += quoteStr(in->ns.substring(in->nat[0], in->nat[1]));
+        o += '>';
+        return;
+      }
+      if (in->native == 1) { o += F("<Response ["); Value* c = in->a.k.empty() ? nullptr : &in->a.v[0]; if (c) reprTo(o, *c, false); o += F("]>"); return; }
+      if (in->native == 3) { o += F("re.compile("); o += quoteStr(in->ns); o += ')'; return; }
+      if (gVM && in->cls.t == T_CLASS) {
+        Value r;
+        if ((!q && dunder(*gVM, v, "__str__", nullptr, 0, r)) || dunder(*gVM, v, "__repr__", nullptr, 0, r)) {
+          if (r.t == T_STR) o += SSTR(r);
+          return;
+        }
+        ClassObj* c = CLS(in->cls);
+        if (!c->fields.empty()) {  // namedtuple
+          o += gVM->names[c->name] + '(';
+          for (size_t i = 0; i < c->fields.size(); i++) {
+            if (i) o += F(", ");
+            o += gVM->names[c->fields[i]] + '=';
+            Value* f = in->a.find(c->fields[i]);
+            if (f) reprTo(o, *f, true);
+          }
+          o += ')';
+          return;
+        }
+        o += '<' + gVM->names[c->name] + F(" object>");
+        return;
+      }
+      o += F("<object>");
+      return;
+    }
+    case T_CLASS: o += F("<class '"); if (gVM) o += gVM->names[CLS(v)->name]; o += F("'>"); return;
+    case T_BOUND: o += F("<bound method>"); return;
+    case T_CLOS: o += F("<function>"); return;
     case T_DICT: {
       DictObj* d = DCT(v);
       o += '{';
@@ -357,8 +500,13 @@ static void reprTo(String& o, const Value& v, bool q) {
       o += ')';
       return;
     }
-    case T_BUILTIN: o += F("<built-in function "); o += tblName(T_FUNCS, v.u.i); o += '>'; return;
-    case T_MODULE: o += F("<module '"); o += tblName(T_MODS, v.u.i); o += F("'>"); return;
+    case T_BUILTIN:
+      if (v.u.i == F_int || v.u.i == F_float || v.u.i == F_str || v.u.i == F_list || v.u.i == F_tuple ||
+          v.u.i == F_dict || v.u.i == F_bool || v.u.i == F_set || v.u.i == F_object || v.u.i == F_exception) {
+        o += F("<class '"); o += tblName(T_FUNCS, v.u.i); o += F("'>");
+      } else { o += F("<built-in function "); o += tblName(T_FUNCS, v.u.i); o += '>'; }
+      return;
+    case T_MODULE: o += F("<module '"); o += v.u.i >= 1000 ? (gVM ? gVM->names[v.u.i - 1000] : String()) : tblName(T_MODS, v.u.i); o += F("'>"); return;
     case T_FUNC: o += F("<function>"); return;
     case T_FILE: o += F("<file '"); o += ((FileObj*)v.u.o)->path; o += F("'>"); return;
     default: o += '<'; o += typeName(v); o += '>'; return;
@@ -379,7 +527,15 @@ static bool eqv(const Value& a, const Value& b) {
     case T_LIST: {
       ListObj *x = LST(a), *y = LST(b);
       if (x == y) return true;
-      if (x->v.size() != y->v.size()) return false;
+      if (x->v.size() != y->v.size() || x->set != y->set) return false;
+      if (x->set) {
+        for (auto& e : x->v) {
+          bool f = false;
+          for (auto& g : y->v) if (eqv(e, g)) { f = true; break; }
+          if (!f) return false;
+        }
+        return true;
+      }
       for (size_t i = 0; i < x->v.size(); i++) if (!eqv(x->v[i], y->v[i])) return false;
       return true;
     }
@@ -395,6 +551,12 @@ static bool eqv(const Value& a, const Value& b) {
       return true;
     }
     case T_FUNC: case T_BUILTIN: case T_MODULE: return a.u.i == b.u.i;
+    case T_INST: {
+      if (a.u.o == b.u.o) return true;
+      Value r, bb = b;
+      if (gVM && dunder(*gVM, a, "__eq__", &bb, 1, r)) return truthy(r);
+      return false;
+    }
     default: return a.u.o == b.u.o;
   }
 }
@@ -418,6 +580,15 @@ static int cmpv(LpyVM& vm, const Value& a, const Value& b) {
     }
     return x->v.size() < y->v.size() ? -1 : x->v.size() > y->v.size();
   }
+  if (a.t == T_INST || b.t == T_INST) {
+    Value r, bb = b, aa = a;
+    if (a.t == T_INST && dunder(vm, a, "__lt__", &bb, 1, r)) {
+      if (truthy(r)) return -1;
+      if (dunder(vm, b, "__lt__", &aa, 1, r) && truthy(r)) return 1;
+      return 0;
+    }
+    if (b.t == T_INST && dunder(vm, b, "__lt__", &aa, 1, r)) return truthy(r) ? 1 : -1;
+  }
   TYPEERR(String(F("'<' not supported between '")) + typeName(a) + F("' and '") + typeName(b) + "'");
   return 0;
 }
@@ -432,14 +603,34 @@ static void dictSet(DictObj* d, const Value& k, const Value& v) {
   else { d->k.push_back(k); d->v.push_back(v); }
 }
 
+static bool setHas(ListObj* l, const Value& v) {
+  for (auto& x : l->v) if (eqv(x, v)) return true;
+  return false;
+}
+static bool setHas_vec(const std::vector<Value>& v, const Value& x) { for (auto& e : v) if (eqv(e, x)) return true; return false; }
+static void setAdd(ListObj* l, const Value& v) { if (!setHas(l, v)) l->v.push_back(v); }
+
 static int32_t rangeLen(RangeObj* r) {
   if (r->s > 0) return r->b > r->a ? (r->b - r->a + r->s - 1) / r->s : 0;
   return r->a > r->b ? (r->a - r->b - r->s - 1) / (-r->s) : 0;
 }
 
+static bool makeIter(LpyVM& vm, const Value& v, Value& out);
+static bool iterNext(LpyVM& vm, IterObj* it, Value& next);
+
 // every iterable as a plain vector
 static bool toVec(LpyVM& vm, const Value& v, std::vector<Value>& out) {
   switch (v.t) {
+    case T_ITER: case T_INST: {
+      Value it;
+      if (!makeIter(vm, v, it)) return false;
+      Value x;
+      while (iterNext(vm, (IterObj*)it.u.o, x)) {
+        out.push_back(x);
+        if (out.size() > 2000) { lfail(vm, F("MemoryError"), F("too many items")); return false; }
+      }
+      return !vm.err;
+    }
     case T_LIST: out = LST(v)->v; return true;
     case T_DICT: out = DCT(v)->k; return true;
     case T_RANGE: {
@@ -790,7 +981,11 @@ struct Comp {
   struct Loop { bool isFor; uint32_t top; uint8_t tries; std::vector<uint32_t> brk; };
   std::vector<Loop> loops;
   uint8_t tries = 0;
-  struct LV { uint8_t kind = 0; uint16_t name = 0; uint32_t pos = 0; } lv;  // 1 name 2 index 3 attr
+  struct LV { uint8_t kind = 0; bool star = false; uint16_t name = 0; uint32_t pos = 0, start = 0; } lv;  // 1 name 2 index 3 attr
+  bool inCls = false;
+  int clsFn = -2;
+  std::vector<uint16_t> included;   // user modules already compiled in
+  uint8_t incDepth = 0;
   std::vector<uint8_t>& code;
 
   Comp(LpyVM& v, Lexer* l) : vm(v), lx(l), code(v.code) {}
@@ -844,8 +1039,12 @@ struct Comp {
   }
   void econst(const Value& v) { e8(O_CONST); e16(addConst(v)); }
   void storeName(uint16_t id) {
+    if (inCls && fn == clsFn) { e8(O_CLSSET); e16(id); return; }
     bool global = fn < 0;
-    for (auto g : gdecl) if (g == id) global = true;
+    for (auto g : gdecl) {
+      if (g == id) global = true;
+      if (g == (0x8000 | id) && fn >= 0) { e8(O_STORENL); e16(id); return; }
+    }
     e8(global ? O_STOREG : O_STOREL);
     e16(id);
   }
@@ -865,8 +1064,13 @@ struct Comp {
     int n = 0;
     bool trailing = false;
     for (;;) {
+      uint32_t st = code.size();
+      bool star = tg && isOp("*");
+      if (star) advance();
       test();
       n++;
+      lv.start = st;
+      lv.star = star;
       if (tg) tg->push_back(lv);
       if (!isOp(",")) break;
       advance();
@@ -877,6 +1081,7 @@ struct Comp {
   }
 
   void test() {
+    if (KW("lambda")) { lambdaExpr(); return; }
     uint32_t p0 = code.size();
     orTest();
     if (KW("if")) {
@@ -893,7 +1098,73 @@ struct Comp {
       test();
       patch(je);
       lv.kind = 0;
-    } else if (KW("lambda")) fail(F("lambda is not supported"));
+    }
+  }
+  void lambdaExpr() {
+    advance();
+    FuncInfo f;
+    f.name = nameId(F("<lambda>"));
+    params(f, ":");
+    expect(":");
+    funcBody(f, true, 0);
+    lv.kind = 0;
+  }
+  // parameter list up to `close`
+  void params(FuncInfo& f, const char* close) {
+    while (!isOp(close) && !bad) {
+      if (accept("**")) {
+        if (tok.k != K_NAME) { fail(F("invalid syntax")); return; }
+        f.varkw = nameId(tok.s);
+        advance();
+        if (*close == ')' && accept(":")) { uint32_t p0 = code.size(); test(); code.resize(p0); }
+      } else if (accept("*")) {
+        if (tok.k == K_NAME) {
+          f.varargs = nameId(tok.s);
+          advance();
+          if (*close == ')' && accept(":")) { uint32_t p0 = code.size(); test(); code.resize(p0); }
+        }
+      } else if (accept("/")) {
+      } else {
+        if (tok.k != K_NAME) { fail(F("invalid parameter")); return; }
+        f.params.push_back(nameId(tok.s));
+        advance();
+        if (*close == ')' && accept(":")) { uint32_t p0 = code.size(); test(); code.resize(p0); }  // annotation
+        if (accept("=")) f.defs.push_back(constLiteral());
+        else {
+          if (!f.defs.empty() && f.defs.back() >= 0) { fail(F("non-default argument follows default argument")); return; }
+          f.defs.push_back(-1);
+        }
+      }
+      if (!accept(",")) break;
+    }
+  }
+  // compiles a function body (block, or one expression for lambda) and pushes the function
+  void funcBody(FuncInfo& f, bool isLambda, int ndec) {
+    uint32_t skip = ej(O_JMP);
+    f.addr = code.size();
+    int idx = vm.funcs.size();
+    vm.funcs.push_back(f);
+    int sfn = fn;
+    std::vector<uint16_t> sg = gdecl;
+    std::vector<Loop> sl = loops;
+    uint8_t st = tries;
+    bool sc = inCls;
+    fn = idx;
+    gdecl.clear();
+    loops.clear();
+    tries = 0;
+    inCls = false;
+    if (isLambda) test(); else { block(); econst(Value()); }
+    e8(O_RET);
+    fn = sfn;
+    gdecl = sg;
+    loops = sl;
+    tries = st;
+    inCls = sc;
+    patch(skip);
+    e8(fn >= 0 ? O_MAKECLOS : O_MAKEFUNC);
+    e16(idx);
+    for (int i = 0; i < ndec; i++) { e8(O_CALL); e8(1); e8(0); }
   }
   void orTest() {
     andTest();
@@ -919,29 +1190,47 @@ struct Comp {
     if (KW("not")) { advance(); notTest(); e8(O_NOT); lv.kind = 0; return; }
     comparison();
   }
+  // reads a comparison operator; 0xFF if none
+  uint8_t cmpOp() {
+    if (isOp("==")) { advance(); return A_EQ; }
+    if (isOp("!=")) { advance(); return A_NE; }
+    if (isOp("<")) { advance(); return A_LT; }
+    if (isOp("<=")) { advance(); return A_LE; }
+    if (isOp(">")) { advance(); return A_GT; }
+    if (isOp(">=")) { advance(); return A_GE; }
+    if (KW("in")) { advance(); return A_IN; }
+    if (KW("is")) {
+      advance();
+      if (KW("not")) { advance(); return A_NE; }
+      return A_EQ;
+    }
+    if (KW("not") && peek().k == K_NAME && ahead.s.equals(F("in"))) { advance(); advance(); return A_NOTIN; }
+    return 0xFF;
+  }
+  bool atCmp() {
+    return isOp("==") || isOp("!=") || isOp("<") || isOp("<=") || isOp(">") || isOp(">=") || KW("in") || KW("is") ||
+           (KW("not") && peek().k == K_NAME && ahead.s.equals(F("in")));
+  }
   void comparison() {
     bitOr();
+    std::vector<uint32_t> fails;
     for (;;) {
-      uint8_t op;
-      if (isOp("==")) op = A_EQ;
-      else if (isOp("!=")) op = A_NE;
-      else if (isOp("<")) op = A_LT;
-      else if (isOp("<=")) op = A_LE;
-      else if (isOp(">")) op = A_GT;
-      else if (isOp(">=")) op = A_GE;
-      else if (KW("in")) op = A_IN;
-      else if (KW("is")) {
-        advance();
-        if (KW("not")) { advance(); bitOr(); bin(A_NE); } else { bitOr(); bin(A_EQ); }
-        continue;
-      } else if (KW("not")) {
-        if (peek().k != K_NAME || !ahead.s.equals(F("in"))) return;
-        advance();
-        op = A_NOTIN;
-      } else return;
-      advance();
+      uint8_t op = cmpOp();
+      if (op == 0xFF) break;
       bitOr();
-      bin(op);
+      if (atCmp()) {  // a < b < c: keep b for the next comparison
+        e8(O_DUP);
+        e8(O_ROTDN3);
+        bin(op);
+        fails.push_back(ej(O_JFK));
+      } else { bin(op); break; }
+    }
+    if (!fails.empty()) {
+      uint32_t je = ej(O_JMP);
+      for (auto f : fails) patch(f);
+      e8(O_SWAP);
+      e8(O_POP);
+      patch(je);
     }
   }
   void bitOr() { bitXor(); while (isOp("|")) { advance(); bitXor(); bin(A_OR); } }
@@ -1017,29 +1306,56 @@ struct Comp {
         uint16_t n = nameId(tok.s);
         advance();
         if (isOp("(")) { advance(); callArgs(O_CALLM, n); lv.kind = 0; }
-        else { e8(O_ATTR); e16(n); lv.kind = 3; }
+        else { uint32_t at = code.size(); e8(O_ATTR); e16(n); lv.kind = 3; lv.name = n; lv.pos = at; }
       } else return;
     }
   }
   void callArgs(uint8_t op, uint16_t name) {
     uint8_t np = 0;
     std::vector<uint16_t> kws;
+    bool dyn = false, dict = false;
+    auto goDyn = [&]() {
+      if (dyn) return true;
+      if (!kws.empty()) { fail(F("keyword argument before *args/**kwargs is not supported")); return false; }
+      e8(O_LIST); e16(np);
+      dyn = true;
+      return true;
+    };
+    auto needDict = [&]() { if (!dict) { e8(O_DICT); e16(0); dict = true; } };
     while (!isOp(")") && !bad) {
-      if (isOp("*")) { fail(F("*args is not supported")); return; }
-      if (tok.k == K_NAME && peek().k == K_OP && ahead.s == "=") {
-        kws.push_back(nameId(tok.s));
-        advance();
-        advance();
+      if (accept("**")) {
+        if (!goDyn()) return;
+        needDict();
         test();
+        e8(O_DICTUPD);
+      } else if (accept("*")) {
+        if (!goDyn()) return;
+        if (dict) { fail(F("*args after **kwargs")); return; }
+        test();
+        e8(O_LISTEXT);
+      } else if (tok.k == K_NAME && peek().k == K_OP && ahead.s == "=") {
+        uint16_t k = nameId(tok.s);
+        advance();
+        advance();
+        if (dyn) { needDict(); econst(mkStr(vm.names[k])); test(); e8(O_DICTSET); }
+        else { kws.push_back(k); test(); }
       } else {
-        if (!kws.empty()) { fail(F("positional argument follows keyword argument")); return; }
+        if (!kws.empty() || dict) { fail(F("positional argument follows keyword argument")); return; }
+        uint32_t p0 = code.size();
         test();
-        if (KW("for")) { fail(F("generator expressions are not supported, use [...]")); return; }
-        np++;
+        if (KW("for")) comprehension(p0, 0);
+        if (dyn) { e8(O_LISTAPPEND); e8(0); } else np++;
       }
       if (!accept(",")) break;
     }
     expect(")");
+    if (dyn) {
+      needDict();
+      e8(op == O_CALLM ? O_CALLXM : O_CALLX);
+      if (op == O_CALLM) e16(name);
+      return;
+    }
+    if (kws.size() > 24) { fail(F("too many keyword arguments")); return; }
     e8(op);
     if (op == O_CALLM) e16(name);
     e8(np);
@@ -1051,12 +1367,8 @@ struct Comp {
     if (!isOp(":")) { test(); fl |= 1; }
     if (accept(":")) {
       fl |= 4;
-      if (!isOp("]")) {
-        if (isOp(":")) { fail(F("slice step is not supported")); return; }
-        test();
-        fl |= 2;
-      }
-      if (isOp(":")) { fail(F("slice step is not supported")); return; }
+      if (!isOp("]") && !isOp(":")) { test(); fl |= 2; }
+      if (accept(":")) { if (!isOp("]")) { test(); fl |= 8; } }
     }
     expect("]");
     if (fl & 4) { e8(O_SLICE); e8(fl); lv.kind = 0; }
@@ -1181,10 +1493,17 @@ struct Comp {
         return;
       }
       case K_OP:
+        if (isOp(".") && peek().k == K_OP && ahead.s == ".") {  // ... (Ellipsis)
+          advance(); advance(); expect(".");
+          econst(Value());
+          return;
+        }
         if (isOp("(")) {
           advance();
           if (accept(")")) { e8(O_LIST); e16(0x8000); return; }
+          uint32_t p0 = code.size();
           test();
+          if (KW("for")) { comprehension(p0, 0); expect(")"); lv.kind = 0; return; }
           if (isOp(",")) {
             int n = 1;
             while (accept(",")) { if (isOp(")")) break; test(); n++; }
@@ -1200,7 +1519,7 @@ struct Comp {
           if (accept("]")) { e8(O_LIST); e16(0); return; }
           uint32_t p0 = code.size();
           test();
-          if (KW("for")) { comprehension(p0); expect("]"); lv.kind = 0; return; }
+          if (KW("for")) { comprehension(p0, 0); expect("]"); lv.kind = 0; return; }
           int n = 1;
           while (accept(",")) { if (isOp("]")) break; test(); n++; }
           expect("]");
@@ -1211,18 +1530,26 @@ struct Comp {
         }
         if (isOp("{")) {
           advance();
-          int n = 0;
-          while (!isOp("}") && !bad) {
-            test();
-            if (!accept(":")) { fail(F("sets are not supported")); return; }
-            test();
-            n++;
-            if (!accept(",")) break;
-          }
-          expect("}");
-          e8(O_DICT);
-          e16(n);
           lv.kind = 0;
+          if (accept("}")) { e8(O_DICT); e16(0); return; }
+          uint32_t p0 = code.size();
+          test();
+          if (accept(":")) {
+            test();
+            if (KW("for")) { comprehension(p0, 2); expect("}"); return; }
+            int n = 1;
+            while (accept(",") && !isOp("}") && !bad) { test(); expect(":"); test(); n++; }
+            expect("}");
+            e8(O_DICT);
+            e16(n);
+            return;
+          }
+          if (KW("for")) { comprehension(p0, 1); expect("}"); return; }
+          int n = 1;
+          while (accept(",") && !isOp("}") && !bad) { test(); n++; }
+          expect("}");
+          e8(O_LIST);
+          e16(0x4000 | n);
           return;
         }
         break;
@@ -1231,27 +1558,36 @@ struct Comp {
     if (tok.k == K_INDENT) fail(F("unexpected indent"));
     else fail(F("invalid syntax"));
   }
-  void comprehension(uint32_t p0) {
+  // [expr for ... in ... if ...] (kind 0 list, 1 set, 2 dict); the element code starts at p0
+  void comprehension(uint32_t p0, uint8_t kind) {
     std::vector<uint8_t> ex(code.begin() + p0, code.end());
     code.resize(p0);
-    e8(O_LIST);
-    e16(0);
-    advance();  // for
-    std::vector<uint16_t> tg;
-    targets(tg);
-    if (!KW("in")) { fail(F("expected 'in'")); return; }
-    advance();
-    orTest();
-    e8(O_ITER);
-    uint32_t top = code.size();
-    uint32_t ex1 = ej(O_FORITER);
-    storeTargets(tg);
-    while (KW("if")) { advance(); orTest(); jumpTo(O_JF, top); }
-    if (KW("for")) { fail(F("nested comprehensions are not supported")); return; }
+    if (kind == 2) { e8(O_DICT); e16(0); }
+    else { e8(O_LIST); e16(kind == 1 ? 0x4000 : 0); }
+    std::vector<uint32_t> tops, exits;
+    while (KW("for") && !bad) {
+      advance();
+      std::vector<uint16_t> tg;
+      targets(tg);
+      if (!KW("in")) { fail(F("expected 'in'")); return; }
+      advance();
+      orTest();
+      e8(O_ITER);
+      uint32_t top = code.size();
+      exits.push_back(ej(O_FORITER));
+      tops.push_back(top);
+      storeTargets(tg);
+      while (KW("if")) { advance(); orTest(); jumpTo(O_JF, top); }
+    }
     code.insert(code.end(), ex.begin(), ex.end());
-    e8(O_LISTAPPEND);
-    jumpTo(O_JMP, top);
-    patch(ex1);
+    e8(kind == 2 ? O_DICTADD : kind == 1 ? O_SETADD : O_LISTAPPEND);
+    e8(tops.size());
+    jumpTo(O_JMP, tops.back());
+    for (int i = exits.size() - 1; i >= 0; i--) {
+      patch(exits[i]);
+      if (i > 0) jumpTo(O_JMP, tops[i - 1]);
+    }
+    lv.kind = 0;
   }
 
   // ---------------- statements
@@ -1277,9 +1613,45 @@ struct Comp {
       if (KW("def")) return defStmt();
       if (KW("try")) return tryStmt();
       if (KW("with")) return withStmt();
-      if (KW("class")) return fail(F("class is not supported"));
+      if (KW("class")) return classStmt(0);
+    }
+    if (isOp("@")) {
+      int n = 0;
+      while (accept("@") && !bad) {
+        test();
+        n++;
+        if (tok.k == K_NL) advance();
+      }
+      if (KW("def")) return defStmt(n);
+      if (KW("class")) return classStmt(n);
+      return fail(F("decorator must be followed by def or class"));
     }
     simpleStmts();
+  }
+  void classStmt(int ndec) {
+    advance();
+    if (tok.k != K_NAME) { fail(F("invalid syntax")); return; }
+    uint16_t nm = nameId(tok.s);
+    advance();
+    if (accept("(")) {
+      if (isOp(")")) econst(Value());
+      else {
+        test();
+        while (accept(",") && !isOp(")")) { test(); e8(O_POP); }  // only the first base class is used
+      }
+      expect(")");
+    } else econst(Value());
+    e8(O_MAKECLASS);
+    e16(nm);
+    bool sc = inCls;
+    int sf = clsFn;
+    inCls = true;
+    clsFn = fn;
+    block();
+    inCls = sc;
+    clsFn = sf;
+    for (int i = 0; i < ndec; i++) { e8(O_CALL); e8(1); e8(0); }
+    storeName(nm);
   }
   void simpleStmts() {
     for (;;) {
@@ -1312,9 +1684,10 @@ struct Comp {
       return;
     }
     if (KW("global") || KW("nonlocal")) {
+      uint16_t nl = KW("nonlocal") ? 0x8000 : 0;
       advance();
       while (tok.k == K_NAME) {
-        gdecl.push_back(nameId(tok.s));
+        gdecl.push_back(nl | nameId(tok.s));
         advance();
         if (!accept(",")) break;
       }
@@ -1324,39 +1697,57 @@ struct Comp {
       advance();
       for (;;) {
         if (tok.k != K_NAME) { fail(F("invalid syntax")); return; }
+        String full = tok.s;
         uint16_t m = nameId(tok.s);
         advance();
-        while (accept(".")) advance();
+        while (accept(".")) { if (tok.k == K_NAME) { full += '.'; full += tok.s; } advance(); }
+        uint16_t as = m;
         if (KW("as")) {
           advance();
-          e8(O_LOAD); e16(m);
-          storeName(nameId(tok.s));
+          as = nameId(tok.s);
           advance();
+          if (full.indexOf('.') >= 0 && moduleByName(full.c_str()) >= 0) m = nameId(full);
         }
+        importModule(m);
+        storeName(as);
         if (!accept(",")) break;
       }
       return;
     }
     if (KW("from")) {
       advance();
-      uint16_t m = nameId(tok.s);
+      String full = tok.s;
       advance();
-      while (accept(".")) advance();
+      while (accept(".")) { if (tok.k == K_NAME) { full += '.'; full += tok.s; } advance(); }
+      uint16_t m = nameId(full);
       if (!KW("import")) { fail(F("expected 'import'")); return; }
       advance();
-      if (accept("*")) return;
+      if (accept("*")) { importModule(m); e8(O_POP); return; }
       bool paren = accept("(");
+      importModule(m);
       while (tok.k == K_NAME) {
         uint16_t a = nameId(tok.s);
         advance();
         uint16_t as = a;
         if (KW("as")) { advance(); as = nameId(tok.s); advance(); }
-        e8(O_LOAD); e16(m);
+        e8(O_DUP);
         e8(O_ATTR); e16(a);
         storeName(as);
         if (!accept(",")) break;
       }
+      e8(O_POP);
       if (paren) expect(")");
+      return;
+    }
+    if (KW("yield")) {
+      advance();
+      if (fn < 0) { fail(F("'yield' outside function")); return; }
+      vm.funcs[fn].gen = true;
+      uint8_t ext = 0;
+      if (KW("from")) { advance(); ext = 1; }
+      if (endStmt()) econst(Value()); else testlist(nullptr);
+      e8(O_YIELD);
+      e8(ext);
       return;
     }
     if (KW("del")) {
@@ -1365,6 +1756,7 @@ struct Comp {
         uint32_t p0 = code.size();
         postfix();
         if (lv.kind == 2) { code.resize(lv.pos); e8(O_DELIDX); }
+        else if (lv.kind == 3) { code.resize(lv.pos); e8(O_DELATTR); e16(lv.name); }
         else if (lv.kind == 1) { code.resize(p0); econst(Value()); storeName(lv.name); }
         else { fail(F("cannot delete expression")); return; }
         if (!accept(",")) break;
@@ -1390,16 +1782,42 @@ struct Comp {
       advance();
       if (accept("(")) {
         if (isOp(")")) econst(mkStr(String())); else test();
+        while (accept(",")) { test(); e8(O_POP); }
         expect(")");
       } else econst(mkStr(String()));
+      if (KW("from")) { advance(); test(); e8(O_POP); }
       e8(O_RAISE);
       return;
     }
     exprStmt();
   }
-  void rhs() {
-    testlist(nullptr);
-    if (isOp("=")) fail(F("chained assignment is not supported"));
+  void rhs() { testlist(nullptr); }
+  struct Target { std::vector<LV> t; std::vector<uint8_t> code; uint32_t p0; int n; };
+  // stores the value on top of the stack into one target (code: the target's own expression)
+  void storeOne(const LV& t, const Target& g) {
+    if (t.kind == 1) { storeName(t.name); return; }
+    if (t.kind == 2) {  // obj[idx]: re-evaluate obj and idx, then [val obj idx] -> [obj idx val]
+      code.insert(code.end(), g.code.begin() + (t.start - g.p0), g.code.begin() + (t.pos - g.p0));
+      e8(O_ROTUP3);
+      e8(O_STOREIDX);
+      return;
+    }
+    if (t.kind == 3) {
+      code.insert(code.end(), g.code.begin() + (t.start - g.p0), g.code.begin() + (t.pos - g.p0));
+      e8(O_SWAP);
+      e8(O_STOREATTR);
+      e16(t.name);
+      return;
+    }
+    fail(F("cannot assign to expression"));
+  }
+  void storeGroup(const Target& g) {
+    int star = -1;
+    for (size_t i = 0; i < g.t.size(); i++)
+      if (g.t[i].star) { if (star >= 0) { fail(F("multiple starred expressions in assignment")); return; } star = i; }
+    if (star >= 0) { e8(O_UNPACK); e8(0x80 | g.t.size()); e8(star); }
+    else if (g.n > 1 || g.t.size() > 1) { e8(O_UNPACK); e8(g.t.size()); }
+    for (auto& t : g.t) storeOne(t, g);
   }
   void exprStmt() {
     uint32_t p0 = code.size();
@@ -1407,12 +1825,38 @@ struct Comp {
     int n = testlist(&tg);
     if (isOp("=")) {
       advance();
-      if (n == 1 && tg[0].kind == 2) { code.resize(tg[0].pos); rhs(); e8(O_STOREIDX); return; }
-      for (auto& t : tg) if (t.kind != 1) { fail(F("cannot assign to expression")); return; }
+      // tuple targets and chains: a, b = ..   a = b = ..
+      std::vector<Target> groups;
+      Target g0;
+      g0.t = tg; g0.n = n; g0.p0 = p0;
+      g0.code.assign(code.begin() + p0, code.end());
       code.resize(p0);
-      rhs();
-      if (n > 1) { e8(O_UNPACK); e8(n); }
-      for (auto& t : tg) storeName(t.name);
+      groups.push_back(g0);
+      for (;;) {
+        uint32_t p1 = code.size();
+        std::vector<LV> t2;
+        int n2 = testlist(&t2);
+        if (!isOp("=")) break;
+        advance();
+        Target g;
+        g.t = t2; g.n = n2; g.p0 = p1;
+        g.code.assign(code.begin() + p1, code.end());
+        code.resize(p1);
+        groups.push_back(g);
+      }
+      if (groups.size() == 1 && n == 1 && tg[0].kind >= 2) {  // a[i] = v / o.x = v: evaluate the target first
+        uint32_t p1 = p0;
+        std::vector<uint8_t> val(code.begin() + p1, code.end());
+        code.resize(p1);
+        code.insert(code.end(), g0.code.begin(), g0.code.begin() + (tg[0].pos - p0));
+        code.insert(code.end(), val.begin(), val.end());
+        if (tg[0].kind == 2) e8(O_STOREIDX); else { e8(O_STOREATTR); e16(tg[0].name); }
+        return;
+      }
+      for (size_t i = 0; i < groups.size(); i++) {
+        if (i + 1 < groups.size()) e8(O_DUP);
+        storeGroup(groups[i]);
+      }
       return;
     }
     if (tok.k == K_OP && tok.s.length() >= 2 && tok.s.endsWith("=") && tok.s != "==" && tok.s != "!=" &&
@@ -1434,6 +1878,13 @@ struct Comp {
         test();
         bin(op);
         e8(O_STOREIDX);
+      } else if (tg[0].kind == 3) {
+        code.resize(tg[0].pos);
+        e8(O_DUP);
+        e8(O_ATTR); e16(tg[0].name);
+        test();
+        bin(op);
+        e8(O_STOREATTR); e16(tg[0].name);
       } else fail(F("illegal expression for augmented assignment"));
       return;
     }
@@ -1467,9 +1918,10 @@ struct Comp {
     for (auto e : ends) patch(e);
   }
   void endLoop() {
-    for (auto b : loops.back().brk) patch(b);
+    Loop L = loops.back();
     loops.pop_back();
-    if (KW("else")) fail(F("loop 'else' is not supported"));
+    if (KW("else")) { advance(); block(); }  // runs when the loop was not left by break
+    for (auto b : L.brk) patch(b);
   }
   void whileStmt() {
     advance();
@@ -1515,7 +1967,7 @@ struct Comp {
     vm.consts.push_back(v);
     return vm.consts.size() - 1;
   }
-  void defStmt() {
+  void defStmt(int ndec = 0) {
     advance();
     if (tok.k != K_NAME) { fail(F("invalid syntax")); return; }
     uint16_t nm = nameId(tok.s);
@@ -1523,46 +1975,72 @@ struct Comp {
     expect("(");
     FuncInfo f;
     f.name = nm;
-    while (!isOp(")") && !bad) {
-      if (tok.k != K_NAME) { fail(F("only simple parameters are supported")); return; }
-      f.params.push_back(nameId(tok.s));
-      advance();
-      if (accept(":")) { uint32_t p0 = code.size(); test(); code.resize(p0); }  // annotation
-      if (accept("=")) f.defs.push_back(constLiteral());
-      else {
-        if (!f.defs.empty() && f.defs.back() >= 0) { fail(F("non-default argument follows default argument")); return; }
-        f.defs.push_back(-1);
-      }
-      if (!accept(",")) break;
-    }
+    params(f, ")");
     expect(")");
     if (accept("->")) { uint32_t p0 = code.size(); test(); code.resize(p0); }
-    uint32_t skip = ej(O_JMP);
-    f.addr = code.size();
-    int idx = vm.funcs.size();
-    vm.funcs.push_back(f);
-    int sfn = fn;
-    std::vector<uint16_t> sg = gdecl;
-    std::vector<Loop> sl = loops;
-    uint8_t st = tries;
-    fn = idx;
-    gdecl.clear();
-    loops.clear();
-    tries = 0;
-    block();
-    econst(Value());
-    e8(O_RET);
-    fn = sfn;
-    gdecl = sg;
-    loops = sl;
-    tries = st;
-    patch(skip);
-    e8(O_MAKEFUNC);
-    e16(idx);
+    funcBody(f, false, ndec);
     storeName(nm);
+  }
+  // import of a builtin module, or compiles /lib/<name>.py or <dir>/<name>.py into the program
+  void importModule(uint16_t m) {
+    String name = vm.names[m];
+    if (moduleByName(name.c_str()) >= 0) { e8(O_IMPORT); e16(m); return; }
+    String rel = name;
+    rel.replace(".", "/");
+    String path;
+    if (gLpyDir.length() && LittleFS.exists(fsJoin(gLpyDir, rel + ".py"))) path = fsJoin(gLpyDir, rel + ".py");
+    else if (LittleFS.exists("/lib/" + rel + ".py")) path = "/lib/" + rel + ".py";
+    if (!path.length()) { e8(O_IMPORT); e16(m); return; }  // fails at run time with ImportError
+    bool done = false;
+    for (auto x : included) if (x == m) done = true;
+    if (!done) {
+      if (incDepth >= 4) { fail(F("modules nested too deeply")); return; }
+      included.push_back(m);
+      String src = fsReadFile(path);
+      Lexer sub(src.c_str(), src.length());
+      Lexer* sl = lx;
+      Tok st = tok, sa = ahead;
+      bool sh = hasAhead;
+      int sfn = fn;
+      bool sc = inCls;
+      std::vector<Loop> sloops = loops;
+      std::vector<uint16_t> sg = gdecl;
+      uint8_t stries = tries;
+      lx = &sub;
+      hasAhead = false;
+      fn = -1;
+      inCls = false;
+      loops.clear();
+      gdecl.clear();
+      tries = 0;
+      incDepth++;
+      advance();
+      while (tok.k != K_END && !bad) {
+        if (tok.k == K_DEDENT) { advance(); continue; }
+        stmt();
+      }
+      incDepth--;
+      if (bad && err.indexOf(F(" in module ")) < 0) err += String(F(" in module ")) + name;
+      lx = sl;
+      tok = st;
+      ahead = sa;
+      hasAhead = sh;
+      fn = sfn;
+      inCls = sc;
+      loops = sloops;
+      gdecl = sg;
+      tries = stries;
+    }
+    econst(mkTag(T_MODULE, 1000 + m));
   }
   void tryStmt() {
     advance();
+    // try: A except E: B else: C finally: D
+    std::vector<uint8_t> fin;
+    uint32_t hf = 0;
+    // the finally block is compiled later; reserve a handler for it first
+    hf = ej(O_SETUPEXC);
+    tries++;
     uint32_t h = ej(O_SETUPEXC);
     tries++;
     block();
@@ -1580,6 +2058,7 @@ struct Comp {
         e8(O_EXCMATCH);
         e16(nameId(tok.s));
         advance();
+        while (accept(".")) advance();
         jn = ej(O_JF);
       } else if (isOp("(")) {
         advance();
@@ -1603,11 +2082,31 @@ struct Comp {
       ends.push_back(ej(O_JMP));
       if (jn != 0xFFFFFFFF) patch(jn);
     }
-    if (!any) { fail(KW("finally") ? F("finally is not supported") : F("expected 'except'")); return; }
-    e8(O_RERAISE);
+    e8(O_RERAISE);  // no except clause matched
     patch(je);
+    if (KW("else")) { advance(); block(); }
     for (auto e : ends) patch(e);
-    if (KW("else") || KW("finally")) fail(F("try-else / finally is not supported"));
+    tries--;
+    if (KW("finally")) {
+      advance();
+      e8(O_POPEXC);
+      uint32_t fs = code.size();
+      block();
+      fin.assign(code.begin() + fs, code.end());
+      uint32_t jend = ej(O_JMP);
+      patch(hf);         // an exception: run the finally block, then raise it again
+      e8(O_POP);
+      code.insert(code.end(), fin.begin(), fin.end());
+      e8(O_RERAISE);
+      patch(jend);
+    } else {
+      if (!any) { fail(F("expected 'except' or 'finally'")); return; }
+      e8(O_POPEXC);
+      uint32_t jend = ej(O_JMP);
+      patch(hf);
+      e8(O_RERAISE);
+      patch(jend);
+    }
   }
   void withStmt() {
     advance();
@@ -1651,12 +2150,13 @@ static inline uint16_t rd16(LpyVM& vm) {
   return v;
 }
 
+static const size_t STACK_MAX = 300;  // vm.stack has this much reserved, so pointers into it stay valid
 static void push(LpyVM& vm, const Value& v) {
-  if (vm.stack.size() >= 400) { lfail(vm, F("MemoryError"), F("stack overflow")); return; }
+  if (vm.stack.size() >= STACK_MAX) { lfail(vm, F("MemoryError"), F("stack overflow")); return; }
   vm.stack.push_back(v);
 }
 static void pushm(LpyVM& vm, Value&& v) {
-  if (vm.stack.size() >= 400) { lfail(vm, F("MemoryError"), F("stack overflow")); return; }
+  if (vm.stack.size() >= STACK_MAX) { lfail(vm, F("MemoryError"), F("stack overflow")); return; }
   vm.stack.push_back(std::move(v));
 }
 static Value pop(LpyVM& vm) {
@@ -1670,6 +2170,45 @@ static String resolvePath(LpyVM& vm, const Value& p) {
 }
 
 static bool arith(LpyVM& vm, uint8_t op, const Value& a, const Value& b, Value& r) {
+  if ((a.t == T_INST || b.t == T_INST) && op != A_EQ && op != A_NE && op < A_IN) {
+    static const char* const DN[] = {"__add__", "__sub__", "__mul__", "__truediv__", "__floordiv__", "__mod__",
+                                     "__pow__", "__lshift__", "__rshift__", "__and__", "__or__", "__xor__",
+                                     "", "", "__lt__", "__le__", "__gt__", "__ge__"};
+    Value bb = b, aa = a;
+    if (a.t == T_INST && DN[op][0] && dunder(vm, a, DN[op], &bb, 1, r)) return !vm.err;
+    if (b.t == T_INST && op <= A_XOR) {  // reflected: __radd__ ...
+      String rn = String("__r") + (DN[op] + 2);
+      if (dunder(vm, b, rn.c_str(), &aa, 1, r)) return !vm.err;
+    }
+    if (op == A_GT && b.t == T_INST && dunder(vm, b, "__lt__", &aa, 1, r)) return !vm.err;
+  }
+  if (a.t == T_LIST && b.t == T_LIST && (LST(a)->set || LST(b)->set) &&
+      (op == A_OR || op == A_AND || op == A_SUB || op == A_XOR || op == A_LE || op == A_GE || op == A_LT || op == A_GT)) {
+    ListObj *x = LST(a), *y = LST(b);
+    if (op == A_LE || op == A_LT || op == A_GE || op == A_GT) {
+      ListObj *small = (op == A_LE || op == A_LT) ? x : y, *big = small == x ? y : x;
+      bool sub = true;
+      for (auto& e : small->v) if (!setHas(big, e)) { sub = false; break; }
+      if (op == A_LT || op == A_GT) sub = sub && small->v.size() < big->v.size();
+      r = mkBool(sub);
+      return true;
+    }
+    Value out;
+    ListObj* o = newList(out);
+    o->set = true;
+    if (op == A_OR) { o->v = x->v; for (auto& e : y->v) setAdd(o, e); }
+    else if (op == A_AND) { for (auto& e : x->v) if (setHas(y, e)) o->v.push_back(e); }
+    else if (op == A_SUB) { for (auto& e : x->v) if (!setHas(y, e)) o->v.push_back(e); }
+    else { for (auto& e : x->v) if (!setHas(y, e)) o->v.push_back(e); for (auto& e : y->v) if (!setHas(x, e)) o->v.push_back(e); }
+    r = out;
+    return true;
+  }
+  if (op == A_OR && a.t == T_DICT && b.t == T_DICT) {
+    DictObj* d = newDict(r);
+    d->k = DCT(a)->k; d->v = DCT(a)->v;
+    for (size_t i = 0; i < DCT(b)->k.size(); i++) dictSet(d, DCT(b)->k[i], DCT(b)->v[i]);
+    return true;
+  }
   switch (op) {
     case A_EQ: r = mkBool(eqv(a, b)); return true;
     case A_NE: r = mkBool(!eqv(a, b)); return true;
@@ -1686,6 +2225,10 @@ static bool arith(LpyVM& vm, uint8_t op, const Value& a, const Value& b, Value& 
         for (auto& x : LST(b)->v) if (eqv(x, a)) { f = true; break; }
       } else if (b.t == T_DICT) {
         f = dictFind(DCT(b), a) >= 0;
+      } else if (b.t == T_INST) {
+        Value rr, aa = a;
+        if (dunder(vm, b, "__contains__", &aa, 1, rr)) f = truthy(rr);
+        else { std::vector<Value> v; if (!toVec(vm, b, v)) return false; for (auto& x : v) if (eqv(x, a)) { f = true; break; } }
       } else if (b.t == T_RANGE && isNum(a)) {
         RangeObj* rg = (RangeObj*)b.u.o;
         int32_t v = asI(a);
@@ -1797,8 +2340,23 @@ static void getIndex(LpyVM& vm, const Value& o, const Value& idx, Value& r) {
     }
     case T_DICT: {
       int k = dictFind(DCT(o), idx);
-      if (k < 0) lfail(vm, F("KeyError"), toRepr(idx));
-      else r = DCT(o)->v[k];
+      if (k >= 0) { r = DCT(o)->v[k]; return; }
+      if (DCT(o)->dflt.t != T_NONE) {  // defaultdict / Counter
+        Value d;
+        if (DCT(o)->dflt.t == T_INT) d = DCT(o)->dflt;
+        else if (!callValue(vm, DCT(o)->dflt, nullptr, 0, d)) return;
+        dictSet(DCT(o), idx, d);
+        r = d;
+        return;
+      }
+      lfail(vm, F("KeyError"), toRepr(idx));
+      return;
+    }
+    case T_INST: {
+      Value ii = idx;
+      if (dunder(vm, o, "__getitem__", &ii, 1, r)) return;
+      std::vector<Value> v;
+      if (!vm.err && toVec(vm, o, v)) { if (normIndex(vm, idx, v.size(), i, F("tuple"))) r = v[i]; }
       return;
     }
     case T_RANGE: {
@@ -1817,6 +2375,10 @@ static void setIndex(LpyVM& vm, const Value& o, const Value& idx, const Value& v
     return;
   }
   if (o.t == T_DICT) { dictSet(DCT(o), idx, v); return; }
+  if (o.t == T_INST) {
+    Value a2[2] = {idx, v}, r;
+    if (dunder(vm, o, "__setitem__", a2, 2, r)) return;
+  }
   TYPEERR(String("'") + typeName(o) + F("' object does not support item assignment"));
 }
 
@@ -1836,37 +2398,55 @@ static void delIndex(LpyVM& vm, const Value& o, const Value& idx) {
   TYPEERR(String("'") + typeName(o) + F("' object does not support item deletion"));
 }
 
-static void sliceOf(LpyVM& vm, const Value& o, const Value& lo, const Value& hi, Value& r) {
+static void sliceOf(LpyVM& vm, const Value& o, const Value& lo, const Value& hi, const Value& stp, Value& r) {
   int32_t n;
   if (o.t == T_LIST) n = LST(o)->v.size();
   else if (o.t == T_STR) n = u8len(SSTR(o));
   else { TYPEERR(String("'") + typeName(o) + F("' object is not subscriptable")); return; }
-  int32_t a = lo.t == T_NONE ? 0 : asI(lo), b = hi.t == T_NONE ? n : asI(hi);
-  if (a < 0) a += n;
-  if (b < 0) b += n;
-  a = constrain(a, 0, n);
-  b = constrain(b, 0, n);
-  if (b < a) b = a;
-  if (o.t == T_STR) {
-    const String& s = SSTR(o);
-    r = mkStr(s.substring(u8off(s, a), u8off(s, b)));
+  int32_t st = stp.t == T_NONE ? 1 : asI(stp);
+  if (!st) { VALERR(F("slice step cannot be zero")); return; }
+  int32_t a, b;
+  if (st > 0) {
+    a = lo.t == T_NONE ? 0 : asI(lo);
+    b = hi.t == T_NONE ? n : asI(hi);
+    if (a < 0) a += n;
+    if (b < 0) b += n;
+    a = constrain(a, 0, n);
+    b = constrain(b, 0, n);
   } else {
-    std::vector<Value> v(LST(o)->v.begin() + a, LST(o)->v.begin() + b);
-    r = listFrom(std::move(v), LST(o)->tuple);
+    a = lo.t == T_NONE ? n - 1 : asI(lo);
+    b = hi.t == T_NONE ? -1 : asI(hi);
+    if (lo.t != T_NONE && a < 0) a += n;
+    if (hi.t != T_NONE && b < 0) b += n;
+    a = constrain(a, -1, n - 1);
+    b = constrain(b, -1, n - 1);
   }
+  if (o.t == T_STR && st == 1) {
+    const String& s = SSTR(o);
+    r = mkStr(b > a ? s.substring(u8off(s, a), u8off(s, b)) : String());
+    return;
+  }
+  std::vector<Value> items;
+  if (o.t == T_STR) { if (!toVec(vm, o, items)) return; }
+  const std::vector<Value>& src = o.t == T_STR ? items : LST(o)->v;
+  std::vector<Value> v;
+  for (int32_t i = a; st > 0 ? i < b : i > b; i += st) v.push_back(src[i]);
+  if (o.t == T_STR) {
+    String t;
+    for (auto& x : v) t += SSTR(x);
+    r = mkStr(t);
+  } else r = listFrom(std::move(v), LST(o)->tuple);
 }
 
 // keyword arguments of the current call
 struct KwArgs {
   LpyVM& vm;
-  uint32_t at;
   uint8_t n;
+  const uint16_t* ids;
   Value* vals;
   const Value* get(const char* name) const {
-    for (int i = 0; i < n; i++) {
-      uint16_t id = vm.code[at + 2 * i] | (vm.code[at + 2 * i + 1] << 8);
-      if (vm.names[id] == name) return &vals[i];
-    }
+    for (int i = 0; i < n; i++)
+      if (vm.names[ids[i]] == name) return &vals[i];
     return nullptr;
   }
 };
@@ -1947,6 +2527,746 @@ static void doSleep(LpyVM& vm, float ms) {
   vm.signal = true;
 }
 
+
+// ============================================================ json
+static void jsonStr(String& o, const String& s) {
+  o += '"';
+  for (unsigned i = 0; i < s.length(); i++) {
+    char c = s[i];
+    switch (c) {
+      case '"': o += F("\\\""); break;
+      case '\\': o += F("\\\\"); break;
+      case '\n': o += F("\\n"); break;
+      case '\r': o += F("\\r"); break;
+      case '\t': o += F("\\t"); break;
+      default:
+        if ((uint8_t)c < 0x20) { char b[8]; snprintf(b, sizeof(b), "\\u%04x", c); o += b; }
+        else o += c;
+    }
+  }
+  o += '"';
+}
+static void jsonDump(LpyVM& vm, String& o, const Value& v, int indent, int level) {
+  if (o.length() > 16000) { lfail(vm, F("MemoryError"), F("JSON too large")); return; }
+  auto newl = [&](int lv) {
+    if (indent < 0) return;
+    o += '\n';
+    for (int i = 0; i < indent * lv; i++) o += ' ';
+  };
+  switch (v.t) {
+    case T_NONE: o += F("null"); return;
+    case T_BOOL: o += v.u.i ? F("true") : F("false"); return;
+    case T_INT: case T_FLOAT: reprTo(o, v, false); return;
+    case T_STR: jsonStr(o, SSTR(v)); return;
+    case T_LIST: {
+      ListObj* l = LST(v);
+      o += '[';
+      for (size_t i = 0; i < l->v.size() && !vm.err; i++) {
+        if (i) o += indent < 0 ? F(", ") : F(",");
+        newl(level + 1);
+        jsonDump(vm, o, l->v[i], indent, level + 1);
+      }
+      if (!l->v.empty()) newl(level);
+      o += ']';
+      return;
+    }
+    case T_DICT: {
+      DictObj* d = DCT(v);
+      o += '{';
+      for (size_t i = 0; i < d->k.size() && !vm.err; i++) {
+        if (i) o += indent < 0 ? F(", ") : F(",");
+        newl(level + 1);
+        jsonStr(o, toStr(d->k[i]));
+        o += F(": ");
+        jsonDump(vm, o, d->v[i], indent, level + 1);
+      }
+      if (!d->k.empty()) newl(level);
+      o += '}';
+      return;
+    }
+    case T_INST: {
+      ClassObj* c = INST(v)->cls.t == T_CLASS ? CLS(INST(v)->cls) : nullptr;
+      if (c && !c->fields.empty()) {
+        std::vector<Value> vals;
+        toVec(vm, v, vals);
+        jsonDump(vm, o, listFrom(std::move(vals)), indent, level);
+        return;
+      }
+    }  // fall through
+    default:
+      TYPEERR(String(F("Object of type ")) + typeName(v) + F(" is not JSON serializable"));
+  }
+}
+struct JsonP {
+  LpyVM& vm;
+  const char* p;
+  const char* e;
+  int depth = 0;
+  void ws() { while (p < e && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++; }
+  bool bad(const char* m) { if (!vm.err) lfail(vm, F("ValueError"), String(F("JSON: ")) + m); return false; }
+  bool str(String& out) {
+    p++;
+    while (p < e && *p != '"') {
+      if (*p == '\\' && p + 1 < e) {
+        p++;
+        switch (*p) {
+          case 'n': out += '\n'; break;
+          case 't': out += '\t'; break;
+          case 'r': out += '\r'; break;
+          case 'b': out += '\b'; break;
+          case 'f': out += '\f'; break;
+          case 'u': {
+            if (e - p < 5) return bad("bad \\u escape");
+            char h[5] = {p[1], p[2], p[3], p[4], 0};
+            int32_t cp = strtol(h, nullptr, 16);
+            p += 4;
+            if (cp >= 0xD800 && cp < 0xDC00 && e - p > 6 && p[1] == '\\' && p[2] == 'u') {
+              char h2[5] = {p[3], p[4], p[5], p[6], 0};
+              int32_t lo = strtol(h2, nullptr, 16);
+              cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+              p += 6;
+            }
+            out += utf8Encode(cp);
+            break;
+          }
+          default: out += *p;
+        }
+        p++;
+      } else out += *p++;
+    }
+    if (p >= e) return bad("unterminated string");
+    p++;
+    return true;
+  }
+  bool val(Value& r) {
+    if (++depth > 20) return bad("nested too deeply");
+    ws();
+    if (p >= e) return bad("unexpected end");
+    bool ok = true;
+    if (*p == '{') {
+      p++;
+      DictObj* d = newDict(r);
+      ws();
+      if (p < e && *p == '}') p++;
+      else for (;;) {
+        ws();
+        if (p >= e || *p != '"') { ok = bad("expected a key"); break; }
+        String k;
+        if (!str(k)) { ok = false; break; }
+        ws();
+        if (p >= e || *p != ':') { ok = bad("expected ':'"); break; }
+        p++;
+        Value v;
+        if (!val(v)) { ok = false; break; }
+        dictSet(d, mkStr(k), v);
+        ws();
+        if (p < e && *p == ',') { p++; continue; }
+        if (p < e && *p == '}') { p++; break; }
+        ok = bad("expected ',' or '}'");
+        break;
+      }
+    } else if (*p == '[') {
+      p++;
+      ListObj* l = newList(r);
+      ws();
+      if (p < e && *p == ']') p++;
+      else for (;;) {
+        Value v;
+        if (!val(v)) { ok = false; break; }
+        l->v.push_back(v);
+        ws();
+        if (p < e && *p == ',') { p++; continue; }
+        if (p < e && *p == ']') { p++; break; }
+        ok = bad("expected ',' or ']'");
+        break;
+      }
+    } else if (*p == '"') {
+      String s;
+      ok = str(s);
+      r = mkStr(s);
+    } else if (!strncmp(p, "true", 4)) { p += 4; r = mkBool(true); }
+    else if (!strncmp(p, "false", 5)) { p += 5; r = mkBool(false); }
+    else if (!strncmp(p, "null", 4)) { p += 4; r = Value(); }
+    else if (*p == '-' || isdigit((unsigned char)*p)) {
+      const char* st = p;
+      bool fl = false;
+      if (*p == '-') p++;
+      while (p < e && (isdigit((unsigned char)*p) || *p == '.' || *p == 'e' || *p == 'E' || *p == '+' || *p == '-')) {
+        if (*p == '.' || *p == 'e' || *p == 'E') fl = true;
+        p++;
+      }
+      String num;
+      num.concat(st, p - st);
+      if (!fl) {
+        long long v = strtoll(num.c_str(), nullptr, 10);
+        if (v > 2147483647LL || v < -2147483648LL) r = mkFloat((float)v); else r = mkInt((int32_t)v);
+      } else r = mkFloat(strtof(num.c_str(), nullptr));
+    } else ok = bad("unexpected character");
+    depth--;
+    return ok;
+  }
+};
+static bool jsonLoads(LpyVM& vm, const String& s, Value& r) {
+  JsonP jp{vm, s.c_str(), s.c_str() + s.length()};
+  if (!jp.val(r)) return false;
+  jp.ws();
+  if (jp.p != jp.e) return jp.bad("extra data");
+  return true;
+}
+
+// ============================================================ re (backtracking regex)
+// Supports . ^ $ * + ? {m,n} lazy ?, [...] [^...], \d \w \s \D \W \S \b \B, (...) (?:...) (?P<name>...),
+// alternation |, flags re.I and re.M.
+struct RNode {
+  uint8_t t;          // 0 char 1 any 2 class 3 bol 4 eol 5 wordb 6 nwordb 7 group
+  bool neg = false, lazy = false;
+  char c = 0;
+  int16_t min = 1, max = 1;
+  int8_t grp = -1;    // capture index for groups
+  String cls;         // class: pairs of range bounds, plus escape letters prefixed by '\\'
+  std::vector<std::vector<int16_t>> alts;
+};
+struct Regex {
+  std::vector<RNode> n;
+  std::vector<int16_t> top;
+  int ngroups = 0;
+  std::vector<String> names;
+  bool icase = false, multi = false;
+  String err;
+  const char* p;
+  const char* e;
+  void seq(std::vector<int16_t>& out) {
+    while (p < e && *p != '|' && *p != ')') {
+      RNode nd;
+      char c = *p++;
+      if (c == '.') nd.t = 1;
+      else if (c == '^') { nd.t = 3; }
+      else if (c == '$') { nd.t = 4; }
+      else if (c == '[') {
+        nd.t = 2;
+        if (p < e && *p == '^') { nd.neg = true; p++; }
+        bool first = true;
+        while (p < e && (*p != ']' || first)) {
+          first = false;
+          char a = *p++;
+          if (a == '\\' && p < e) {
+            char x = *p++;
+            if (strchr("dwsDWS", x)) { nd.cls += '\\'; nd.cls += x; continue; }
+            a = x == 'n' ? '\n' : x == 't' ? '\t' : x == 'r' ? '\r' : x;
+          }
+          char b = a;
+          if (p + 1 < e && *p == '-' && p[1] != ']') {
+            p++;
+            b = *p++;
+            if (b == '\\' && p < e) b = *p++;
+          }
+          nd.cls += a;
+          nd.cls += b;
+        }
+        if (p >= e) { err = F("unterminated character set"); return; }
+        p++;
+      } else if (c == '(') {
+        nd.t = 7;
+        if (p + 1 < e && *p == '?' && p[1] == ':') p += 2;
+        else if (p + 2 < e && *p == '?' && p[1] == 'P' && p[2] == '<') {
+          p += 3;
+          String nm;
+          while (p < e && *p != '>') nm += *p++;
+          p++;
+          nd.grp = ++ngroups;
+          while ((int)names.size() < ngroups) names.push_back(String());
+          names[ngroups - 1] = nm;
+        } else nd.grp = ++ngroups;
+        for (;;) {
+          std::vector<int16_t> s;
+          seq(s);
+          nd.alts.push_back(s);
+          if (p < e && *p == '|') { p++; continue; }
+          break;
+        }
+        if (p >= e || *p != ')') { err = F("missing )"); return; }
+        p++;
+      } else if (c == '\\' && p < e) {
+        char x = *p++;
+        if (x == 'b') nd.t = 5;
+        else if (x == 'B') nd.t = 6;
+        else if (strchr("dwsDWS", x)) { nd.t = 2; nd.cls += '\\'; nd.cls += x; }
+        else { nd.t = 0; nd.c = x == 'n' ? '\n' : x == 't' ? '\t' : x == 'r' ? '\r' : x; }
+      } else if (c == '*' || c == '+' || c == '?') { err = F("nothing to repeat"); return; }
+      else { nd.t = 0; nd.c = c; }
+      // quantifier
+      if (p < e && (*p == '*' || *p == '+' || *p == '?' || *p == '{')) {
+        if (nd.t >= 3 && nd.t <= 6) { err = F("nothing to repeat"); return; }
+        char q = *p;
+        if (q == '{') {
+          const char* s = p + 1;
+          int a = 0, b = -1;
+          bool ok = isdigit((unsigned char)*s);
+          while (s < e && isdigit((unsigned char)*s)) a = a * 10 + (*s++ - '0');
+          if (s < e && *s == ',') { s++; if (s < e && isdigit((unsigned char)*s)) { b = 0; while (s < e && isdigit((unsigned char)*s)) b = b * 10 + (*s++ - '0'); } else b = 30000; }
+          else b = a;
+          if (ok && s < e && *s == '}') { nd.min = a; nd.max = b; p = s + 1; }
+          else q = 0;  // literal '{'
+        } else {
+          p++;
+          nd.min = q == '+' ? 1 : 0;
+          nd.max = q == '?' ? 1 : 30000;
+        }
+        if (q && p < e && *p == '?') { nd.lazy = true; p++; }
+      }
+      n.push_back(nd);
+      out.push_back(n.size() - 1);
+    }
+  }
+  bool compile(const String& pat, int flags) {
+    icase = flags & 2;
+    multi = flags & 8;
+    p = pat.c_str();
+    e = p + pat.length();
+    RNode root;
+    root.t = 7;
+    root.grp = 0;
+    for (;;) {
+      std::vector<int16_t> s;
+      seq(s);
+      root.alts.push_back(s);
+      if (err.length()) return false;
+      if (p < e && *p == '|') { p++; continue; }
+      break;
+    }
+    if (p < e) { err = F("unbalanced parenthesis"); return false; }
+    n.push_back(root);
+    top.push_back(n.size() - 1);
+    return true;
+  }
+};
+struct RCont {  // what to match after the current node
+  uint8_t kind;   // 0 seq 1 group end 2 group repeat
+  const std::vector<int16_t>* seq;
+  int idx;
+  int node;
+  int count;
+  int start;
+  const RCont* next;
+};
+struct RMatch {
+  const Regex& re;
+  const char* s;
+  int len;
+  int caps[2 * 20];
+  int steps = 0, depth = 0;
+  bool fail = false;
+  RMatch(const Regex& r, const char* str, int l) : re(r), s(str), len(l) {}
+  static bool isWord(char c) { return isalnum((unsigned char)c) || c == '_' || (c & 0x80); }
+  int one(const RNode& nd, int pos) {  // length matched by a single-char node, or -1
+    if (pos >= len) return -1;
+    char c = s[pos];
+    int w = 1;
+    if ((uint8_t)c >= 0xC0) { while (pos + w < len && (s[pos + w] & 0xC0) == 0x80) w++; }
+    if (nd.t == 1) return (c == '\n' && !re.multi) ? -1 : w;
+    if (nd.t == 0) {
+      if (c == nd.c || (re.icase && tolower((unsigned char)c) == tolower((unsigned char)nd.c))) return 1;
+      return -1;
+    }
+    bool in = false;
+    const String& k = nd.cls;
+    for (unsigned i = 0; i + 1 < k.length() && !in; i += 2) {
+      if (k[i] == '\\') {
+        char x = k[i + 1];
+        bool m = (x == 'd' || x == 'D') ? isdigit((unsigned char)c) : (x == 'w' || x == 'W') ? isWord(c) : isspace((unsigned char)c);
+        if (x == 'D' || x == 'W' || x == 'S') m = !m;
+        in = m;
+      } else {
+        unsigned char a = k[i], b = k[i + 1], cc = c;
+        in = cc >= a && cc <= b;
+        if (!in && re.icase) { cc = tolower(cc); in = cc >= tolower(a) && cc <= tolower(b); if (!in) { cc = toupper(cc); in = cc >= toupper(a) && cc <= toupper(b); } }
+      }
+    }
+    if (nd.neg) in = !in;
+    return in ? w : -1;
+  }
+  bool cont(const RCont* k, int pos) {
+    if (!k) { caps[1] = pos; return true; }
+    if (k->kind == 0) return seqm(*k->seq, k->idx, pos, k->next);
+    if (k->kind == 1) {
+      const RNode& g = re.n[k->node];
+      int sv = caps[2 * g.grp + 1];
+      caps[2 * g.grp + 1] = pos;
+      if (cont(k->next, pos)) return true;
+      caps[2 * g.grp + 1] = sv;
+      return false;
+    }
+    // group repeat: one more iteration done
+    if (pos == k->start && k->count > re.n[k->node].min) return false;  // empty loop
+    return grp(k->node, k->count, pos, k->next);
+  }
+  bool grp(int ni, int count, int pos, const RCont* next) {  // count iterations done so far
+    const RNode& g = re.n[ni];
+    if (++steps > 20000 || ++depth > 60) { fail = true; depth--; return false; }
+    bool r = false;
+    auto tryMore = [&]() {
+      if (count >= g.max) return false;
+      RCont rep{2, nullptr, 0, ni, count + 1, pos, next};
+      RCont end{1, nullptr, 0, ni, 0, 0, &rep};
+      int ss = g.grp >= 0 ? caps[2 * g.grp] : 0;
+      if (g.grp >= 0) caps[2 * g.grp] = pos;
+      for (auto& a : g.alts) {
+        if (seqm(a, 0, pos, g.grp >= 0 ? &end : &rep)) return true;
+        if (fail) break;
+      }
+      if (g.grp >= 0) caps[2 * g.grp] = ss;
+      return false;
+    };
+    if (g.lazy) {
+      r = (count >= g.min && cont(next, pos)) || (!fail && tryMore());
+    } else {
+      r = tryMore() || (!fail && count >= g.min && cont(next, pos));
+    }
+    depth--;
+    return r;
+  }
+  bool seqm(const std::vector<int16_t>& sq, int i, int pos, const RCont* next) {
+    if (fail) return false;
+    if (i >= (int)sq.size()) return cont(next, pos);
+    const RNode& nd = re.n[sq[i]];
+    RCont after{0, &sq, i + 1, 0, 0, 0, next};
+    switch (nd.t) {
+      case 3: if (pos == 0 || (re.multi && s[pos - 1] == '\n')) return seqm(sq, i + 1, pos, next); return false;
+      case 4: if (pos == len || (re.multi && s[pos] == '\n') || (pos == len - 1 && s[pos] == '\n')) return seqm(sq, i + 1, pos, next); return false;
+      case 5: case 6: {
+        bool a = pos > 0 && isWord(s[pos - 1]), b = pos < len && isWord(s[pos]);
+        if ((a != b) == (nd.t == 5)) return seqm(sq, i + 1, pos, next);
+        return false;
+      }
+      case 7: return grp(sq[i], 0, pos, &after);
+    }
+    // single character nodes: count greedily, then back off
+    if (++steps > 20000) { fail = true; return false; }
+    int ends[64];
+    int cnt = 0, p = pos;
+    ends[0] = pos;
+    std::vector<int> more;
+    while (cnt < nd.max) {
+      int w = one(nd, p);
+      if (w < 0) break;
+      p += w;
+      cnt++;
+      if (cnt < 64) ends[cnt] = p; else more.push_back(p);
+      if (nd.lazy && cnt >= nd.min) break;
+    }
+    if (cnt < nd.min) return false;
+    auto at = [&](int c) { return c < 64 ? ends[c] : more[c - 64]; };
+    if (nd.lazy) {
+      int c = cnt;
+      for (;;) {
+        if (seqm(sq, i + 1, at(c), next)) return true;
+        if (fail || c >= nd.max) return false;
+        int w = one(nd, at(c));
+        if (w < 0) return false;
+        c++;
+        if (c < 64) ends[c] = at(c - 1) + w; else more.push_back(at(c - 1) + w);
+      }
+    }
+    for (int c = cnt; c >= nd.min; c--) {
+      if (seqm(sq, i + 1, at(c), next)) return true;
+      if (fail) return false;
+    }
+    return false;
+  }
+  bool at(int pos) {
+    for (int i = 0; i < 2 * 20; i++) caps[i] = -1;
+    caps[0] = pos;
+    steps = 0;
+    depth = 0;
+    const RNode& root = re.n[re.top[0]];
+    RCont end{1, nullptr, 0, re.top[0], 0, 0, nullptr};
+    (void)end;
+    for (auto& a : root.alts) {
+      if (seqm(a, 0, pos, nullptr)) return true;
+      if (fail) return false;
+    }
+    return false;
+  }
+};
+
+static int reFlags(const Value* a) { return a && isNum(*a) ? asI(*a) : 0; }
+// mode: 0 match 1 search 2 fullmatch. Returns a match object or None.
+static bool reCompile(LpyVM& vm, const String& pat, int flags, Regex& re) {
+  if (!re.compile(pat, flags)) { lfail(vm, F("re.error"), re.err); return false; }
+  if (re.ngroups >= 19) { lfail(vm, F("re.error"), F("too many groups")); return false; }
+  return true;
+}
+static Value mkMatch(const RMatch& m, const String& s, const Regex& re) {
+  InstObj* in = new InstObj();
+  Value v = mkObj(T_INST, in);
+  in->native = 2;
+  in->ns = s;
+  for (int i = 0; i <= re.ngroups; i++) { in->nat.push_back(m.caps[2 * i]); in->nat.push_back(m.caps[2 * i + 1]); }
+  for (int i = 0; i < re.ngroups && i < (int)re.names.size(); i++)
+    if (re.names[i].length() && gVM) in->a.set(rtName(*gVM, re.names[i]), mkInt(i + 1));
+  return v;
+}
+static Value reFind(LpyVM& vm, const Regex& re, const String& s, int mode, int from = 0) {
+  RMatch m(re, s.c_str(), s.length());
+  for (int pos = from; pos <= (int)s.length(); pos++) {
+    if (m.at(pos) && (mode != 2 || m.caps[1] == (int)s.length())) return mkMatch(m, s, re);
+    if (m.fail) { lfail(vm, F("re.error"), F("pattern too complex")); return Value(); }
+    if (mode != 1) break;
+    while (pos + 1 < (int)s.length() && (s[pos + 1] & 0xC0) == 0x80) pos++;
+  }
+  return Value();
+}
+static Value matchGroup(LpyVM& vm, InstObj* m, const Value& g) {
+  int i = 0;
+  if (g.t == T_STR) {
+    int id = nameFind(vm, SSTR(g).c_str());
+    Value* p = id >= 0 ? m->a.find(id) : nullptr;
+    if (!p) { lfail(vm, F("IndexError"), F("no such group")); return Value(); }
+    i = p->u.i;
+  } else i = asI(g);
+  if (i < 0 || 2 * i + 1 >= (int)m->nat.size()) { lfail(vm, F("IndexError"), F("no such group")); return Value(); }
+  if (m->nat[2 * i] < 0) return Value();
+  return mkStr(m->ns.substring(m->nat[2 * i], m->nat[2 * i + 1]));
+}
+// re.sub replacement: \1 \g<1> \g<name>, or a function of the match
+static bool reExpand(LpyVM& vm, const Value& repl, const Value& mv, String& out) {
+  if (repl.t != T_STR) {
+    Value r, m = mv;
+    if (!callValue(vm, repl, &m, 1, r)) return false;
+    out += toStr(r);
+    return true;
+  }
+  const String& t = SSTR(repl);
+  InstObj* m = INST(mv);
+  for (unsigned i = 0; i < t.length(); i++) {
+    char c = t[i];
+    if (c == '\\' && i + 1 < t.length()) {
+      char x = t[++i];
+      if (isdigit((unsigned char)x)) { out += toStr(matchGroup(vm, m, mkInt(x - '0'))); continue; }
+      if (x == 'g' && i + 1 < t.length() && t[i + 1] == '<') {
+        int e = t.indexOf('>', i);
+        String nm = t.substring(i + 2, e);
+        i = e;
+        out += toStr(matchGroup(vm, m, isdigit((unsigned char)nm[0]) ? mkInt(nm.toInt()) : mkStr(nm)));
+        continue;
+      }
+      out += x == 'n' ? '\n' : x == 't' ? '\t' : x;
+      continue;
+    }
+    out += c;
+  }
+  return !vm.err;
+}
+// shared by re.* functions and compiled pattern methods
+static void reCall(LpyVM& vm, int which, const String& pat, int flags, Value* a, int n, const KwArgs& kw, Value& r) {
+  Regex re;
+  if (!reCompile(vm, pat, flags, re)) return;
+  if (which == M_match || which == M_search || which == M_fullmatch) {
+    if (n < 1) { TYPEERR(F("missing string")); return; }
+    r = reFind(vm, re, toStr(a[0]), which == M_match ? 0 : which == M_search ? 1 : 2);
+    return;
+  }
+  if (which == M_findall) {
+    if (n < 1) { TYPEERR(F("missing string")); return; }
+    String s = toStr(a[0]);
+    std::vector<Value> out;
+    int pos = 0;
+    while (pos <= (int)s.length() && out.size() < 1000) {
+      Value m = reFind(vm, re, s, 1, pos);
+      if (m.t != T_INST) break;
+      InstObj* mi = INST(m);
+      if (re.ngroups == 0) out.push_back(mkStr(s.substring(mi->nat[0], mi->nat[1])));
+      else if (re.ngroups == 1) out.push_back(matchGroup(vm, mi, mkInt(1)));
+      else {
+        std::vector<Value> g;
+        for (int i = 1; i <= re.ngroups; i++) { Value x = matchGroup(vm, mi, mkInt(i)); g.push_back(x.t == T_NONE ? mkStr(String()) : x); }
+        out.push_back(listFrom(std::move(g), true));
+      }
+      pos = mi->nat[1] > mi->nat[0] ? mi->nat[1] : mi->nat[1] + 1;
+    }
+    r = listFrom(std::move(out));
+    return;
+  }
+  if (which == M_sub) {
+    if (n < 2) { TYPEERR(F("sub() needs repl and string")); return; }
+    String s = toStr(a[1]), out;
+    const Value* cv = kw.get("count");
+    int count = n > 2 ? asI(a[2]) : cv ? asI(*cv) : 0, done = 0, pos = 0, last = 0;
+    while (pos <= (int)s.length() && (!count || done < count)) {
+      Value m = reFind(vm, re, s, 1, pos);
+      if (m.t != T_INST) break;
+      InstObj* mi = INST(m);
+      out += s.substring(last, mi->nat[0]);
+      if (!reExpand(vm, a[0], m, out)) return;
+      last = mi->nat[1];
+      pos = mi->nat[1] > mi->nat[0] ? mi->nat[1] : mi->nat[1] + 1;
+      if (mi->nat[1] == mi->nat[0] && mi->nat[0] < (int)s.length()) { out += s[mi->nat[0]]; last++; }
+      done++;
+    }
+    if (last < (int)s.length()) out += s.substring(last);
+    r = mkStr(out);
+    return;
+  }
+  if (which == M_split) {
+    if (n < 1) { TYPEERR(F("missing string")); return; }
+    String s = toStr(a[0]);
+    const Value* mv = kw.get("maxsplit");
+    int maxs = n > 1 ? asI(a[1]) : mv ? asI(*mv) : 0, done = 0, pos = 0, last = 0;
+    std::vector<Value> out;
+    while (pos < (int)s.length() && (!maxs || done < maxs)) {
+      Value m = reFind(vm, re, s, 1, pos);
+      if (m.t != T_INST) break;
+      InstObj* mi = INST(m);
+      if (mi->nat[1] == mi->nat[0]) { pos = mi->nat[0] + 1; continue; }
+      out.push_back(mkStr(s.substring(last, mi->nat[0])));
+      for (int i = 1; i <= re.ngroups; i++) out.push_back(matchGroup(vm, mi, mkInt(i)));
+      last = pos = mi->nat[1];
+      done++;
+    }
+    out.push_back(mkStr(s.substring(last)));
+    r = listFrom(std::move(out));
+    return;
+  }
+  lfail(vm, F("AttributeError"), F("unknown regex method"));
+}
+
+// ============================================================ base64
+static const char B64[] PROGMEM = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+static String b64enc(const String& in) {
+  String o;
+  unsigned i = 0;
+  while (i < in.length()) {
+    uint32_t v = (uint8_t)in[i] << 16;
+    int n = 1;
+    if (i + 1 < in.length()) { v |= (uint8_t)in[i + 1] << 8; n++; }
+    if (i + 2 < in.length()) { v |= (uint8_t)in[i + 2]; n++; }
+    for (int k = 0; k < 4; k++) o += k <= n ? (char)pgm_read_byte(B64 + ((v >> (18 - 6 * k)) & 63)) : '=';
+    i += 3;
+  }
+  return o;
+}
+static String b64dec(const String& in) {
+  String o;
+  uint32_t v = 0;
+  int bits = 0;
+  for (unsigned i = 0; i < in.length(); i++) {
+    char c = in[i];
+    int d = c >= 'A' && c <= 'Z' ? c - 'A' : c >= 'a' && c <= 'z' ? c - 'a' + 26 : c >= '0' && c <= '9' ? c - '0' + 52
+          : c == '+' || c == '-' ? 62 : c == '/' || c == '_' ? 63 : -1;
+    if (d < 0) continue;
+    v = (v << 6) | d;
+    bits += 6;
+    if (bits >= 8) { bits -= 8; o += (char)((v >> bits) & 0xFF); }
+  }
+  return o;
+}
+
+// ============================================================ requests
+#if LC_WITH_WGET
+int netHttp(const String& method, const String& url, const String& body, const String& headers, int& code, String& resp, String& err);
+#endif
+static void httpCall(LpyVM& vm, const char* method, Value* a, int n, const KwArgs& kw, Value& r) {
+#if LC_WITH_WGET
+  if (n < 1) { TYPEERR(F("missing url")); return; }
+  String body, hdr;
+  const Value* d = n > 1 ? &a[1] : kw.get("data");
+  const Value* j = kw.get("json");
+  const Value* h = kw.get("headers");
+  if (j) { jsonDump(vm, body, *j, -1, 0); hdr += F("Content-Type: application/json\n"); }
+  else if (d && d->t == T_DICT) {
+    for (size_t i = 0; i < DCT(*d)->k.size(); i++) {
+      if (i) body += '&';
+      body += toStr(DCT(*d)->k[i]) + '=' + toStr(DCT(*d)->v[i]);
+    }
+    hdr += F("Content-Type: application/x-www-form-urlencoded\n");
+  } else if (d && d->t != T_NONE) body = toStr(*d);
+  if (h && h->t == T_DICT)
+    for (size_t i = 0; i < DCT(*h)->k.size(); i++) hdr += toStr(DCT(*h)->k[i]) + ": " + toStr(DCT(*h)->v[i]) + '\n';
+  if (vm.err) return;
+  int code = 0;
+  String resp, err;
+  if (netHttp(method, toStr(a[0]), body, hdr, code, resp, err) != 0) { lfail(vm, F("OSError"), err); return; }
+  InstObj* in = new InstObj();
+  r = mkObj(T_INST, in);
+  in->native = 1;
+  in->a.set(rtName(vm, F("status_code")), mkInt(code));
+  in->a.set(rtName(vm, F("text")), mkStr(resp));
+  in->a.set(rtName(vm, F("ok")), mkBool(code >= 200 && code < 400));
+  in->a.set(rtName(vm, F("content")), mkStr(resp));
+#else
+  (void)method; (void)a; (void)n; (void)kw; (void)r;
+  lfail(vm, F("OSError"), F("http is disabled in this build"));
+#endif
+}
+
+static void sortValues(LpyVM& vm, std::vector<Value>& v, const Value* key, bool rev) {
+  if (!key || key->t == T_NONE) { insertionSort(vm, v, rev); return; }
+  std::vector<Value> pairs;  // (key, value) tuples
+  for (auto& x : v) {
+    Value k, xx = x;
+    if (!callValue(vm, *key, &xx, 1, k)) return;
+    std::vector<Value> pr;
+    pr.push_back(k);
+    pr.push_back(x);
+    pairs.push_back(listFrom(std::move(pr), true));
+  }
+  // compare only the keys (stable)
+  for (size_t i = 1; i < pairs.size() && !vm.err; i++) {
+    Value x = pairs[i];
+    size_t j = i;
+    while (j > 0) {
+      int c = cmpv(vm, LST(pairs[j - 1])->v[0], LST(x)->v[0]);
+      if (vm.err) return;
+      if (rev ? c >= 0 : c <= 0) break;
+      pairs[j] = pairs[j - 1];
+      j--;
+    }
+    pairs[j] = x;
+  }
+  for (size_t i = 0; i < v.size(); i++) v[i] = LST(pairs[i])->v[1];
+}
+
+static bool typeMatches(LpyVM& vm, const Value& x, const Value& t) {
+  if (t.t == T_LIST) { for (auto& e : LST(t)->v) if (typeMatches(vm, x, e)) return true; return false; }
+  if (t.t == T_CLASS) {
+    if (x.t != T_INST) return false;
+    Value c = INST(x)->cls;
+    for (int g = 0; c.t == T_CLASS && g < 16; g++) { if (c.u.o == t.u.o) return true; c = CLS(c)->base; }
+    return false;
+  }
+  if (t.t != T_BUILTIN) return false;
+  switch (t.u.i) {
+    case F_int: return x.t == T_INT || x.t == T_BOOL;
+    case F_float: return x.t == T_FLOAT;
+    case F_bool: return x.t == T_BOOL;
+    case F_str: return x.t == T_STR;
+    case F_list: return x.t == T_LIST && !LST(x)->tuple && !LST(x)->set;
+    case F_tuple: return x.t == T_LIST && LST(x)->tuple;
+    case F_set: case F_frozenset: return x.t == T_LIST && LST(x)->set;
+    case F_dict: case F_defaultdict: case F_counter: case F_odict: return x.t == T_DICT;
+    case F_object: return true;
+    case F_exception: {
+      if (x.t != T_INST) return false;
+      Value c = INST(x)->cls;
+      for (int g = 0; c.t == T_CLASS && g < 16; g++) c = CLS(c)->base;
+      return c.t == T_BUILTIN && c.u.i == F_exception;
+    }
+  }
+  return false;
+}
+static Value typeOf(const Value& x) {
+  switch (x.t) {
+    case T_INT: return mkTag(T_BUILTIN, F_int);
+    case T_FLOAT: return mkTag(T_BUILTIN, F_float);
+    case T_BOOL: return mkTag(T_BUILTIN, F_bool);
+    case T_STR: return mkTag(T_BUILTIN, F_str);
+    case T_LIST: return mkTag(T_BUILTIN, LST(x)->set ? F_set : LST(x)->tuple ? F_tuple : F_list);
+    case T_DICT: return mkTag(T_BUILTIN, F_dict);
+    case T_INST: if (INST(x)->cls.t == T_CLASS) return INST(x)->cls; break;
+  }
+  return mkStr(String(F("<class '")) + typeName(x) + F("'>"));
+}
+
 #define NEED(k) do { if (n < (k)) { TYPEERR(String(F("missing argument (")) + tblName(T_FUNCS, id) + ")"); return; } } while (0)
 
 static void callBuiltin(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Value& r) {
@@ -1970,6 +3290,8 @@ static void callBuiltin(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Va
       else if (a[0].t == T_LIST) r = mkInt(LST(a[0])->v.size());
       else if (a[0].t == T_DICT) r = mkInt(DCT(a[0])->k.size());
       else if (a[0].t == T_RANGE) r = mkInt(rangeLen((RangeObj*)a[0].u.o));
+      else if (a[0].t == T_INST && dunder(vm, a[0], "__len__", nullptr, 0, r)) return;
+      else if (a[0].t == T_INST && INST(a[0])->cls.t == T_CLASS && !CLS(INST(a[0])->cls)->fields.empty()) r = mkInt(CLS(INST(a[0])->cls)->fields.size());
       else TYPEERR(String(F("object of type '")) + typeName(a[0]) + F("' has no len()"));
       return;
     case F_str: r = mkStr(n ? toStr(a[0]) : String()); return;
@@ -2021,10 +3343,19 @@ static void callBuiltin(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Va
       std::vector<Value> v;
       if (n == 1) { if (!toVec(vm, a[0], v)) return; }
       else v.assign(a, a + n);
-      if (v.empty()) { VALERR(F("min()/max() arg is an empty sequence")); return; }
+      const Value* key = kw.get("key");
+      if (v.empty()) {
+        const Value* d = kw.get("default");
+        if (d) r = *d; else VALERR(F("min()/max() arg is an empty sequence"));
+        return;
+      }
+      std::vector<Value> keys;
+      if (key && key->t != T_NONE)
+        for (auto& x : v) { Value k, xx = x; if (!callValue(vm, *key, &xx, 1, k)) return; keys.push_back(k); }
+      std::vector<Value>& kv = keys.empty() ? v : keys;
       size_t best = 0;
       for (size_t i = 1; i < v.size(); i++) {
-        int c = cmpv(vm, v[i], v[best]);
+        int c = cmpv(vm, kv[i], kv[best]);
         if (vm.err) return;
         if (id == F_min ? c < 0 : c > 0) best = i;
       }
@@ -2046,24 +3377,21 @@ static void callBuiltin(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Va
       vm.inputPending = true;
       vm.signal = true;
       return;
-    case F_type: NEED(1); r = mkStr(String(F("<class '")) + typeName(a[0]) + F("'>")); return;
-    case F_list: case F_tuple: {
+    case F_type: NEED(1); r = typeOf(a[0]); return;
+    case F_list: case F_tuple: case F_deque: {
       std::vector<Value> v;
       if (n && !toVec(vm, a[0], v)) return;
       r = listFrom(std::move(v), id == F_tuple);
       return;
     }
-    case F_dict: {
+    case F_dict: case F_odict: {
       DictObj* d = newDict(r);
       if (n && a[0].t == T_DICT) { d->k = DCT(a[0])->k; d->v = DCT(a[0])->v; }
       else if (n && a[0].t == T_LIST) {
         for (auto& p : LST(a[0])->v)
           if (p.t == T_LIST && LST(p)->v.size() == 2) dictSet(d, LST(p)->v[0], LST(p)->v[1]);
       }
-      for (int i = 0; i < kw.n; i++) {
-        uint16_t nid = vm.code[kw.at + 2 * i] | (vm.code[kw.at + 2 * i + 1] << 8);
-        dictSet(d, mkStr(vm.names[nid]), kw.vals[i]);
-      }
+      for (int i = 0; i < kw.n; i++) dictSet(d, mkStr(vm.names[kw.ids[i]]), kw.vals[i]);
       return;
     }
     case F_ord: NEED(1); if (a[0].t != T_STR) { TYPEERR(F("ord() expected a character")); return; } r = mkInt(utf8Decode(SSTR(a[0]))); return;
@@ -2081,7 +3409,7 @@ static void callBuiltin(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Va
       if (!toVec(vm, a[0], v)) return;
       if (id == F_sorted) {
         const Value* rev = kw.get("reverse");
-        insertionSort(vm, v, rev && truthy(*rev));
+        sortValues(vm, v, kw.get("key"), rev && truthy(*rev));
       } else std::reverse(v.begin(), v.end());
       r = listFrom(std::move(v));
       return;
@@ -2119,6 +3447,7 @@ static void callBuiltin(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Va
       r = listFrom(std::move(out));
       return;
     }
+    case F_oct: NEED(1); r = mkStr((asI(a[0]) < 0 ? String(F("-0o")) : String(F("0o"))) + String((uint32_t)abs(asI(a[0])), OCT)); return;
     case F_hex: NEED(1); r = mkStr((asI(a[0]) < 0 ? String(F("-0x")) : String(F("0x"))) + String((uint32_t)abs(asI(a[0])), HEX)); return;
     case F_bin: NEED(1); r = mkStr((asI(a[0]) < 0 ? String(F("-0b")) : String(F("0b"))) + String((uint32_t)abs(asI(a[0])), BIN)); return;
     case F_any: case F_all: {
@@ -2256,6 +3585,356 @@ static void callBuiltin(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Va
     case F_gadc: r = mkInt(analogRead(A0)); return;
     case F_gpwm: NEED(2); analogWrite(asI(a[0]), asI(a[1])); return;
     case F_gled: NEED(1); pinMode(LED_BUILTIN, OUTPUT); digitalWrite(LED_BUILTIN, truthy(a[0]) ? LOW : HIGH); return;
+    case F_isinstance: NEED(2); r = mkBool(typeMatches(vm, a[0], a[1])); return;
+    case F_hasattr: case F_getattr: {
+      NEED(2);
+      uint16_t nm = rtName(vm, toStr(a[1]));
+      Value v;
+      bool ok = getAttr(vm, a[0], nm, v);
+      if (!ok && vm.err && vm.etype == "AttributeError" && (id == F_hasattr || n > 2)) {
+        vm.err = false;
+        vm.signal = vm.exitReq || vm.yieldReq || vm.inputPending;
+        r = id == F_hasattr ? mkBool(false) : a[2];
+        return;
+      }
+      if (ok) r = id == F_hasattr ? mkBool(true) : v;
+      return;
+    }
+    case F_setattr: {
+      NEED(3);
+      uint16_t nm = rtName(vm, toStr(a[1]));
+      if (a[0].t == T_INST && !INST(a[0])->native) INST(a[0])->a.set(nm, a[2]);
+      else if (a[0].t == T_CLASS) CLS(a[0])->a.set(nm, a[2]);
+      else lfail(vm, F("AttributeError"), F("can't set attribute"));
+      return;
+    }
+    case F_delattr: {
+      NEED(2);
+      uint16_t nm = rtName(vm, toStr(a[1]));
+      AttrMap* m = a[0].t == T_INST ? &INST(a[0])->a : a[0].t == T_CLASS ? &CLS(a[0])->a : nullptr;
+      if (m) for (size_t i = 0; i < m->k.size(); i++) if (m->k[i] == nm) { m->k.erase(m->k.begin() + i); m->v.erase(m->v.begin() + i); return; }
+      lfail(vm, F("AttributeError"), toStr(a[1]));
+      return;
+    }
+    case F_callable: {
+      NEED(1);
+      uint8_t t = a[0].t;
+      r = mkBool(t == T_FUNC || t == T_CLOS || t == T_BUILTIN || t == T_BOUND || t == T_CLASS);
+      return;
+    }
+    case F_map: case F_filter: {
+      NEED(2);
+      std::vector<Value> out;
+      if (id == F_map && n > 2) {  // map(f, a, b): pairs
+        std::vector<std::vector<Value>> cols(n - 1);
+        size_t m = 0xFFFF;
+        for (int i = 1; i < n; i++) { if (!toVec(vm, a[i], cols[i - 1])) return; m = std::min(m, cols[i - 1].size()); }
+        for (size_t k = 0; k < m; k++) {
+          Value args[8], x;
+          int na = std::min(n - 1, 8);
+          for (int i = 0; i < na; i++) args[i] = cols[i][k];
+          if (!callValue(vm, a[0], args, na, x)) return;
+          out.push_back(x);
+        }
+      } else {
+        std::vector<Value> v;
+        if (!toVec(vm, a[1], v)) return;
+        for (auto& x : v) {
+          Value y, xx = x;
+          if (id == F_filter && a[0].t == T_NONE) { if (truthy(x)) out.push_back(x); continue; }
+          if (!callValue(vm, a[0], &xx, 1, y)) return;
+          if (id == F_map) out.push_back(y); else if (truthy(y)) out.push_back(x);
+        }
+      }
+      r = listFrom(std::move(out));
+      return;
+    }
+    case F_set: case F_frozenset: {
+      Value lv;
+      ListObj* l = newList(lv);
+      l->set = true;
+      if (n) { std::vector<Value> v; if (!toVec(vm, a[0], v)) return; for (auto& x : v) setAdd(l, x); }
+      r = lv;
+      return;
+    }
+    case F_iter: NEED(1); makeIter(vm, a[0], r); return;
+    case F_next: {
+      NEED(1);
+      if (a[0].t == T_INST) {
+        if (!dunder(vm, a[0], "__next__", nullptr, 0, r) && !vm.err) TYPEERR(F("object is not an iterator"));
+        if (vm.err && vm.etype == "StopIteration" && n > 1) { vm.err = false; vm.signal = false; r = a[1]; }
+        return;
+      }
+      if (a[0].t != T_ITER) { TYPEERR(F("object is not an iterator")); return; }
+      if (!iterNext(vm, (IterObj*)a[0].u.o, r) && !vm.err) {
+        if (n > 1) r = a[1]; else lfail(vm, F("StopIteration"), String());
+      }
+      return;
+    }
+    case F_id: NEED(1); r = mkInt(isObjT(a[0].t) ? (int32_t)(intptr_t)a[0].u.o : a[0].u.i); return;
+    case F_hash: NEED(1); { String t = toRepr(a[0]); uint32_t h = 2166136261u; for (unsigned i = 0; i < t.length(); i++) { h ^= (uint8_t)t[i]; h *= 16777619u; } r = mkInt((int32_t)(h & 0x7FFFFFFF)); } return;
+    case F_format: NEED(1); r = mkStr(fmtSpec(vm, a[0], n > 1 ? toStr(a[1]) : String())); return;
+    case F_staticmethod: case F_classmethod: case F_property: {
+      NEED(1);
+      WrapObj* w = new WrapObj();
+      w->kind = id == F_staticmethod ? 1 : id == F_classmethod ? 2 : 3;
+      w->fn = a[0];
+      r = mkObj(T_WRAP, w);
+      return;
+    }
+    case F_super: {
+      if (vm.frames.empty() || vm.frames.back().defcls.t != T_CLASS || vm.frames.back().lv.empty()) {
+        lfail(vm, F("RuntimeError"), F("super(): no arguments"));
+        return;
+      }
+      Frame& f = vm.frames.back();
+      SuperObj* sp = new SuperObj();
+      sp->self = f.lv[0];
+      sp->cls = CLS(f.defcls)->base;
+      r = mkObj(T_SUPER, sp);
+      return;
+    }
+    case F_object: { InstObj* in = new InstObj(); r = mkObj(T_INST, in); return; }
+    case F_exception: r = n ? mkStr(toStr(a[0])) : mkStr(String()); return;
+    case F_asin: NEED(1); r = mkFloat(asinf(asF(a[0]))); return;
+    case F_acos: NEED(1); r = mkFloat(acosf(asF(a[0]))); return;
+    case F_atan: NEED(1); r = mkFloat(atanf(asF(a[0]))); return;
+    case F_log10: NEED(1); if (asF(a[0]) <= 0) { VALERR(F("math domain error")); return; } r = mkFloat(log10f(asF(a[0]))); return;
+    case F_log2: NEED(1); if (asF(a[0]) <= 0) { VALERR(F("math domain error")); return; } r = mkFloat(log2f(asF(a[0]))); return;
+    case F_hypot: NEED(2); r = mkFloat(hypotf(asF(a[0]), asF(a[1]))); return;
+    case F_degrees: NEED(1); r = mkFloat(asF(a[0]) * 57.2957795f); return;
+    case F_radians: NEED(1); r = mkFloat(asF(a[0]) * 0.0174532925f); return;
+    case F_isnan: NEED(1); r = mkBool(isnan(asF(a[0]))); return;
+    case F_isinf: NEED(1); r = mkBool(isinf(asF(a[0]))); return;
+    case F_trunc: NEED(1); r = mkInt((int32_t)truncf(asF(a[0]))); return;
+    case F_fmod: NEED(2); r = mkFloat(fmodf(asF(a[0]), asF(a[1]))); return;
+    case F_gcd: { NEED(2); int32_t x = abs(asI(a[0])), y = abs(asI(a[1])); while (y) { int32_t t = x % y; x = y; y = t; } r = mkInt(x); return; }
+    case F_factorial: {
+      NEED(1);
+      int32_t k = asI(a[0]);
+      if (k < 0) { VALERR(F("factorial() not defined for negative values")); return; }
+      int64_t f = 1;
+      for (int32_t i = 2; i <= k; i++) { f *= i; if (f > 2147483647LL) { r = mkFloat(tgammaf(k + 1)); return; } }
+      r = mkInt((int32_t)f);
+      return;
+    }
+    case F_isclose: {
+      NEED(2);
+      const Value* rt = kw.get("rel_tol");
+      const Value* at = kw.get("abs_tol");
+      float x = asF(a[0]), y = asF(a[1]), rel = rt ? asF(*rt) : 1e-6f, ab = at ? asF(*at) : 0;
+      r = mkBool(fabsf(x - y) <= fmaxf(rel * fmaxf(fabsf(x), fabsf(y)), ab));
+      return;
+    }
+    case F_shuffle: {
+      NEED(1);
+      if (a[0].t != T_LIST) { TYPEERR(F("shuffle needs a list")); return; }
+      auto& v = LST(a[0])->v;
+      for (int i = (int)v.size() - 1; i > 0; i--) std::swap(v[i], v[random(i + 1)]);
+      return;
+    }
+    case F_seed: randomSeed(n ? (uint32_t)asI(a[0]) : (uint32_t)micros()); return;
+    case F_randrange: {
+      NEED(1);
+      int32_t lo = n > 1 ? asI(a[0]) : 0, hi = n > 1 ? asI(a[1]) : asI(a[0]), st = n > 2 ? asI(a[2]) : 1;
+      if (st == 0 || (st > 0 ? hi <= lo : hi >= lo)) { VALERR(F("empty range for randrange()")); return; }
+      int32_t cnt = st > 0 ? (hi - lo + st - 1) / st : (lo - hi - st - 1) / (-st);
+      r = mkInt(lo + st * random(cnt));
+      return;
+    }
+    case F_sample: {
+      NEED(2);
+      std::vector<Value> v;
+      if (!toVec(vm, a[0], v)) return;
+      int k = asI(a[1]);
+      if (k < 0 || k > (int)v.size()) { VALERR(F("sample larger than population")); return; }
+      for (int i = 0; i < k; i++) std::swap(v[i], v[i + random(v.size() - i)]);
+      v.resize(k);
+      r = listFrom(std::move(v));
+      return;
+    }
+    case F_getrandbits: NEED(1); r = mkInt((int32_t)(RANDOM_REG32 & ((asI(a[0]) >= 32) ? 0x7FFFFFFF : ((1u << asI(a[0])) - 1)))); return;
+    case F_strftime: {
+      NEED(1);
+      struct tm tmv;
+      time_t t = time(nullptr);
+      localtime_r(&t, &tmv);
+      if (n > 1 && a[1].t == T_LIST && LST(a[1])->v.size() >= 6) {
+        auto& f = LST(a[1])->v;
+        tmv.tm_year = asI(f[0]) - 1900; tmv.tm_mon = asI(f[1]) - 1; tmv.tm_mday = asI(f[2]);
+        tmv.tm_hour = asI(f[3]); tmv.tm_min = asI(f[4]); tmv.tm_sec = asI(f[5]);
+        if (f.size() > 6) tmv.tm_wday = (asI(f[6]) + 1) % 7;
+      }
+      char buf[96];
+      strftime(buf, sizeof(buf), toStr(a[0]).c_str(), &tmv);
+      r = mkStr(buf);
+      return;
+    }
+    case F_mktime: {
+      NEED(1);
+      if (a[0].t != T_LIST || LST(a[0])->v.size() < 6) { TYPEERR(F("mktime needs a time tuple")); return; }
+      auto& f = LST(a[0])->v;
+      struct tm tmv = {};
+      tmv.tm_year = asI(f[0]) - 1900; tmv.tm_mon = asI(f[1]) - 1; tmv.tm_mday = asI(f[2]);
+      tmv.tm_hour = asI(f[3]); tmv.tm_min = asI(f[4]); tmv.tm_sec = asI(f[5]);
+      tmv.tm_isdst = -1;
+      r = mkInt((int32_t)mktime(&tmv));
+      return;
+    }
+    case F_pjoin: {
+      NEED(1);
+      String p = toStr(a[0]);
+      for (int i = 1; i < n; i++) {
+        String q = toStr(a[i]);
+        if (q.startsWith("/")) p = q;
+        else if (!p.length() || p.endsWith("/")) p += q;
+        else p += "/" + q;
+      }
+      r = mkStr(p);
+      return;
+    }
+    case F_pexists: NEED(1); { String p = resolvePath(vm, a[0]); r = mkBool(LittleFS.exists(p) || fsIsDir(p)); } return;
+    case F_pisdir: NEED(1); r = mkBool(fsIsDir(resolvePath(vm, a[0]))); return;
+    case F_pisfile: NEED(1); { String p = resolvePath(vm, a[0]); r = mkBool(LittleFS.exists(p) && !fsIsDir(p)); } return;
+    case F_pbasename: NEED(1); { String p = toStr(a[0]); int k = p.lastIndexOf('/'); r = mkStr(p.substring(k + 1)); } return;
+    case F_pdirname: NEED(1); { String p = toStr(a[0]); int k = p.lastIndexOf('/'); r = mkStr(k < 0 ? String() : k == 0 ? String("/") : p.substring(0, k)); } return;
+    case F_psplit: case F_psplitext: {
+      NEED(1);
+      String p = toStr(a[0]);
+      int k;
+      if (id == F_psplit) k = p.lastIndexOf('/');
+      else { k = p.lastIndexOf('.'); int sl = p.lastIndexOf('/'); if (k <= sl + 1) k = -1; }
+      std::vector<Value> v;
+      if (id == F_psplit) { v.push_back(mkStr(k < 0 ? String() : k == 0 ? String("/") : p.substring(0, k))); v.push_back(mkStr(p.substring(k + 1))); }
+      else { v.push_back(mkStr(k < 0 ? p : p.substring(0, k))); v.push_back(mkStr(k < 0 ? String() : p.substring(k))); }
+      r = listFrom(std::move(v), true);
+      return;
+    }
+    case F_pgetsize: case F_stat: {
+      NEED(1);
+      String p = resolvePath(vm, a[0]);
+      if (!LittleFS.exists(p)) { lfail(vm, F("FileNotFoundError"), p); return; }
+      File f = LittleFS.open(p, "r");
+      int32_t sz = f ? f.size() : 0;
+      if (f) f.close();
+      if (id == F_pgetsize) { r = mkInt(sz); return; }
+      std::vector<Value> v;  // st_mode .. st_size (index 6) like MicroPython
+      v.push_back(mkInt(fsIsDir(p) ? 0x4000 : 0x8000));
+      for (int i = 0; i < 5; i++) v.push_back(mkInt(0));
+      v.push_back(mkInt(sz));
+      for (int i = 0; i < 3; i++) v.push_back(mkInt(0));
+      r = listFrom(std::move(v), true);
+      return;
+    }
+    case F_rmdir: NEED(1); { String p = resolvePath(vm, a[0]); if (!fsIsDir(p) || !LittleFS.rmdir(p)) lfail(vm, F("OSError"), F("cannot remove directory")); } return;
+    case F_chdir: {
+      NEED(1);
+      String p = resolvePath(vm, a[0]);
+      if (!fsIsDir(p)) { lfail(vm, F("FileNotFoundError"), p); return; }
+      vm.ctx->cwd = p;
+      return;
+    }
+    case F_uname: {
+      std::vector<Value> v;
+      v.push_back(mkStr(F("esp8266")));
+      v.push_back(mkStr(shellHostname()));
+      v.push_back(mkStr(F(LC_VERSION)));
+      v.push_back(mkStr(F(LC_NAME " " LC_VERSION)));
+      v.push_back(mkStr(F("xtensa-lx106")));
+      r = listFrom(std::move(v), true);
+      return;
+    }
+    case F_jdumps: case F_jdump: {
+      NEED(id == F_jdump ? 2 : 1);
+      const Value* ind = kw.get("indent");
+      String o;
+      jsonDump(vm, o, a[0], ind && ind->t != T_NONE ? asI(*ind) : -1, 0);
+      if (vm.err) return;
+      if (id == F_jdumps) { r = mkStr(o); return; }
+      if (a[1].t != T_FILE) { TYPEERR(F("json.dump needs a file")); return; }
+      Value s = mkStr(o);
+      callMethod(vm, a[1], rtName(vm, F("write")), &s, 1, kw, r);
+      r = Value();
+      return;
+    }
+    case F_jloads: case F_jload: {
+      NEED(1);
+      String src = a[0].t == T_FILE ? fsReadFile(((FileObj*)a[0].u.o)->path) : toStr(a[0]);
+      jsonLoads(vm, src, r);
+      return;
+    }
+    case F_rmatch: case F_rsearch: case F_rfullmatch: case F_rfindall: case F_rsub: case F_rsplit: {
+      NEED(2);
+      static const int8_t W[] = {M_match, M_search, M_fullmatch, M_findall, M_sub, M_split};
+      int which = W[id - F_rmatch];
+      int fl = reFlags(kw.get("flags"));
+      if (which == M_sub) { if (n > 4) fl = asI(a[4]); reCall(vm, which, toStr(a[0]), fl, a + 1, n - 1, kw, r); }
+      else { if (n > 2 && which != M_split) fl = asI(a[2]); if (n > 3 && which == M_split) fl = asI(a[3]); reCall(vm, which, toStr(a[0]), fl, a + 1, std::min(n - 1, which == M_split ? 2 : 1), kw, r); }
+      return;
+    }
+    case F_rcompile: {
+      NEED(1);
+      Regex re;
+      int fl = n > 1 ? asI(a[1]) : reFlags(kw.get("flags"));
+      if (!reCompile(vm, toStr(a[0]), fl, re)) return;
+      InstObj* in = new InstObj();
+      r = mkObj(T_INST, in);
+      in->native = 3;
+      in->ns = toStr(a[0]);
+      in->nat.push_back(fl);
+      return;
+    }
+    case F_rescape: {
+      NEED(1);
+      String t = toStr(a[0]), o;
+      for (unsigned i = 0; i < t.length(); i++) { if (strchr(".^$*+?{}[]\\|()", t[i])) o += '\\'; o += t[i]; }
+      r = mkStr(o);
+      return;
+    }
+    case F_defaultdict: {
+      DictObj* d = newDict(r);
+      if (n) d->dflt = a[0];
+      return;
+    }
+    case F_counter: {
+      DictObj* d = newDict(r);
+      d->dflt = mkInt(0);
+      if (n) {
+        if (a[0].t == T_DICT) { d->k = DCT(a[0])->k; d->v = DCT(a[0])->v; return; }
+        std::vector<Value> v;
+        if (!toVec(vm, a[0], v)) return;
+        for (auto& x : v) {
+          int i = dictFind(d, x);
+          if (i < 0) { d->k.push_back(x); d->v.push_back(mkInt(1)); } else d->v[i] = mkInt(d->v[i].u.i + 1);
+        }
+      }
+      return;
+    }
+    case F_namedtuple: {
+      NEED(2);
+      ClassObj* c = new ClassObj();
+      Value cv = mkObj(T_CLASS, c);
+      c->name = rtName(vm, toStr(a[0]));
+      std::vector<Value> fv;
+      if (a[1].t == T_STR) {
+        String f = SSTR(a[1]);
+        f.replace(",", " ");
+        Value fs = mkStr(f), parts;
+        callMethod(vm, fs, rtName(vm, F("split")), nullptr, 0, kw, parts);
+        if (parts.t == T_LIST) fv = LST(parts)->v;
+      } else if (!toVec(vm, a[1], fv)) return;
+      for (auto& x : fv) c->fields.push_back(rtName(vm, toStr(x)));
+      r = cv;
+      return;
+    }
+    case F_b64enc: NEED(1); r = mkStr(b64enc(toStr(a[0]))); return;
+    case F_b64dec: NEED(1); r = mkStr(b64dec(toStr(a[0]))); return;
+    case F_rqget: httpCall(vm, "GET", a, n, kw, r); return;
+    case F_rqpost: httpCall(vm, "POST", a, n, kw, r); return;
+    case F_rqput: httpCall(vm, "PUT", a, n, kw, r); return;
+    case F_rqdelete: httpCall(vm, "DELETE", a, n, kw, r); return;
+    case F_freemem: r = mkInt(ESP.getFreeHeap()); return;
+    case F_gccollect: return;
   }
   TYPEERR(F("not callable"));
 }
@@ -2277,13 +3956,38 @@ static Value moduleConst(LpyVM& vm, int c) {
     case C_high: return mkInt(1);
     case C_low: return mkInt(0);
     case C_led: return mkInt(LED_BUILTIN);
+    case C_inf: return mkFloat(INFINITY);
+    case C_nan: return mkFloat(NAN);
+    case C_tau: return mkFloat(6.28318531f);
+    case C_version: return mkStr(String(F("3.4.0 (lpy, " LC_NAME " " LC_VERSION ")")));
+    case C_maxsize: return mkInt(0x7FFFFFFF);
+    case C_impl: return mkStr(F("lpy"));
+    case C_sep: case C_psep: return mkStr(F("/"));
+    case C_reI: case C_reIC: return mkInt(2);
+    case C_reM: case C_reMULTI: return mkInt(8);
+    case C_letters: return mkStr(F("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"));
+    case C_lower: return mkStr(F("abcdefghijklmnopqrstuvwxyz"));
+    case C_upper: return mkStr(F("ABCDEFGHIJKLMNOPQRSTUVWXYZ"));
+    case C_digits: return mkStr(F("0123456789"));
+    case C_hexdigits: return mkStr(F("0123456789abcdefABCDEF"));
+    case C_punct: return mkStr(F("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"));
+    case C_ws: return mkStr(F(" \t\n\r\x0b\x0c"));
+    case C_printable: return mkStr(F("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~ \t\n\r\x0b\x0c"));
+    case C_versioninfo: { std::vector<Value> v; v.push_back(mkInt(3)); v.push_back(mkInt(4)); v.push_back(mkInt(0)); return listFrom(std::move(v), true); }
   }
   return Value();
 }
 
 // module attribute: returns builtin function or constant
 static bool moduleAttr(LpyVM& vm, int mod, uint16_t nm, Value& r) {
+  if (mod >= 1000) {  // a user module: its names live in the globals
+    if (vm.globals[nm].t != T_UNDEF) { r = vm.globals[nm]; return true; }
+    lfail(vm, F("AttributeError"), String(F("module '")) + vm.names[mod - 1000] + F("' has no attribute '") + vm.names[nm] + "'");
+    return false;
+  }
   String key = tblName(T_MODS, mod) + '.' + vm.names[nm];
+  int sub = tblFind(T_MODS, key.c_str());
+  if (sub >= 0) { r = mkTag(T_MODULE, sub); return true; }
   int f = tblFind(T_FUNCS, key.c_str());
   if (f >= 0) { r = mkTag(T_BUILTIN, f); return true; }
   int c = tblFind(T_CONSTS, key.c_str());
@@ -2296,9 +4000,129 @@ static void callMethod(LpyVM& vm, Value& o, uint16_t nm, Value* a, int n, const 
   int8_t& mc = vm.mcache[nm];
   if (mc == -2) mc = tblFind(T_METHS, vm.names[nm].c_str());
   int m = mc;
-  if (o.t == T_LIST) {
+  if (o.t == T_LIST && LST(o)->set) {
+    ListObj* l = LST(o);
+    switch (m) {
+      case M_add: if (n != 1) break; setAdd(l, a[0]); return;
+      case M_discard: case M_remove: {
+        if (n != 1) break;
+        for (size_t i = 0; i < l->v.size(); i++) if (eqv(l->v[i], a[0])) { l->v.erase(l->v.begin() + i); return; }
+        if (m == M_remove) lfail(vm, F("KeyError"), toRepr(a[0]));
+        return;
+      }
+      case M_pop:
+        if (l->v.empty()) { lfail(vm, F("KeyError"), F("pop from an empty set")); return; }
+        r = l->v.back(); l->v.pop_back(); return;
+      case M_clear: l->v.clear(); return;
+      case M_copy: { ListObj* c = newList(r); c->set = true; c->v = l->v; return; }
+      case M_update: case M_union: {
+        ListObj* dst = l;
+        if (m == M_union) { dst = newList(r); dst->set = true; dst->v = l->v; }
+        for (int k = 0; k < n; k++) {
+          std::vector<Value> e;
+          if (!toVec(vm, a[k], e)) return;
+          for (auto& x : e) setAdd(dst, x);
+        }
+        return;
+      }
+      case M_intersection: case M_difference: case M_symdiff: {
+        ListObj* dst = newList(r);
+        dst->set = true;
+        dst->v = l->v;
+        for (int k = 0; k < n; k++) {
+          std::vector<Value> e;
+          if (!toVec(vm, a[k], e)) return;
+          ListObj tmp;
+          tmp.v = e;
+          std::vector<Value> out;
+          if (m == M_symdiff) {
+            for (auto& x : dst->v) if (!setHas(&tmp, x)) out.push_back(x);
+            for (auto& x : e) if (!setHas(dst, x) && !setHas_vec(out, x)) out.push_back(x);
+          } else {
+            for (auto& x : dst->v) if (setHas(&tmp, x) == (m == M_intersection)) out.push_back(x);
+          }
+          dst->v = out;
+          tmp.v.clear();
+        }
+        return;
+      }
+      case M_issubset: case M_issuperset: case M_isdisjoint: {
+        if (n != 1) break;
+        std::vector<Value> e;
+        if (!toVec(vm, a[0], e)) return;
+        ListObj tmp;
+        tmp.v = e;
+        bool ok = true;
+        if (m == M_issubset) { for (auto& x : l->v) if (!setHas(&tmp, x)) { ok = false; break; } }
+        else if (m == M_issuperset) { for (auto& x : e) if (!setHas(l, x)) { ok = false; break; } }
+        else { for (auto& x : e) if (setHas(l, x)) { ok = false; break; } }
+        r = mkBool(ok);
+        return;
+      }
+    }
+  } else if (o.t == T_INST) {
+    InstObj* in = INST(o);
+    if (in->native == 1) {
+      Value* t = in->a.find(rtName(vm, F("text")));
+      if (m == M_json) { if (t) jsonLoads(vm, toStr(*t), r); return; }
+      if (m == M_close) return;
+    } else if (in->native == 2) {
+      int ng = in->nat.size() / 2 - 1;
+      switch (m) {
+        case M_group: {
+          if (n <= 1) { r = matchGroup(vm, in, n ? a[0] : mkInt(0)); return; }
+          std::vector<Value> g;
+          for (int k = 0; k < n; k++) g.push_back(matchGroup(vm, in, a[k]));
+          r = listFrom(std::move(g), true);
+          return;
+        }
+        case M_groups: {
+          std::vector<Value> g;
+          for (int k = 1; k <= ng; k++) { Value x = matchGroup(vm, in, mkInt(k)); g.push_back(x.t == T_NONE && n ? a[0] : x); }
+          r = listFrom(std::move(g), true);
+          return;
+        }
+        case M_start: case M_end: case M_span: {
+          int k = n ? asI(a[0]) : 0;
+          if (n && a[0].t == T_STR) { Value* p = in->a.find(nameFind(vm, SSTR(a[0]).c_str()) < 0 ? 0 : nameFind(vm, SSTR(a[0]).c_str())); k = p ? p->u.i : -1; }
+          if (k < 0 || k > ng) { lfail(vm, F("IndexError"), F("no such group")); return; }
+          int st = in->nat[2 * k], en = in->nat[2 * k + 1];
+          if (m == M_start) r = mkInt(st);
+          else if (m == M_end) r = mkInt(en);
+          else { std::vector<Value> g; g.push_back(mkInt(st)); g.push_back(mkInt(en)); r = listFrom(std::move(g), true); }
+          return;
+        }
+        case M_groupdict: {
+          DictObj* d = newDict(r);
+          for (size_t k = 0; k < in->a.k.size(); k++) dictSet(d, mkStr(vm.names[in->a.k[k]]), matchGroup(vm, in, in->a.v[k]));
+          return;
+        }
+      }
+    } else if (in->native == 3) {
+      if (m == M_match || m == M_search || m == M_fullmatch || m == M_findall || m == M_sub || m == M_split) {
+        reCall(vm, m, in->ns, in->nat.empty() ? 0 : in->nat[0], a, n, kw, r);
+        return;
+      }
+    } else if (m == M_asdict && in->cls.t == T_CLASS) {
+      DictObj* d = newDict(r);
+      for (auto f : CLS(in->cls)->fields) { Value* p = in->a.find(f); dictSet(d, mkStr(vm.names[f]), p ? *p : Value()); }
+      return;
+    }
+  } else if (o.t == T_LIST) {
     std::vector<Value>& v = LST(o)->v;
     switch (m) {
+      case M_appendleft: if (n != 1) break; v.insert(v.begin(), a[0]); return;
+      case M_popleft:
+        if (v.empty()) { lfail(vm, F("IndexError"), F("pop from an empty deque")); return; }
+        r = v.front(); v.erase(v.begin()); return;
+      case M_extendleft: { if (n != 1) break; std::vector<Value> e; if (!toVec(vm, a[0], e)) return; for (auto& x : e) v.insert(v.begin(), x); return; }
+      case M_rotate: {
+        if (v.empty()) return;
+        int k = n ? asI(a[0]) : 1, len = v.size();
+        k = ((k % len) + len) % len;
+        std::rotate(v.begin(), v.begin() + (len - k), v.end());
+        return;
+      }
       case M_append: if (n != 1) break; v.push_back(a[0]); return;
       case M_extend: { if (n != 1) break; std::vector<Value> e; if (!toVec(vm, a[0], e)) return; v.insert(v.end(), e.begin(), e.end()); return; }
       case M_insert: {
@@ -2328,7 +4152,7 @@ static void callMethod(LpyVM& vm, Value& o, uint16_t nm, Value* a, int n, const 
         return;
       }
       case M_count: { if (n < 1) break; int c = 0; for (auto& x : v) if (eqv(x, a[0])) c++; r = mkInt(c); return; }
-      case M_sort: { const Value* rev = kw.get("reverse"); insertionSort(vm, v, rev && truthy(*rev)); return; }
+      case M_sort: { const Value* rev = kw.get("reverse"); sortValues(vm, v, kw.get("key"), rev && truthy(*rev)); return; }
       case M_reverse: std::reverse(v.begin(), v.end()); return;
       case M_clear: v.clear(); return;
       case M_copy: { std::vector<Value> c = v; r = listFrom(std::move(c)); return; }
@@ -2363,7 +4187,69 @@ static void callMethod(LpyVM& vm, Value& o, uint16_t nm, Value* a, int n, const 
       }
       case M_update:
         if (n && a[0].t == T_DICT) for (size_t i = 0; i < DCT(a[0])->k.size(); i++) dictSet(d, DCT(a[0])->k[i], DCT(a[0])->v[i]);
+        else if (n) {
+          std::vector<Value> e;
+          if (!toVec(vm, a[0], e)) return;
+          for (auto& x : e) {
+            if (x.t != T_LIST || LST(x)->v.size() != 2) { VALERR(F("dictionary update sequence element has wrong length")); return; }
+            dictSet(d, LST(x)->v[0], LST(x)->v[1]);
+          }
+        }
+        for (int k = 0; k < kw.n; k++) dictSet(d, mkStr(vm.names[kw.ids[k]]), kw.vals[k]);
         return;
+      case M_setdefault: {
+        if (n < 1) break;
+        int i = dictFind(d, a[0]);
+        if (i >= 0) { r = d->v[i]; return; }
+        r = n > 1 ? a[1] : Value();
+        dictSet(d, a[0], r);
+        return;
+      }
+      case M_popitem: {
+        if (d->k.empty()) { lfail(vm, F("KeyError"), F("popitem(): dictionary is empty")); return; }
+        std::vector<Value> p;
+        p.push_back(d->k.back());
+        p.push_back(d->v.back());
+        d->k.pop_back();
+        d->v.pop_back();
+        r = listFrom(std::move(p), true);
+        return;
+      }
+      case M_most_common: case M_elements: {
+        std::vector<Value> out;
+        if (m == M_elements) {
+          for (size_t i = 0; i < d->k.size(); i++) for (int c = 0; c < asI(d->v[i]) && out.size() < 5000; c++) out.push_back(d->k[i]);
+          r = listFrom(std::move(out));
+          return;
+        }
+        for (size_t i = 0; i < d->k.size(); i++) {
+          std::vector<Value> p;
+          p.push_back(d->k[i]);
+          p.push_back(d->v[i]);
+          Value t = listFrom(std::move(p), true);
+          size_t j = out.size();
+          out.push_back(t);
+          while (j > 0) {
+            int c = cmpv(vm, LST(out[j - 1])->v[1], LST(t)->v[1]);
+            if (vm.err) return;
+            if (c >= 0) break;
+            out[j] = out[j - 1];
+            j--;
+          }
+          out[j] = t;
+        }
+        if (n && a[0].t != T_NONE && (size_t)asI(a[0]) < out.size()) out.resize(asI(a[0]) < 0 ? 0 : asI(a[0]));
+        r = listFrom(std::move(out));
+        return;
+      }
+      case M_fromkeys: {
+        if (n < 1) break;
+        std::vector<Value> e;
+        if (!toVec(vm, a[0], e)) return;
+        DictObj* nd = newDict(r);
+        for (auto& x : e) dictSet(nd, x, n > 1 ? a[1] : Value());
+        return;
+      }
       case M_clear: d->k.clear(); d->v.clear(); return;
       case M_copy: { DictObj* c = newDict(r); c->k = d->k; c->v = d->v; return; }
     }
@@ -2420,8 +4306,121 @@ static void callMethod(LpyVM& vm, Value& o, uint16_t nm, Value* a, int n, const 
         return;
       }
       case M_replace: { if (n < 2) break; String t = s; t.replace(toStr(a[0]), toStr(a[1])); r = mkStr(t); return; }
-      case M_startswith: if (n < 1) break; r = mkBool(s.startsWith(toStr(a[0]))); return;
-      case M_endswith: if (n < 1) break; r = mkBool(s.endsWith(toStr(a[0]))); return;
+      case M_startswith: case M_endswith: {
+        if (n < 1) break;
+        String t = s;
+        if (n > 1) t = s.substring(asI(a[1]));
+        bool ok = false;
+        if (a[0].t == T_LIST) {
+          for (auto& x : LST(a[0])->v) if (m == M_startswith ? t.startsWith(toStr(x)) : t.endsWith(toStr(x))) { ok = true; break; }
+        } else ok = m == M_startswith ? t.startsWith(toStr(a[0])) : t.endsWith(toStr(a[0]));
+        r = mkBool(ok);
+        return;
+      }
+      case M_rfind: case M_rindex: {
+        if (n < 1) break;
+        int k = s.lastIndexOf(toStr(a[0]));
+        if (k < 0 && m == M_rindex) { VALERR(F("substring not found")); return; }
+        if (k > 0) { String pre = s.substring(0, k); k = u8len(pre); }
+        r = mkInt(k);
+        return;
+      }
+      case M_isupper: case M_islower: case M_isspace: case M_isalnum: case M_isnumeric: case M_isdecimal: {
+        bool ok = s.length() > 0, cased = false;
+        for (unsigned i = 0; i < s.length() && ok; i++) {
+          unsigned char c = s[i];
+          switch (m) {
+            case M_isupper: if (islower(c)) ok = false; if (isupper(c)) cased = true; break;
+            case M_islower: if (isupper(c)) ok = false; if (islower(c)) cased = true; break;
+            case M_isspace: ok = isspace(c); break;
+            case M_isalnum: ok = isalnum(c); break;
+            default: ok = isdigit(c); break;
+          }
+        }
+        if (m == M_isupper || m == M_islower) ok = ok && cased;
+        r = mkBool(ok);
+        return;
+      }
+      case M_title: case M_capitalize: case M_swapcase: {
+        String t = s;
+        bool start = true;
+        for (unsigned i = 0; i < t.length(); i++) {
+          char c = t[i];
+          if (m == M_swapcase) t[i] = isupper((unsigned char)c) ? tolower(c) : toupper(c);
+          else if (m == M_capitalize) t[i] = i == 0 ? toupper(c) : tolower(c);
+          else { t[i] = start ? toupper(c) : tolower(c); start = !isalpha((unsigned char)c); }
+        }
+        r = mkStr(t);
+        return;
+      }
+      case M_center: case M_ljust: case M_rjust: {
+        if (n < 1) break;
+        int w = asI(a[0]), len = u8len(s);
+        String fill = n > 1 ? toStr(a[1]) : String(' ');
+        if (w <= len) { r = o; return; }
+        int pad = w - len, left = m == M_ljust ? 0 : m == M_rjust ? pad : pad / 2 + (pad & w & 1);
+        String t;
+        for (int i = 0; i < left; i++) t += fill;
+        t += s;
+        for (int i = 0; i < pad - left; i++) t += fill;
+        r = mkStr(t);
+        return;
+      }
+      case M_zfill: {
+        if (n < 1) break;
+        int w = asI(a[0]);
+        String t = s, sign;
+        if (t.length() && (t[0] == '-' || t[0] == '+')) { sign = t.substring(0, 1); t = t.substring(1); }
+        while ((int)(t.length() + sign.length()) < w) t = "0" + t;
+        r = mkStr(sign + t);
+        return;
+      }
+      case M_partition: case M_rpartition: {
+        if (n < 1) break;
+        String sep = toStr(a[0]);
+        if (!sep.length()) { VALERR(F("empty separator")); return; }
+        int k = m == M_partition ? s.indexOf(sep) : s.lastIndexOf(sep);
+        std::vector<Value> p;
+        if (k < 0) {
+          if (m == M_partition) { p.push_back(o); p.push_back(mkStr(String())); p.push_back(mkStr(String())); }
+          else { p.push_back(mkStr(String())); p.push_back(mkStr(String())); p.push_back(o); }
+        } else { p.push_back(mkStr(s.substring(0, k))); p.push_back(a[0]); p.push_back(mkStr(s.substring(k + sep.length()))); }
+        r = listFrom(std::move(p), true);
+        return;
+      }
+      case M_rsplit: {
+        int maxs = n > 1 ? asI(a[1]) : -1;
+        const Value* mk = kw.get("maxsplit");
+        if (mk) maxs = asI(*mk);
+        if (maxs < 0 || !n || a[0].t == T_NONE) {
+          if (maxs < 0) { Value sp[2] = {n ? a[0] : Value(), mkInt(-1)}; callMethod(vm, o, rtName(vm, F("split")), sp, n ? 1 : 0, kw, r); return; }
+        }
+        std::vector<Value> out;
+        bool ws = !n || a[0].t == T_NONE;
+        String sep = ws ? String(' ') : toStr(a[0]);
+        if (!sep.length()) { VALERR(F("empty separator")); return; }
+        int end = s.length();
+        if (ws) while (end > 0 && isspace((unsigned char)s[end - 1])) end--;
+        while (end >= 0) {
+          if ((int)out.size() == maxs) {
+            int st = 0;
+            if (ws) while (st < end && isspace((unsigned char)s[st])) st++;
+            if (!ws || st < end) out.push_back(mkStr(s.substring(st, end)));
+            break;
+          }
+          int k = end - 1;
+          if (ws) { while (k >= 0 && !isspace((unsigned char)s[k])) k--; }
+          else { String head = s.substring(0, end); k = head.lastIndexOf(sep); }
+          if (k < 0) { out.push_back(mkStr(s.substring(0, end))); break; }
+          out.push_back(mkStr(s.substring(k + (ws ? 1 : sep.length()), end)));
+          end = k;
+          if (ws) { while (end > 0 && isspace((unsigned char)s[end - 1])) end--; if (end == 0) break; }
+        }
+        std::reverse(out.begin(), out.end());
+        r = listFrom(std::move(out));
+        return;
+      }
+      case M_encode: case M_decode: r = o; return;
       case M_find: case M_index: {
         if (n < 1) break;
         int k = s.indexOf(toStr(a[0]));
@@ -2450,7 +4449,32 @@ static void callMethod(LpyVM& vm, Value& o, uint16_t nm, Value* a, int n, const 
   } else if (o.t == T_FILE) {
     FileObj* f = (FileObj*)o.u.o;
     switch (m) {
-      case M_read: r = mkStr(fsReadFile(f->path)); return;
+      case M_read: {
+        String all = fsReadFile(f->path);
+        if (f->pos >= all.length()) { r = mkStr(String()); return; }
+        int cnt = n && asI(a[0]) >= 0 ? asI(a[0]) : -1;
+        String t = cnt < 0 ? all.substring(f->pos) : all.substring(f->pos, f->pos + cnt);
+        f->pos += t.length();
+        r = mkStr(t);
+        return;
+      }
+      case M_readline: {
+        String all = fsReadFile(f->path);
+        if (f->pos >= all.length()) { r = mkStr(String()); return; }
+        int k = all.indexOf('\n', f->pos);
+        unsigned e = k < 0 ? all.length() : k + 1;
+        r = mkStr(all.substring(f->pos, e));
+        f->pos = e;
+        return;
+      }
+      case M_writelines: {
+        if (n < 1) break;
+        std::vector<Value> e;
+        if (!toVec(vm, a[0], e)) return;
+        for (auto& x : e) { Value xs = x; Value rr; callMethod(vm, o, rtName(vm, F("write")), &xs, 1, kw, rr); if (vm.err) return; }
+        return;
+      }
+      case M_flush: return;
       case M_readlines: { std::vector<Value> v; toVec(vm, o, v); r = listFrom(std::move(v)); return; }
       case M_write: {
         if (n < 1) break;
@@ -2466,11 +4490,14 @@ static void callMethod(LpyVM& vm, Value& o, uint16_t nm, Value* a, int n, const 
   lfail(vm, F("AttributeError"), String("'") + typeName(o) + F("' object has no attribute '") + vm.names[nm] + "'");
 }
 
-static void callUser(LpyVM& vm, int idx, size_t base, int np, int nk, uint32_t kwAt) {
+// Calls a user function. The stack holds [callee at base][np args from a0][nk keyword values].
+static void callUser(LpyVM& vm, const Value& fv, size_t base, size_t a0, int np, int nk, const uint16_t* ids,
+                     const Value* initSelf = nullptr, const Value* defcls = nullptr) {
+  int idx = fv.t == T_CLOS ? ((ClosObj*)fv.u.o)->idx : fv.u.i;
   FuncInfo& f = vm.funcs[idx];
   if (vm.frames.size() >= 32) { lfail(vm, F("RecursionError"), F("maximum recursion depth exceeded")); return; }
   size_t npar = f.params.size();
-  if ((size_t)np > npar) {
+  if ((size_t)np > npar && f.varargs == NO_NAME) {
     TYPEERR(vm.names[f.name] + F("() takes ") + String(npar) + F(" arguments but ") + String(np) + F(" were given"));
     return;
   }
@@ -2481,14 +4508,27 @@ static void callUser(LpyVM& vm, int idx, size_t base, int np, int nk, uint32_t k
   Value undef;
   undef.t = T_UNDEF;
   fr.lv.assign(npar, undef);
-  for (int i = 0; i < np; i++) fr.lv[i] = vm.stack[base + 1 + i];
+  for (int i = 0; i < np && (size_t)i < npar; i++) fr.lv[i] = vm.stack[a0 + i];
+  if (f.varargs != NO_NAME) {
+    std::vector<Value> extra;
+    for (int i = npar; i < np; i++) extra.push_back(vm.stack[a0 + i]);
+    fr.ln.push_back(f.varargs);
+    fr.lv.push_back(listFrom(std::move(extra), true));
+  }
+  Value kwd;
+  if (f.varkw != NO_NAME) newDict(kwd);
   for (int k = 0; k < nk; k++) {
-    uint16_t id = vm.code[kwAt + 2 * k] | (vm.code[kwAt + 2 * k + 1] << 8);
+    uint16_t id = ids[k];
     size_t i = 0;
     while (i < npar && f.params[i] != id) i++;
-    if (i == npar) { TYPEERR(vm.names[f.name] + F("() got an unexpected keyword argument '") + vm.names[id] + "'"); return; }
-    fr.lv[i] = vm.stack[base + 1 + np + k];
+    if (i == npar) {
+      if (kwd.t == T_DICT) { dictSet(DCT(kwd), mkStr(vm.names[id]), vm.stack[a0 + np + k]); continue; }
+      TYPEERR(vm.names[f.name] + F("() got an unexpected keyword argument '") + vm.names[id] + "'");
+      return;
+    }
+    fr.lv[i] = vm.stack[a0 + np + k];
   }
+  if (f.varkw != NO_NAME) { fr.ln.push_back(f.varkw); fr.lv.push_back(kwd); }
   for (size_t i = 0; i < npar; i++) {
     if (fr.lv[i].t != T_UNDEF) continue;
     if (f.defs[i] < 0) {
@@ -2497,8 +4537,40 @@ static void callUser(LpyVM& vm, int idx, size_t base, int np, int nk, uint32_t k
     }
     fr.lv[i] = vm.consts[f.defs[i]];
   }
+  if (fv.t == T_CLOS) fr.env = fv;
+  if (initSelf) fr.initSelf = *initSelf;
+  if (defcls) fr.defcls = *defcls;
+  if (f.gen) newList(fr.gen);
   vm.frames.push_back(std::move(fr));
   vm.pc = f.addr;
+}
+
+static int nameFind(LpyVM& vm, const char* s) {
+  for (size_t i = 0; i < vm.names.size(); i++) if (vm.names[i] == s) return i;
+  return -1;
+}
+static uint16_t rtName(LpyVM& vm, const String& s) {
+  int i = nameFind(vm, s.c_str());
+  if (i >= 0) return i;
+  vm.names.push_back(s);
+  Value undef;
+  undef.t = T_UNDEF;
+  vm.globals.push_back(undef);
+  vm.mcache.push_back(-2);
+  return vm.names.size() - 1;
+}
+
+// MicroPython style module names map to ours
+static int moduleByName(const char* nm) {
+  int m = tblFind(T_MODS, nm);
+  if (m >= 0) return m;
+  static const char* const AL[] = {"machine", "gpio", "utime", "time", "ujson", "json", "ure", "re",
+                                   "urequests", "requests", "uos", "os", "urandom", "random",
+                                   "ucollections", "collections", "ubinascii", "base64", "usys", "sys",
+                                   "binascii", "base64", "ustring", "string"};
+  for (size_t i = 0; i < sizeof(AL) / sizeof(AL[0]); i += 2)
+    if (!strcmp(nm, AL[i])) return tblFind(T_MODS, AL[i + 1]);
+  return -1;
 }
 
 static void loadName(LpyVM& vm, uint16_t id) {
@@ -2506,15 +4578,26 @@ static void loadName(LpyVM& vm, uint16_t id) {
     Frame& f = vm.frames.back();
     for (size_t i = 0; i < f.ln.size(); i++)
       if (f.ln[i] == id && f.lv[i].t != T_UNDEF) { push(vm, f.lv[i]); return; }
+    if (f.env.t == T_CLOS) {
+      ClosObj* c = (ClosObj*)f.env.u.o;
+      for (size_t i = 0; i < c->ln.size(); i++)
+        if (c->ln[i] == id) { push(vm, c->lv[i]); return; }
+      if (vm.funcs[c->idx].name == id && vm.globals[id].t == T_UNDEF) { push(vm, f.env); return; }  // recursion
+    }
   }
   Value& g = vm.globals[id];
   if (g.t != T_UNDEF) { push(vm, g); return; }
   const char* nm = vm.names[id].c_str();
   int b = tblFind(T_FUNCS, nm);
   if (b >= 0) { g = mkTag(T_BUILTIN, b); push(vm, g); return; }
-  int m = tblFind(T_MODS, nm);
+  if (!strcmp(nm, "BaseException") || !strcmp(nm, "ValueError") || !strcmp(nm, "TypeError") ||
+      !strcmp(nm, "RuntimeError") || !strcmp(nm, "KeyError") || !strcmp(nm, "IndexError") ||
+      !strcmp(nm, "OSError") || !strcmp(nm, "StopIteration") || !strcmp(nm, "NotImplementedError")) {
+    g = mkTag(T_BUILTIN, F_exception); push(vm, g); return;
+  }
+  int m = moduleByName(nm);
   if (m >= 0) { g = mkTag(T_MODULE, m); push(vm, g); return; }
-  if (!strcmp(nm, "machine")) { g = mkTag(T_MODULE, MD_gpio); push(vm, g); return; }
+  if (!strcmp(nm, "__name__")) { g = mkStr(F("__main__")); push(vm, g); return; }
   lfail(vm, F("NameError"), String(F("name '")) + vm.names[id] + F("' is not defined"));
 }
 
@@ -2524,6 +4607,308 @@ static void storeLocal(LpyVM& vm, uint16_t id, Value&& v) {
     if (f.ln[i] == id) { f.lv[i] = std::move(v); return; }
   f.ln.push_back(id);
   f.lv.push_back(std::move(v));
+}
+
+
+// ============================================================ objects, calls
+static int run(LpyVM& vm, Proc* p, uint32_t sliceMs, int stopDepth = -1);
+static const int RUN_NESTED_DONE = -9, RUN_NESTED_FAIL = -8;
+static void callBuiltin(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Value& r);
+static void callMethod(LpyVM& vm, Value& o, uint16_t nm, Value* a, int n, const KwArgs& kw, Value& r);
+
+static bool findAttr(LpyVM& vm, const Value& cls, uint16_t id, Value& r, Value* where) {
+  Value c = cls;
+  for (int guard = 0; c.t == T_CLASS && guard < 16; guard++) {
+    Value* p = CLS(c)->a.find(id);
+    if (p) { r = *p; if (where) *where = c; return true; }
+    c = CLS(c)->base;
+  }
+  return false;
+}
+static inline bool isFunc(const Value& v) { return v.t == T_FUNC || v.t == T_CLOS; }
+static Value mkBound(const Value& self, const Value& fn, const Value& cls) {
+  BoundObj* b = new BoundObj();
+  b->self = self; b->fn = fn; b->cls = cls;
+  return mkObj(T_BOUND, b);
+}
+
+
+// value of obj.name
+static bool getAttr(LpyVM& vm, const Value& o, uint16_t nm, Value& r) {
+  const String& name = vm.names[nm];
+  switch (o.t) {
+    case T_MODULE: return moduleAttr(vm, o.u.i, nm, r);
+    case T_INST: {
+      InstObj* in = INST(o);
+      Value* p = in->a.find(nm);
+      if (p) { r = *p; return true; }
+      if (name == "__class__") { r = in->cls; return true; }
+      if (name == "__dict__") {
+        DictObj* d = newDict(r);
+        for (size_t i = 0; i < in->a.k.size(); i++) dictSet(d, mkStr(vm.names[in->a.k[i]]), in->a.v[i]);
+        return true;
+      }
+      Value m, where;
+      if (findAttr(vm, in->cls, nm, m, &where)) {
+        if (isFunc(m)) { r = mkBound(o, m, where); return true; }
+        if (m.t == T_WRAP) {
+          WrapObj* w = (WrapObj*)m.u.o;
+          if (w->kind == 1) { r = w->fn; return true; }
+          if (w->kind == 2) { r = mkBound(in->cls, w->fn, where); return true; }
+          Value self = o;
+          return callValue(vm, w->fn, &self, 1, r);
+        }
+        r = m;
+        return true;
+      }
+      break;
+    }
+    case T_CLASS: {
+      if (name == "__name__") { r = mkStr(vm.names[CLS(o)->name]); return true; }
+      Value m, where;
+      if (findAttr(vm, o, nm, m, &where)) {
+        if (m.t == T_WRAP) {
+          WrapObj* w = (WrapObj*)m.u.o;
+          if (w->kind == 2) r = mkBound(o, w->fn, where); else r = w->fn;
+        } else r = m;
+        return true;
+      }
+      break;
+    }
+    case T_SUPER: {
+      SuperObj* sp = (SuperObj*)o.u.o;
+      Value m, where;
+      if (findAttr(vm, sp->cls, nm, m, &where)) {
+        r = isFunc(m) ? mkBound(sp->self, m, where) : m;
+        return true;
+      }
+      break;
+    }
+    case T_BUILTIN:
+      if (name == "__name__") { r = mkStr(tblName(T_FUNCS, o.u.i)); return true; }
+      if (o.u.i == F_dict && name == "fromkeys") { r = mkTag(T_BUILTIN, F_dict); return true; }
+      break;
+    case T_FUNC: case T_CLOS:
+      if (name == "__name__") { r = mkStr(vm.names[vm.funcs[o.t == T_CLOS ? ((ClosObj*)o.u.o)->idx : o.u.i].name]); return true; }
+      break;
+    case T_BOUND:
+      if (name == "__self__") { r = ((BoundObj*)o.u.o)->self; return true; }
+      break;
+  }
+  lfail(vm, F("AttributeError"), String("'") + typeName(o) + F("' object has no attribute '") + name + "'");
+  return false;
+}
+
+// Calls the value at stack[base] with the arguments above it; the result
+// replaces them (or a frame is pushed for user code, which leaves it there on return).
+static void invoke(LpyVM& vm, size_t base, int np, int nk, const uint16_t* ids, uint16_t meth, const Value* defcls = nullptr) {
+  Value f = vm.stack[base];
+  Value r;
+  if (meth != NO_NAME) {
+    if (f.t == T_MODULE && f.u.i < 1000) {
+      Value fn;
+      if (!moduleAttr(vm, f.u.i, meth, fn)) return;
+      vm.stack[base] = fn;
+      return invoke(vm, base, np, nk, ids, NO_NAME);
+    }
+    bool ntAsdict = f.t == T_INST && !INST(f)->native && INST(f)->cls.t == T_CLASS &&
+                    !CLS(INST(f)->cls)->fields.empty() && vm.names[meth] == "_asdict";
+    if (!ntAsdict && ((f.t == T_INST && !INST(f)->native) || f.t == T_CLASS || f.t == T_SUPER || f.t == T_MODULE ||
+        f.t == T_BUILTIN || f.t == T_FUNC || f.t == T_CLOS)) {
+      if (f.t == T_INST) {
+        InstObj* in = INST(f);
+        Value* p = in->a.find(meth);
+        if (!p) {
+          Value m, where;
+          if (findAttr(vm, in->cls, meth, m, &where) && isFunc(m)) {  // fast path: plain method
+            callUser(vm, m, base, base, np + 1, nk, ids, nullptr, &where);
+            return;
+          }
+        }
+      } else if (f.t == T_SUPER) {
+        SuperObj* sp = (SuperObj*)f.u.o;
+        Value m, where;
+        if (findAttr(vm, sp->cls, meth, m, &where) && isFunc(m)) {
+          vm.stack[base] = sp->self;
+          callUser(vm, m, base, base, np + 1, nk, ids, nullptr, &where);
+          return;
+        }
+      }
+      Value m;
+      if (!getAttr(vm, f, meth, m)) return;
+      vm.stack[base] = m;
+      return invoke(vm, base, np, nk, ids, NO_NAME);
+    }
+    Value* args = vm.stack.data() + base + 1;
+    KwArgs kw{vm, (uint8_t)nk, ids, args + np};
+    callMethod(vm, vm.stack[base], meth, args, np, kw, r);
+  } else {
+    Value* args = vm.stack.data() + base + 1;
+    KwArgs kw{vm, (uint8_t)nk, ids, args + np};
+    switch (f.t) {
+      case T_FUNC: case T_CLOS: callUser(vm, f, base, base + 1, np, nk, ids, nullptr, defcls); return;
+      case T_BUILTIN: callBuiltin(vm, f.u.i, args, np, kw, r); break;
+      case T_BOUND: {
+        BoundObj* b = (BoundObj*)f.u.o;
+        Value fn = b->fn, cls = b->cls;
+        vm.stack[base] = fn;
+        vm.stack.insert(vm.stack.begin() + base + 1, b->self);
+        if (isFunc(fn)) { callUser(vm, fn, base, base + 1, np + 1, nk, ids, nullptr, &cls); return; }
+        return invoke(vm, base, np + 1, nk, ids, NO_NAME);
+      }
+      case T_CLASS: {
+        ClassObj* c = CLS(f);
+        InstObj* in = new InstObj();
+        Value inst = mkObj(T_INST, in);
+        in->cls = f;
+        if (!c->fields.empty()) {  // namedtuple
+          for (size_t i = 0; i < c->fields.size(); i++) in->a.set(c->fields[i], (int)i < np ? args[i] : Value());
+          for (int k = 0; k < nk; k++) in->a.set(ids[k], args[np + k]);
+          r = inst;
+          break;
+        }
+        Value init, where;
+        uint16_t initId = rtName(vm, F("__init__"));
+        if (findAttr(vm, f, initId, init, &where) && isFunc(init)) {
+          vm.stack[base] = inst;
+          callUser(vm, init, base, base, np + 1, nk, ids, &inst, &where);
+          return;
+        }
+        if (np) in->a.set(rtName(vm, F("args")), listFrom(std::vector<Value>(args, args + np), true));
+        r = inst;
+        break;
+      }
+      case T_INST: {
+        Value m, where;
+        if (findAttr(vm, INST(f)->cls, rtName(vm, F("__call__")), m, &where) && isFunc(m)) {
+          callUser(vm, m, base, base, np + 1, nk, ids, nullptr, &where);
+          return;
+        }
+      }  // fall through
+      default:
+        TYPEERR(String("'") + typeName(f) + F("' object is not callable"));
+        return;
+    }
+  }
+  vm.stack.resize(base);
+  pushm(vm, std::move(r));
+}
+
+// Calls a Python callable from C++ (sorted(key=...), map(), __str__ ...) and returns its result.
+static bool callValueEx(LpyVM& vm, const Value& f, Value* a, int n, Value& r, const Value* defcls) {
+  if (vm.err) return false;
+  if (vm.nest >= 6) { lfail(vm, F("RecursionError"), F("too many nested calls")); return false; }
+  if (vm.stack.size() + n + 2 >= STACK_MAX) { lfail(vm, F("MemoryError"), F("stack overflow")); return false; }
+  size_t base = vm.stack.size();
+  vm.stack.push_back(f);
+  for (int i = 0; i < n; i++) vm.stack.push_back(a[i]);
+  size_t depth = vm.frames.size();
+  uint32_t pc = vm.pc;
+  // on failure, put the VM back as it was before the call so an outer handler sees a sane state
+  auto unwind = [&]() {
+    while (!vm.handlers.empty() && vm.handlers.back().frames > depth) vm.handlers.pop_back();
+    if (vm.frames.size() > depth) vm.frames.resize(depth);
+    if (vm.stack.size() > base) vm.stack.resize(base);
+    vm.pc = pc;
+    vm.signal = true;
+    return false;
+  };
+  invoke(vm, base, n, 0, nullptr, NO_NAME, defcls);
+  if (vm.err) return unwind();
+  if (vm.frames.size() > depth) {
+    vm.nest++;
+    int rc = run(vm, nullptr, 0, depth);
+    vm.nest--;
+    if (rc != RUN_NESTED_DONE) return unwind();
+  }
+  vm.pc = pc;
+  r = pop(vm);
+  vm.stack.resize(base);
+  return true;
+}
+static bool callValue(LpyVM& vm, const Value& f, Value* a, int n, Value& r) { return callValueEx(vm, f, a, n, r, nullptr); }
+
+// o.name(*a) if the object's class defines it
+static bool dunder(LpyVM& vm, const Value& o, const char* name, Value* a, int n, Value& r) {
+  if (o.t != T_INST || INST(o)->native || vm.err) return false;
+  int id = nameFind(vm, name);
+  if (id < 0) return false;
+  Value m, where;
+  if (!findAttr(vm, INST(o)->cls, id, m, &where) || !isFunc(m)) return false;
+  Value args[4];
+  args[0] = o;
+  for (int i = 0; i < n && i < 3; i++) args[i + 1] = a[i];
+  callValueEx(vm, m, args, n + 1, r, &where);
+  return true;
+}
+
+// next value of an iterator; false at the end
+static bool iterNext(LpyVM& vm, IterObj* it, Value& next) {
+  Value& s = it->src;
+  switch (s.t) {
+    case T_LIST: if (it->i < (int32_t)LST(s)->v.size()) { next = LST(s)->v[it->i++]; return true; } return false;
+    case T_DICT: if (it->i < (int32_t)DCT(s)->k.size()) { next = DCT(s)->k[it->i++]; return true; } return false;
+    case T_STR: {
+      const String& str = SSTR(s);
+      if (it->i >= (int32_t)str.length()) return false;
+      int j = it->i + 1;
+      while (j < (int)str.length() && (str[j] & 0xC0) == 0x80) j++;
+      next = mkStr(str.substring(it->i, j));
+      it->i = j;
+      return true;
+    }
+    case T_RANGE: {
+      RangeObj* rg = (RangeObj*)s.u.o;
+      int32_t v = rg->a + it->i * rg->s;
+      if (rg->s > 0 ? v < rg->b : v > rg->b) { next = mkInt(v); it->i++; return true; }
+      return false;
+    }
+    case T_INST: {
+      Value self = s;
+      if (!dunder(vm, self, "__next__", nullptr, 0, next)) { TYPEERR(F("object is not an iterator")); return false; }
+      if (vm.err && vm.etype == "StopIteration") {
+        vm.err = false;
+        vm.signal = vm.exitReq || vm.yieldReq || vm.inputPending;
+        return false;
+      }
+      return !vm.err;
+    }
+  }
+  return false;
+}
+
+// wraps any iterable in an IterObj
+static bool makeIter(LpyVM& vm, const Value& v, Value& out) {
+  if (v.t == T_ITER) { out = v; return true; }
+  Value src = v;
+  if (v.t == T_FILE) {
+    std::vector<Value> lines;
+    toVec(vm, v, lines);
+    src = listFrom(std::move(lines));
+  } else if (v.t == T_INST) {
+    ClassObj* c = INST(v)->cls.t == T_CLASS ? CLS(INST(v)->cls) : nullptr;
+    if (c && !c->fields.empty()) {
+      std::vector<Value> vals;
+      for (auto f : c->fields) { Value* p = INST(v)->a.find(f); vals.push_back(p ? *p : Value()); }
+      src = listFrom(std::move(vals), true);
+    } else {
+      Value r;
+      if (!dunder(vm, v, "__iter__", nullptr, 0, r)) {
+        if (!vm.err) TYPEERR(F("object is not iterable"));
+        return false;
+      }
+      if (vm.err) return false;
+      if (r.t != T_INST) return makeIter(vm, r, out);
+      src = r;
+    }
+  } else if (v.t != T_LIST && v.t != T_STR && v.t != T_DICT && v.t != T_RANGE) {
+    TYPEERR(String("'") + typeName(v) + F("' object is not iterable"));
+    return false;
+  }
+  IterObj* it = new IterObj();
+  it->src = src;
+  out = mkObj(T_ITER, it);
+  return true;
 }
 
 // jump to the innermost except: handler, or report the error
@@ -2550,7 +4935,9 @@ static int traceback(LpyVM& vm) {
 }
 
 // Executes bytecode. Returns -1 to yield, otherwise the exit code.
-static int run(LpyVM& vm, Proc* p, uint32_t sliceMs) {
+// With stopDepth >= 0 (a nested call from C++), returns RUN_NESTED_DONE when the
+// frame count drops back to stopDepth, or RUN_NESTED_FAIL on an error / exit.
+static int run(LpyVM& vm, Proc* p, uint32_t sliceMs, int stopDepth) {
   if (vm.inputPending) {  // a line arrived for input()
     String v = envGet(F("__lpyin"));
     envUnset(F("__lpyin"));
@@ -2580,6 +4967,17 @@ static int run(LpyVM& vm, Proc* p, uint32_t sliceMs) {
       case O_LOAD: loadName(vm, rd16(vm)); break;
       case O_STOREL: { uint16_t id = rd16(vm); storeLocal(vm, id, pop(vm)); break; }
       case O_STOREG: { uint16_t id = rd16(vm); vm.globals[id] = pop(vm); break; }
+      case O_STORENL: {  // nonlocal: write into the closure's captured variables
+        uint16_t id = rd16(vm);
+        Frame& f = vm.frames.back();
+        bool done = false;
+        if (f.env.t == T_CLOS) {
+          ClosObj* c = (ClosObj*)f.env.u.o;
+          for (size_t i = 0; i < c->ln.size(); i++) if (c->ln[i] == id) { c->lv[i] = pop(vm); done = true; break; }
+        }
+        if (!done) vm.globals[id] = pop(vm);
+        break;
+      }
       case O_POP: vm.stack.pop_back(); break;
       case O_DUP2: { size_t n = vm.stack.size(); push(vm, vm.stack[n - 2]); push(vm, vm.stack[n - 1]); break; }
       case O_BIN: {
@@ -2621,24 +5019,29 @@ static int run(LpyVM& vm, Proc* p, uint32_t sliceMs) {
       }
       case O_SLICE: {
         uint8_t fl = code[vm.pc++];
-        Value hi, lo;
+        Value hi, lo, st;
+        if (fl & 8) st = pop(vm);
         if (fl & 2) hi = pop(vm);
         if (fl & 1) lo = pop(vm);
         Value r;
-        sliceOf(vm, vm.stack.back(), lo, hi, r);
+        sliceOf(vm, vm.stack.back(), lo, hi, st, r);
         if (!vm.err) vm.stack.back() = std::move(r);
         break;
       }
       case O_LIST: {
         uint16_t n = rd16(vm);
-        bool tuple = n & 0x8000;
-        n &= 0x7FFF;
-        std::vector<Value> v;
-        v.reserve(n);
+        bool tuple = n & 0x8000, isSet = n & 0x4000;
+        n &= 0x3FFF;
+        Value lv;
+        ListObj* l = newList(lv, tuple);
+        l->set = isSet;
+        l->v.reserve(n);
         size_t base = vm.stack.size() - n;
-        for (size_t i = base; i < vm.stack.size(); i++) v.push_back(std::move(vm.stack[i]));
+        for (size_t i = base; i < vm.stack.size(); i++) {
+          if (isSet) setAdd(l, vm.stack[i]); else l->v.push_back(std::move(vm.stack[i]));
+        }
         vm.stack.resize(base);
-        pushm(vm, listFrom(std::move(v), tuple));
+        pushm(vm, std::move(lv));
         break;
       }
       case O_DICT: {
@@ -2651,9 +5054,35 @@ static int run(LpyVM& vm, Proc* p, uint32_t sliceMs) {
         pushm(vm, std::move(d));
         break;
       }
-      case O_LISTAPPEND: {
+      case O_LISTAPPEND: case O_SETADD: {
+        uint8_t d = code[vm.pc++];
         Value v = pop(vm);
-        LST(vm.stack[vm.stack.size() - 2])->v.push_back(std::move(v));
+        ListObj* l = LST(vm.stack[vm.stack.size() - 1 - d]);
+        if (op == O_SETADD || l->set) setAdd(l, v); else l->v.push_back(std::move(v));
+        break;
+      }
+      case O_DICTADD: {
+        uint8_t d = code[vm.pc++];
+        Value v = pop(vm), k = pop(vm);
+        Value& dv = vm.stack[vm.stack.size() - 1 - d];
+        if (dv.t == T_DICT) dictSet(DCT(dv), k, v);
+        break;
+      }
+      case O_LISTEXT: {
+        Value it = pop(vm);
+        std::vector<Value> items;
+        if (toVec(vm, it, items)) { auto& dst = LST(vm.stack.back())->v; dst.insert(dst.end(), items.begin(), items.end()); }
+        break;
+      }
+      case O_DICTSET: {
+        Value v = pop(vm), k = pop(vm);
+        dictSet(DCT(vm.stack.back()), k, v);
+        break;
+      }
+      case O_DICTUPD: {
+        Value d = pop(vm);
+        if (d.t != T_DICT) { TYPEERR(F("argument after ** must be a dict")); break; }
+        for (size_t i = 0; i < DCT(d)->k.size(); i++) dictSet(DCT(vm.stack.back()), DCT(d)->k[i], DCT(d)->v[i]);
         break;
       }
       case O_JMP: { int16_t off = (int16_t)rd16(vm); vm.pc += off; break; }
@@ -2670,58 +5099,35 @@ static int run(LpyVM& vm, Proc* p, uint32_t sliceMs) {
         break;
       }
       case O_ITER: {
-        Value& v = vm.stack.back();
-        if (v.t == T_ITER) break;
-        if (v.t == T_FILE) {
-          std::vector<Value> lines;
-          toVec(vm, v, lines);
-          v = listFrom(std::move(lines));
-        }
-        if (v.t != T_LIST && v.t != T_STR && v.t != T_DICT && v.t != T_RANGE) {
-          TYPEERR(String("'") + typeName(v) + F("' object is not iterable"));
-          break;
-        }
-        IterObj* it = new IterObj();
-        it->src = v;
-        v = mkObj(T_ITER, it);
+        Value v = pop(vm), it;
+        if (makeIter(vm, v, it)) pushm(vm, std::move(it)); else pushm(vm, Value());
         break;
       }
       case O_FORITER: {
         int16_t off = (int16_t)rd16(vm);
-        IterObj* it = (IterObj*)vm.stack.back().u.o;
-        Value& s = it->src;
+        Value itv = vm.stack.back();
         Value next;
-        bool ok = false;
-        switch (s.t) {
-          case T_LIST: if (it->i < (int32_t)LST(s)->v.size()) { next = LST(s)->v[it->i++]; ok = true; } break;
-          case T_DICT: if (it->i < (int32_t)DCT(s)->k.size()) { next = DCT(s)->k[it->i++]; ok = true; } break;
-          case T_STR: {
-            const String& str = SSTR(s);
-            if (it->i < (int32_t)str.length()) {
-              int j = it->i + 1;
-              while (j < (int)str.length() && (str[j] & 0xC0) == 0x80) j++;
-              next = mkStr(str.substring(it->i, j));
-              it->i = j;
-              ok = true;
-            }
-            break;
-          }
-          case T_RANGE: {
-            RangeObj* rg = (RangeObj*)s.u.o;
-            int32_t v = rg->a + it->i * rg->s;
-            if (rg->s > 0 ? v < rg->b : v > rg->b) { next = mkInt(v); it->i++; ok = true; }
-            break;
-          }
-        }
-        if (ok) pushm(vm, std::move(next));
-        else { vm.stack.pop_back(); vm.pc += off; }
+        if (iterNext(vm, (IterObj*)itv.u.o, next)) pushm(vm, std::move(next));
+        else if (!vm.err) { vm.stack.pop_back(); vm.pc += off; }
         break;
       }
       case O_UNPACK: {
         uint8_t n = code[vm.pc++];
+        int star = -1;
+        if (n & 0x80) { n &= 0x7F; star = code[vm.pc++]; }
         Value v = pop(vm);
         std::vector<Value> items;
         if (!toVec(vm, v, items)) break;
+        if (star >= 0) {
+          if (items.size() + 1 < n) {
+            VALERR(String(F("not enough values to unpack (expected at least ")) + String(n - 1) + F(", got ") + String(items.size()) + ")");
+            break;
+          }
+          size_t cnt = items.size() - (n - 1);
+          std::vector<Value> mid(items.begin() + star, items.begin() + star + cnt);
+          items.erase(items.begin() + star, items.begin() + star + cnt);
+          items.insert(items.begin() + star, listFrom(std::move(mid)));
+        }
         if (items.size() != n) {
           VALERR(String(F("expected ")) + String(n) + F(" values to unpack, got ") + String(items.size()));
           break;
@@ -2730,58 +5136,127 @@ static int run(LpyVM& vm, Proc* p, uint32_t sliceMs) {
         break;
       }
       case O_CALL: case O_CALLM: {
-        uint16_t nm = op == O_CALLM ? rd16(vm) : 0;
+        uint16_t nm = op == O_CALLM ? rd16(vm) : NO_NAME;
         uint8_t np = code[vm.pc++], nk = code[vm.pc++];
-        uint32_t kwAt = vm.pc;
+        uint16_t ids[24];
+        for (int k = 0; k < nk && k < 24; k++) ids[k] = code[vm.pc + 2 * k] | (code[vm.pc + 2 * k + 1] << 8);
         vm.pc += 2 * nk;
-        size_t base = vm.stack.size() - np - nk - 1;
-        Value& f = vm.stack[base];
-        Value* args = vm.stack.data() + base + 1;
-        KwArgs kw{vm, kwAt, nk, args + np};
-        Value r;
-        if (op == O_CALLM) {
-          if (f.t == T_MODULE) {
-            Value fn;
-            if (!moduleAttr(vm, f.u.i, nm, fn)) break;
-            if (fn.t != T_BUILTIN) { TYPEERR(F("object is not callable")); break; }
-            callBuiltin(vm, fn.u.i, args, np, kw, r);
-          } else callMethod(vm, f, nm, args, np, kw, r);
-        } else if (f.t == T_FUNC) {
-          callUser(vm, f.u.i, base, np, nk, kwAt);
-          break;
-        } else if (f.t == T_BUILTIN) {
-          callBuiltin(vm, f.u.i, args, np, kw, r);
-        } else {
-          TYPEERR(String("'") + typeName(f) + F("' object is not callable"));
-          break;
-        }
-        vm.stack.resize(base);
-        pushm(vm, std::move(r));
+        invoke(vm, vm.stack.size() - np - nk - 1, np, nk, ids, nm);
+        break;
+      }
+      case O_CALLX: case O_CALLXM: {
+        uint16_t nm = op == O_CALLXM ? rd16(vm) : NO_NAME;
+        Value d = pop(vm), l = pop(vm);
+        size_t base = vm.stack.size() - 1;
+        int np = LST(l)->v.size(), nk = DCT(d)->k.size();
+        if (np + nk + base + 2 >= STACK_MAX || nk > 24) { lfail(vm, F("MemoryError"), F("too many arguments")); break; }
+        uint16_t ids[24];
+        for (auto& x : LST(l)->v) push(vm, x);
+        for (int k = 0; k < nk; k++) { ids[k] = rtName(vm, toStr(DCT(d)->k[k])); push(vm, DCT(d)->v[k]); }
+        invoke(vm, base, np, nk, ids, nm);
         break;
       }
       case O_ATTR: {
         uint16_t nm = rd16(vm);
-        Value& o = vm.stack.back();
-        if (o.t != T_MODULE) {
-          lfail(vm, F("AttributeError"), String("'") + typeName(o) + F("' object has no attribute '") + vm.names[nm] + "'");
-          break;
-        }
-        Value r;
-        if (moduleAttr(vm, o.u.i, nm, r)) o = std::move(r);
+        Value o = vm.stack.back(), r;
+        if (getAttr(vm, o, nm, r)) vm.stack.back() = std::move(r);
+        break;
+      }
+      case O_STOREATTR: {
+        uint16_t nm = rd16(vm);
+        Value v = pop(vm), o = pop(vm);
+        if (o.t == T_INST && !INST(o)->native) INST(o)->a.set(nm, v);
+        else if (o.t == T_CLASS) CLS(o)->a.set(nm, v);
+        else lfail(vm, F("AttributeError"), String("'") + typeName(o) + F("' object attribute '") + vm.names[nm] + F("' is read-only"));
+        break;
+      }
+      case O_DELATTR: {
+        uint16_t nm = rd16(vm);
+        Value o = pop(vm);
+        AttrMap* m = o.t == T_INST ? &INST(o)->a : o.t == T_CLASS ? &CLS(o)->a : nullptr;
+        bool ok = false;
+        if (m) for (size_t i = 0; i < m->k.size(); i++) if (m->k[i] == nm) { m->k.erase(m->k.begin() + i); m->v.erase(m->v.begin() + i); ok = true; break; }
+        if (!ok) lfail(vm, F("AttributeError"), vm.names[nm]);
         break;
       }
       case O_RET: {
         Value r = pop(vm);
         Frame& f = vm.frames.back();
+        if (f.gen.t == T_LIST) r = f.gen;
+        else if (f.initSelf.t == T_INST) r = f.initSelf;
         vm.pc = f.ret;
         vm.stack.resize(f.base);
         size_t depth = vm.frames.size();
         while (!vm.handlers.empty() && vm.handlers.back().frames >= depth) vm.handlers.pop_back();
         vm.frames.pop_back();
         pushm(vm, std::move(r));
+        if (stopDepth >= 0 && (int)vm.frames.size() <= stopDepth) return RUN_NESTED_DONE;
+        break;
+      }
+      case O_YIELD: {
+        uint8_t ext = code[vm.pc++];
+        Value v = pop(vm);
+        Value& g = vm.frames.back().gen;
+        if (g.t != T_LIST) { lfail(vm, F("SyntaxError"), F("'yield' outside function")); break; }
+        if (LST(g)->v.size() >= 2000) { lfail(vm, F("MemoryError"), F("generator produced too many values")); break; }
+        if (ext) { std::vector<Value> items; if (toVec(vm, v, items)) LST(g)->v.insert(LST(g)->v.end(), items.begin(), items.end()); }
+        else LST(g)->v.push_back(std::move(v));
         break;
       }
       case O_MAKEFUNC: pushm(vm, mkTag(T_FUNC, rd16(vm))); break;
+      case O_MAKECLOS: {
+        ClosObj* c = new ClosObj();
+        Value cv = mkObj(T_CLOS, c);
+        c->idx = rd16(vm);
+        if (!vm.frames.empty()) {
+          Frame& f = vm.frames.back();
+          for (size_t i = 0; i < f.ln.size(); i++)
+            if (f.lv[i].t != T_UNDEF) { c->ln.push_back(f.ln[i]); c->lv.push_back(f.lv[i]); }
+          if (f.env.t == T_CLOS) {
+            ClosObj* e = (ClosObj*)f.env.u.o;
+            for (size_t i = 0; i < e->ln.size(); i++) {
+              bool shadow = false;
+              for (auto n : c->ln) if (n == e->ln[i]) { shadow = true; break; }
+              if (!shadow) { c->ln.push_back(e->ln[i]); c->lv.push_back(e->lv[i]); }
+            }
+          }
+        }
+        pushm(vm, std::move(cv));
+        break;
+      }
+      case O_MAKECLASS: {
+        uint16_t nm = rd16(vm);
+        ClassObj* c = new ClassObj();
+        c->name = nm;
+        c->base = pop(vm);
+        pushm(vm, mkObj(T_CLASS, c));
+        break;
+      }
+      case O_CLSSET: {
+        uint16_t nm = rd16(vm);
+        Value v = pop(vm);
+        if (vm.stack.back().t == T_CLASS) CLS(vm.stack.back())->a.set(nm, v);
+        break;
+      }
+      case O_IMPORT: {
+        uint16_t nm = rd16(vm);
+        int m = moduleByName(vm.names[nm].c_str());
+        if (m < 0) { lfail(vm, F("ImportError"), String(F("no module named '")) + vm.names[nm] + "'"); break; }
+        pushm(vm, mkTag(T_MODULE, m));
+        break;
+      }
+      case O_DUP: push(vm, vm.stack.back()); break;
+      case O_SWAP: std::swap(vm.stack[vm.stack.size() - 1], vm.stack[vm.stack.size() - 2]); break;
+      case O_ROTUP3: {  // a b c -> b c a
+        size_t n = vm.stack.size();
+        std::rotate(vm.stack.begin() + n - 3, vm.stack.begin() + n - 2, vm.stack.end());
+        break;
+      }
+      case O_ROTDN3: {  // a b c -> c a b
+        size_t n = vm.stack.size();
+        std::rotate(vm.stack.begin() + n - 3, vm.stack.begin() + n - 1, vm.stack.end());
+        break;
+      }
       case O_SETUPEXC: {
         int16_t off = (int16_t)rd16(vm);
         if (vm.handlers.size() >= 16) { lfail(vm, F("RecursionError"), F("too many nested try blocks")); break; }
@@ -2791,7 +5266,13 @@ static int run(LpyVM& vm, Proc* p, uint32_t sliceMs) {
       case O_POPEXC: if (!vm.handlers.empty()) vm.handlers.pop_back(); break;
       case O_EXCMATCH: {
         const String& want = vm.names[rd16(vm)];
-        bool m = want == vm.etype || want == "Exception" || want == "BaseException" ||
+        bool m = false;
+        int eid = nameFind(vm, vm.etype.c_str());
+        if (eid >= 0) {  // user exception classes: match base classes by name
+          Value c = vm.globals[eid];
+          for (int g = 0; c.t == T_CLASS && g < 16 && !m; g++) { m = vm.names[CLS(c)->name] == want; c = CLS(c)->base; }
+        }
+        m = m || want == vm.etype || want == "Exception" || want == "BaseException" ||
                  (want == "OSError" && vm.etype == "FileNotFoundError") ||
                  (want == "ArithmeticError" && vm.etype == "ZeroDivisionError") ||
                  (want == "LookupError" && (vm.etype == "IndexError" || vm.etype == "KeyError"));
@@ -2834,11 +5315,12 @@ static int run(LpyVM& vm, Proc* p, uint32_t sliceMs) {
     if (!vm.signal) continue;
     // something special happened
     if (vm.err) {
+      if (stopDepth >= 0 && (vm.handlers.empty() || vm.handlers.back().frames <= stopDepth)) return RUN_NESTED_FAIL;
       if (unwind(vm)) { vm.signal = false; continue; }
       return traceback(vm);
     }
     vm.signal = false;
-    if (vm.exitReq) return vm.exitCode;
+    if (vm.exitReq) { if (stopDepth >= 0) { vm.signal = true; return RUN_NESTED_FAIL; } return vm.exitCode; }
     if (vm.yieldReq) {
       vm.yieldReq = false;
       uint32_t ms = vm.sleepMs;
@@ -2867,13 +5349,25 @@ static int run(LpyVM& vm, Proc* p, uint32_t sliceMs) {
 }
 
 // ============================================================ API
-LpyVM* lpyCreate(const String& prog, String& err) {
+LpyVM* lpyCreate(const String& prog, String& err, const String& dir) {
   LpyVM* vm = new LpyVM();
-  if (!compileProg(*vm, prog, err)) { delete vm; return nullptr; }
+  vm->stack.reserve(STACK_MAX + 8);
+  gLpyDir = dir;
+  gVM = vm;
+  bool ok = compileProg(*vm, prog, err);
+  gLpyDir = String();
+  if (!ok) { delete vm; return nullptr; }
   return vm;
 }
 
-void lpyDestroy(LpyVM* vm) { delete vm; }
+// directory of the script in argv[0], or the current directory
+static String scriptDir(ShellCtx& ctx, const String* argv, int argc) {
+  if (argc > 0 && argv[0] != "-c" && argv[0].endsWith(".py"))
+    return fsDirname(fsResolve(ctx.cwd, homeOf(ctx.user), argv[0]));
+  return ctx.cwd;
+}
+
+void lpyDestroy(LpyVM* vm) { if (gVM == vm) gVM = nullptr; delete vm; }
 
 int lpyStep(LpyVM* vm, ShellCtx& ctx, Print& out, String* args, int nargs, Proc& p, uint32_t sliceMs) {
   vm->ctx = &ctx;
@@ -2881,19 +5375,26 @@ int lpyStep(LpyVM* vm, ShellCtx& ctx, Print& out, String* args, int nargs, Proc&
   vm->args = args;
   vm->nargs = nargs;
   vm->sync = false;
-  return run(*vm, &p, sliceMs);
+  LpyVM* prev = gVM;
+  gVM = vm;
+  int rc = run(*vm, &p, sliceMs);
+  gVM = prev == vm ? vm : prev;
+  return rc;
 }
 
 int lpyRunSync(const String& prog, ShellCtx& ctx, Print& out, String* argv, int argc) {
   String err;
-  LpyVM* vm = lpyCreate(prog, err);
-  if (!vm) { out.println(err); return 1; }
+  LpyVM* prev = gVM;
+  LpyVM* vm = lpyCreate(prog, err, scriptDir(ctx, argv, argc));
+  if (!vm) { gVM = prev; out.println(err); return 1; }
   vm->ctx = &ctx;
   vm->out = &out;
   vm->args = argv;
   vm->nargs = argc;
   vm->sync = true;
+  gVM = vm;
   int rc = run(*vm, nullptr, 0);
   delete vm;
+  gVM = prev;
   return rc;
 }

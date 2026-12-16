@@ -9,7 +9,8 @@
 
 struct LpyVM;
 
-LpyVM* lpyCreate(const String& prog, String& err);       // compile; nullptr + err on SyntaxError
+// compile; nullptr + err on SyntaxError. dir: where `import mymodule` looks first (then /lib)
+LpyVM* lpyCreate(const String& prog, String& err, const String& dir = String());
 void lpyDestroy(LpyVM* vm);
 // Run for at most sliceMs. Returns -1 while the program is still running
 // (sleeping / waiting for input / out of time), otherwise its exit code.

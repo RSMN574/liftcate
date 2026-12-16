@@ -4,6 +4,7 @@
 #include <ESP8266WiFi.h>
 #include <ESP8266HTTPClient.h>
 #include <ESP8266httpUpdate.h>
+#include <StreamString.h>
 
 static const char* encName(uint8_t e) {
   switch (e) {
@@ -198,6 +199,53 @@ int cmd_curl(ARGS) {
   }
   if (!url.length()) { out.println(F("usage: curl [-k] [-o file] <url>")); return 1; }
   return httpGet(s, out, url, outFile, true, insecure);
+}
+
+// Used by the Python requests module. headers: "Name: value\n" lines. Returns 0 on success.
+int netHttp(const String& method, const String& url, const String& body, const String& headers, int& code,
+            String& resp, String& err) {
+  if (WiFi.status() != WL_CONNECTED) { err = F("network is down"); return 1; }
+  HTTPClient http;
+  WiFiClient plain;
+  bool ok;
+  StreamString msg;
+#if LC_WITH_TLS
+  std::unique_ptr<BearSSL::WiFiClientSecure> tls;
+  if (url.startsWith("https://")) {
+    tls.reset(netNewTls(hostOf(url), false, msg));
+    if (!tls) { err = msg; err.trim(); return 1; }
+    ok = http.begin(*tls, url);
+  } else
+#endif
+  {
+    if (url.startsWith("https://")) { err = F("https is disabled in this build (LC_WITH_TLS)"); return 1; }
+    ok = http.begin(plain, url);
+  }
+  if (!ok) { err = F("bad url"); return 1; }
+  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+  http.setUserAgent(F("liftcate/" LC_VERSION));
+  http.setTimeout(10000);
+  int st = 0;
+  while (st < (int)headers.length()) {
+    int e = headers.indexOf('\n', st);
+    if (e < 0) e = headers.length();
+    String line = headers.substring(st, e);
+    int c = line.indexOf(':');
+    if (c > 0) {
+      String v = line.substring(c + 1);
+      v.trim();
+      http.addHeader(line.substring(0, c), v);
+    }
+    st = e + 1;
+  }
+  code = http.sendRequest(method.c_str(), (uint8_t*)body.c_str(), body.length());
+  if (code <= 0) { err = http.errorToString(code); http.end(); return 1; }
+  int size = http.getSize();
+  if (size > 12288) { err = F("response too large for memory (> 12 KB); use wget -O file"); http.end(); return 1; }
+  resp = http.getString();
+  if (resp.length() > 12288) resp.remove(12288);
+  http.end();
+  return 0;
 }
 
 int cmd_httpd(ARGS) {

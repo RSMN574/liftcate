@@ -336,7 +336,9 @@ static Job* newJob(const String& prog, ShellCtx* shared, const ShellCtx& base, c
   j->nargs = min(nargs, 10);
   for (int i = 0; i < j->nargs; i++) j->args[i] = args[i];
   if (engine == Job::PYTHON) {
-    j->py = lpyCreate(prog, err);
+    String dir = j->ctx->cwd;
+    if (j->nargs > 0 && j->args[0].endsWith(".py")) dir = fsDirname(fsResolve(j->ctx->cwd, homeOf(j->ctx->user), j->args[0]));
+    j->py = lpyCreate(prog, err, dir);
     if (!j->py) { delete j; return nullptr; }
     return j;
   }

@@ -6,6 +6,7 @@
 #include "lc_shell.h"
 
 struct LpyVM;
+struct BasicVM;
 
 // Sends a job's output to the terminal it was started from (if still logged in).
 class JobOut : public Print {
@@ -17,7 +18,7 @@ class JobOut : public Print {
 };
 
 struct Job {
-  enum Engine : uint8_t { SHELL, PYTHON };
+  enum Engine : uint8_t { SHELL, PYTHON, BASIC };
   Engine engine = SHELL;
   // compiled script
   std::vector<String> st;
@@ -39,6 +40,7 @@ struct Job {
   Print* out = nullptr;
   bool sync = false;       // runs inline (inside $(...), &&, time), may block
   LpyVM* py = nullptr;
+  BasicVM* bas = nullptr;
 };
 
 extern Job* curJob;

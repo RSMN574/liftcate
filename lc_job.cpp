@@ -2,6 +2,7 @@
 // statements; the scheduler executes a few of them per time slice, so many
 // scripts (and the terminals) run at the same time.
 #include "lc_job.h"
+#include "lc_basic.h"
 #include "lc_fs.h"
 #include "lc_lpy.h"
 #include "lc_perm.h"
@@ -131,11 +132,13 @@ static int runScriptFile(Job& j, Proc* p, const String& path, int argc, String* 
                          bool& paused) {
   String prog = fsReadFile(path);
   bool py = path.endsWith(".py") || prog.startsWith("#!/bin/python") || prog.startsWith("#!/usr/bin/python");
+  bool bas = path.endsWith(".bas") || prog.startsWith("#!/bin/basic");
   if (j.sync) {
     if (py) return lpyRunSync(prog, *j.ctx, *j.out, argv, argc);
+    if (bas) return basicRunSync(prog, *j.ctx, *j.out);
     return jobRunSync(prog, *j.ctx, *j.out, argv, argc);
   }
-  Proc* c = spawnChild(j, p, prog, path, share, argv, argc, py ? Job::PYTHON : Job::SHELL);
+  Proc* c = spawnChild(j, p, prog, path, share, argv, argc, py ? Job::PYTHON : bas ? Job::BASIC : Job::SHELL);
   if (!c) return 1;  // jobSpawn already said why
   p->waitPid = c->pid;
   p->state = 'S';
@@ -280,7 +283,7 @@ static bool stepStmt(Job& j, Proc* p) {
     // scripts, sh, source / .
     String argv[LC_MAX_ARGS];
     String rf, ri; bool ap;
-    if (w == "sh" || w == "source" || w == "." || w == "python" || w == "python3" || w == "lpy" ||
+    if (w == "sh" || w == "source" || w == "." || w == "python" || w == "python3" || w == "lpy" || w == "basic" ||
         (findCommand(w) == nullptr && w.indexOf('=') < 0 && w.indexOf('$') < 0 && isScriptPath(*j.ctx, w, rf))) {
       int argc = tokenize(*j.ctx, stmt, argv, rf, ap, ri);
       if (argc == 0) return true;
@@ -292,6 +295,26 @@ static bool stepStmt(Job& j, Proc* p) {
         if (!LittleFS.exists(path) || fsIsDir(path)) { out.println("sh: " + argv[1] + F(": No such file")); j.lastRc = 127; return true; }
         j.lastRc = runScriptFile(j, p, path, argc - 1, argv + 1, w != "sh", paused);
         return !paused;
+      }
+      if (w == "basic") {
+        String prog, name = F("basic");
+        if (argc >= 2) {
+          path = fsResolve(j.ctx->cwd, homeOf(j.ctx->user), argv[1]);
+          if (!LittleFS.exists(path) && !argv[1].endsWith(".bas") && LittleFS.exists(path + ".bas")) path += ".bas";
+          if (!LittleFS.exists(path) || fsIsDir(path)) { out.println("basic: can't open file '" + argv[1] + "'"); j.lastRc = 2; return true; }
+          if (!permCanRead(j.ctx->user, path)) { out.println("basic: " + argv[1] + F(": Permission denied")); j.lastRc = 1; return true; }
+          prog = fsReadFile(path);
+          name += " " + argv[1];
+        }
+        if (j.sync || !p) {
+          if (!prog.length()) { out.println(F("basic: interactive mode needs a terminal")); j.lastRc = 2; return true; }
+          j.lastRc = basicRunSync(prog, *j.ctx, out);
+          return true;
+        }
+        Proc* c = spawnChild(j, p, prog, name, true, argv + 1, argc - 1, Job::BASIC);
+        if (!c) { j.lastRc = 1; return true; }
+        p->waitPid = c->pid; p->state = 'S';
+        return false;
       }
       if (w == "python" || w == "python3" || w == "lpy") {
         if (argc < 2) {
@@ -344,6 +367,11 @@ static Job* newJob(const String& prog, ShellCtx* shared, const ShellCtx& base, c
     if (!j->py) { delete j; return nullptr; }
     return j;
   }
+  if (engine == Job::BASIC) {
+    j->bas = basicCreate(prog, j->nargs > 0 ? j->args[0] : String(), err);
+    if (!j->bas) { delete j; return nullptr; }
+    return j;
+  }
   if (!compile(*j, prog, err)) { delete j; return nullptr; }
   return j;
 }
@@ -351,6 +379,7 @@ static Job* newJob(const String& prog, ShellCtx* shared, const ShellCtx& base, c
 void jobDestroy(Job* j) {
   if (!j) return;
   if (j->py) lpyDestroy(j->py);
+  if (j->bas) basicDestroy(j->bas);
   delete j;
 }
 
@@ -360,7 +389,7 @@ Proc* jobSpawn(const String& prog, const String& name, ShellCtx* shared, const S
   Job* j = newJob(prog, shared, base, args, nargs, engine, err);
   if (!j) {
     JobOut o; o.tty = tty; o.ttyPid = (tty >= 0 && tty < sessionCount) ? sessions[tty].pid : 0;
-    o.println((engine == Job::PYTHON ? String(F("lpy: ")) : String(F("lsh: syntax error: "))) + err);
+    o.println((engine == Job::PYTHON ? String(F("lpy: ")) : engine == Job::BASIC ? String(F("basic: ")) : String(F("lsh: syntax error: "))) + err);
     return nullptr;
   }
   String cmd = name;
@@ -390,6 +419,12 @@ void jobStep(Proc& p) {
   uint32_t t0 = millis();
   if (j.engine == Job::PYTHON) {
     int rc = lpyStep(j.py, *j.ctx, *j.out, j.args, j.nargs, p, LC_SLICE_MS);
+    curJob = saved;
+    if (rc >= 0) procExit(&p, rc);
+    return;
+  }
+  if (j.engine == Job::BASIC) {
+    int rc = basicStep(j.bas, *j.ctx, *j.out, &p, LC_SLICE_MS);
     curJob = saved;
     if (rc >= 0) procExit(&p, rc);
     return;

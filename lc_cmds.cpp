@@ -1,5 +1,6 @@
 // lc_cmds.cpp : built-in commands - files, system, processes, users
 #include "lc_cmds.h"
+#include "lc_basic.h"
 #include "lc_job.h"
 #include "lc_net.h"
 #include "lc_app.h"
@@ -1005,6 +1006,14 @@ static int cmd_python(ARGS) {
   if (!LittleFS.exists(path) || fsIsDir(path)) { out.println("python: can't open file '" + argv[1] + "'"); return 2; }
   return lpyRunSync(fsReadFile(path), s, out, argv + 1, argc - 1);
 }
+static int cmd_basic(ARGS) {
+  if (argc < 2) { out.println(F("usage: basic <file.bas>  (or just `basic` at the prompt for interactive mode)")); return 2; }
+  String path = P(argv[1]);
+  if (!LittleFS.exists(path) && LittleFS.exists(path + ".bas")) path += ".bas";
+  if (!LittleFS.exists(path) || fsIsDir(path)) { out.println("basic: can't open file '" + argv[1] + "'"); return 2; }
+  if (!chkRead(s, out, "basic", path)) return 1;
+  return basicRunSync(fsReadFile(path), s, out);
+}
 static int cmd_sh(ARGS) {
   if (argc < 2) { if (in) return jobRunSync(*in, s, out); out.println(F("usage: sh <script> [args...]")); return 2; }
   if (argv[1] == "-c" && argc > 2) return jobRunSync(argv[2], s, out, argv + 2, argc - 2);
@@ -1025,7 +1034,7 @@ const BuiltinCmd commands[] PROGMEM = {
   {"expr", cmd_expr}, {"test", cmd_test}, {"[", cmd_test}, {"true", cmd_true}, {"false", cmd_false},
   {"which", cmd_which}, {"type", cmd_which}, {"edit", cmd_edit}, {"vi", cmd_edit},
   {"sh", cmd_sh}, {"source", cmd_sh}, {".", cmd_sh}, {"read", cmd_noop}, {"wait", cmd_noop},
-  {"python", cmd_python}, {"python3", cmd_python}, {"lpy", cmd_python},
+  {"python", cmd_python}, {"python3", cmd_python}, {"lpy", cmd_python}, {"basic", cmd_basic},
   {"uname", cmd_uname}, {"hostname", cmd_hostname}, {"uptime", cmd_uptime}, {"free", cmd_free},
   {"df", cmd_df}, {"mount", cmd_mount}, {"dmesg", cmd_dmesg}, {"date", cmd_date}, {"cal", cmd_cal},
   {"env", cmd_env}, {"printenv", cmd_env}, {"export", cmd_export}, {"unset", cmd_unset},
@@ -1062,7 +1071,7 @@ static const char HELP[] PROGMEM =
   "hardware   gpio adc led\n"
   "packages   apt update | install | remove | list | search | show | upgrade\n"
   "           git clone owner/repo [dir] [-p path] | git pull | git status | git log\n"
-  "programs   python <file.py>   apps (C++ programs built into the firmware)\n"
+  "programs   python <file.py>   basic [file.bas]   apps (C++ programs built into the firmware)\n"
   "\n"
   "lsh syntax: a | b   a > f   a >> f   a < f   a; b   a && b   a || b   cmd &\n"
   "  if/elif/else/fi  while/until/do/done  for x in ...; do ...; done  break\n"

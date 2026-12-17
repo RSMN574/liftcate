@@ -81,6 +81,15 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 
 ---
 
+## 0.6.1 修正
+
+- `top` 不會再讓板子當機（改成以工作方式定時刷新，不再在指令裡面跑網路）。
+- Telnet、FTP、VNC 預設不開，省記憶體；要用時 `service 名稱 enable`。
+- 更多文字從 RAM 搬到 flash，常駐記憶體比 0.6.0 少約 1.1 KB。
+- **底層操作（root）**：`devmem 位址 [8|16|32 [值]]` 讀寫暫存器或記憶體，`memdump 位址 [長度]` 看十六進位內容。例如 `devmem 0x60000318` 讀所有腳位，`devmem 0x60000310 32 4` 再 `devmem 0x60000308 32 4` 點亮 GPIO2 的藍色 LED。
+- Python `import machine`：`machine.mem32(位址)` 讀、`machine.mem32(位址, 值)` 寫（也有 mem8、mem16），`machine.freq()`、`machine.ticks_cpu()`（CPU 週期數）、`machine.unique_id()`、`machine.flash_id()`、`machine.reset()`。
+- ESP8266 沒有記憶體保護，讀錯位址會直接重開機，所以只開放 RAM、周邊暫存器、DPORT、IRAM 和 flash（後兩者唯讀）。寫 RAM 仍可能讓系統當掉，建議只寫暫存器。
+
 ## 0.6.0 "canopy" 新功能
 
 - **網頁版程式編輯器**：瀏覽器開 `http://板子IP/edit`，有語法顏色、行號、自動縮排，Ctrl-S 存檔、Ctrl-Enter 直接執行，輸出和 `input()` 就在下方。`.py`、`.sh`、`.bas` 都能跑。
@@ -148,10 +157,10 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 
 | Flash | 板子 | 韌體檔 | 檔案系統 | 內容 |
 |---|---|---|---|---|
-| **4 MB** | NodeMCU、Wemos D1 mini、大部分 ESP-12E/F | `firmware/liftcate-0.6.0-nodemcu-4M.bin` | 2 MB | 全部功能 |
-| **16 MB** | Wemos D1 mini Pro | `firmware/liftcate-0.6.0-d1minipro-16M.bin` | 14 MB | 全部功能 |
-| **2 MB** | ESP-WROOM-02、部分 ESP-12 模組 | `firmware/liftcate-0.6.0-generic-2M.bin` | 256 KB | 沒有 VNC 和 FTP，OTA 更新才放得下（DOUT 模式） |
-| **1 MB** | ESP-01 / ESP-01S、Sonoff 等 | `firmware/liftcate-0.6.0-lite-1M.bin` | 64 KB | 沒有 HTTPS／`ai`／mDNS（DOUT 模式） |
+| **4 MB** | NodeMCU、Wemos D1 mini、大部分 ESP-12E/F | `firmware/liftcate-0.6.1-nodemcu-4M.bin` | 2 MB | 全部功能 |
+| **16 MB** | Wemos D1 mini Pro | `firmware/liftcate-0.6.1-d1minipro-16M.bin` | 14 MB | 全部功能 |
+| **2 MB** | ESP-WROOM-02、部分 ESP-12 模組 | `firmware/liftcate-0.6.1-generic-2M.bin` | 256 KB | 沒有 VNC 和 FTP，OTA 更新才放得下（DOUT 模式） |
+| **1 MB** | ESP-01 / ESP-01S、Sonoff 等 | `firmware/liftcate-0.6.1-lite-1M.bin` | 64 KB | 沒有 HTTPS／`ai`／mDNS（DOUT 模式） |
 
 - 不知道板子的 flash 多大？執行 `python -m esptool --port COM3 flash_id`，看 "Detected flash size"。
 - 1 MB 精簡版因為空間不夠放兩份韌體，**不能用 OTA 更新**，只能接線燒錄。
@@ -162,7 +171,7 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 
 ```powershell
 pip install esptool
-python -m esptool --port COM3 write_flash 0x0 firmware\liftcate-0.6.0-nodemcu-4M.bin
+python -m esptool --port COM3 write_flash 0x0 firmware\liftcate-0.6.1-nodemcu-4M.bin
 ```
 
 - `COM3` 換成你的序列埠，可以在「裝置管理員 → 連接埠 (COM 和 LPT)」查到。找不到的話，先裝 CH340 或 CP2102 驅動。
@@ -203,7 +212,7 @@ pio run -e lite1m -t upload        # 1 MB 精簡版
 5. 從電腦登入，任選一種：
    - `ssh root@liftcate.local`（Windows 10 以上內建 ssh）
    - 瀏覽器開 `http://liftcate.local/term`
-   - `telnet liftcate.local`
+   - `telnet liftcate.local`（Telnet、FTP、VNC 預設關閉以節省記憶體，要用時先 `service telnetd enable` 再 `service telnetd start`）
    - 找不到 `liftcate.local` 時，改用板子的 IP（`ifconfig` 可以查）。
 
 ## 4. 多工
@@ -347,7 +356,7 @@ ssh root@liftcate.local 'df; free'         # 遠端執行指令
 scp notes.txt root@liftcate.local:/root/   # 傳檔到板子
 scp root@liftcate.local:/etc/motd .        # 從板子下載
 sftp root@liftcate.local                   # get / put / ls / mkdir / rm / rename
-ftp liftcate.local                         # 也可以用 FileZilla（被動模式、port 21）
+ftp liftcate.local                         # 先 service ftpd enable; service ftpd start，也可以用 FileZilla（被動模式、port 21）
 ```
 
 - 第一次開機時板子會產生 SSH 主機金鑰。`dmesg | grep sshd` 可以看到指紋，第一次連線時請核對。
@@ -371,7 +380,7 @@ ftp liftcate.local                         # 也可以用 FileZilla（被動模�
 ## 10. VNC 圖形桌面
 
 1. 安裝 VNC Viewer（RealVNC Viewer、TightVNC、TigerVNC 都可以，macOS 內建「螢幕共享」也行）。
-2. 連線到 `板子IP:5900`（有些程式要寫成 `板子IP::5900`）。
+2. VNC 預設關閉，先用 root 執行一次 `service vncd enable; service vncd start`，再連線到 `板子IP:5900`（有些程式要寫成 `板子IP::5900`）。
 3. 預設 VNC 密碼是 `liftcate`，請馬上用 root 執行 `vncpasswd 新密碼` 改掉（VNC 只用前 8 個字元）。
 
 - 畫面 480×320，左邊有「Terminal」「Monitor」「Files」「About」圖示，下方是工作列和時鐘。
@@ -500,7 +509,7 @@ ai config                        # 查看目前設定
 ## 18. 安全注意事項
 
 - 一定要改掉預設的 root 密碼。
-- Telnet、FTP、HTTP（包含瀏覽器終端機）都不加密，只能在信任的區域網路上使用。能用 SSH／scp／sftp 就用它們，不用的服務可以關掉：`service ftpd stop`、`service telnetd stop`。
+- Telnet、FTP、HTTP（包含瀏覽器終端機）都不加密，只能在信任的區域網路上使用。能用 SSH／scp／sftp 就用它們，Telnet、FTP、VNC 預設關閉，其他不用的服務可以用 `service 名稱 disable` 關掉。
 - 第一次 SSH 連線時，請用 `dmesg | grep sshd` 核對主機金鑰指紋。
 - OTA 與熱點密碼寫在 `lc_net.cpp` 的 `AP_PASSWORD`，正式使用前請改掉再自己編譯。
 - 網頁上傳韌體需要 root 帳密。
@@ -519,6 +528,7 @@ ai config                        # 查看目前設定
 | `lc_perm.*`、`lc_cmds_perm.cpp` | 檔案權限、群組、`chmod`／`chown` |
 | `lc_tar.cpp` | `tar`、`backup`、`restore` |
 | `lc_wdog.cpp` | 當機紀錄與記憶體看門狗 |
+| `lc_mem.*` | `devmem`、`memdump`、Python `machine.mem32` |
 | `lc_cmds*.cpp` | 內建指令 |
 | `lc_procfs.cpp` | `/proc` 與 `/dev` |
 | `lc_cron.cpp` | crond |
@@ -535,6 +545,7 @@ ai config                        # 查看目前設定
 
 ## 版本
 
+- 0.6.1：devmem／memdump 與 Python machine.mem32 等底層操作；修正 top 當機；Telnet、FTP、VNC 預設關閉；更多字串搬到 flash 省 RAM
 - 0.6.0 "canopy"：網頁程式編輯器、BASIC、git 精簡版、Python asyncio／struct／shelve 與 /lib 模組、chmod／chown／群組、tar／backup／restore、當機紀錄與看門狗、即時 top 與 meminfo、service enable/disable
 - 0.5.1：記憶體不夠時 VNC 不再讓板子當機（需要約 15 KB 可用記憶體，不夠時 Viewer 會顯示原因），VNC 少用 1.5 KB RAM，太長的剪貼簿會略過；CPU 改跑 160 MHz（`cpufreq 80` 可省電）；Python 大字典查找快約 20 倍
 - 0.5.0 "forest"：VNC 圖形桌面（視窗、終端機、系統監視器、檔案）

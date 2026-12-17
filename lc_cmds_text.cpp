@@ -501,7 +501,7 @@ int cmd_test(ARGS) {
     else if (op == "-gt") r = x > y; else if (op == "-ge") r = x >= y;
     else if (op == "<") r = isNum(a[0]) && isNum(a[2]) ? x < y : a[0] < a[2];
     else if (op == ">") r = isNum(a[0]) && isNum(a[2]) ? x > y : a[0] > a[2];
-    else { out.println("test: unknown operator " + op); return 2; }
+    else { out.println(String(F("test: unknown operator ")) + op); return 2; }
   }
   if (neg) r = !r;
   return r ? 0 : 1;

@@ -282,7 +282,7 @@ bool fsInit() {
   FSInfo info;
   LittleFS.info(info);
   klog(String("fs: LittleFS mounted on / (") + (info.usedBytes / 1024) + "K/" +
-       (info.totalBytes / 1024) + "K used)");
+       (info.totalBytes / 1024) + F("K used)"));
   fsPopulateDefaults(false);
   return true;
 }

@@ -93,10 +93,10 @@ Download from the [latest release](https://github.com/RSMN574/liftcate/releases/
 
 | Flash | Boards | File | Filesystem | What's in it |
 |---|---|---|---|---|
-| **4 MB** | NodeMCU, Wemos D1 mini, most ESP-12E/F | `liftcate-0.6.0-nodemcu-4M.bin` | 2 MB | everything |
-| **16 MB** | Wemos D1 mini Pro | `liftcate-0.6.0-d1minipro-16M.bin` | 14 MB | everything |
-| **2 MB** | ESP-WROOM-02, some ESP-12 modules | `liftcate-0.6.0-generic-2M.bin` | 256 KB | everything except VNC and FTP, so updates still fit (DOUT flash mode) |
-| **1 MB** | ESP-01 / ESP-01S, Sonoff and other 1 MB modules | `liftcate-0.6.0-lite-1M.bin` | 64 KB | no HTTPS / `ai` / mDNS, no OTA (DOUT flash mode) |
+| **4 MB** | NodeMCU, Wemos D1 mini, most ESP-12E/F | `liftcate-0.6.1-nodemcu-4M.bin` | 2 MB | everything |
+| **16 MB** | Wemos D1 mini Pro | `liftcate-0.6.1-d1minipro-16M.bin` | 14 MB | everything |
+| **2 MB** | ESP-WROOM-02, some ESP-12 modules | `liftcate-0.6.1-generic-2M.bin` | 256 KB | everything except VNC and FTP, so updates still fit (DOUT flash mode) |
+| **1 MB** | ESP-01 / ESP-01S, Sonoff and other 1 MB modules | `liftcate-0.6.1-lite-1M.bin` | 64 KB | no HTTPS / `ai` / mDNS, no OTA (DOUT flash mode) |
 
 Not sure how much flash your board has? Run `python -m esptool --port COM3 flash_id` and look at "Detected flash size".
 
@@ -104,7 +104,7 @@ Not sure how much flash your board has? Run `python -m esptool --port COM3 flash
 
 ```bash
 pip install esptool
-python -m esptool --port COM3 write_flash 0x0 liftcate-0.6.0-nodemcu-4M.bin
+python -m esptool --port COM3 write_flash 0x0 liftcate-0.6.1-nodemcu-4M.bin
 ```
 
 Replace `COM3` with your serial port (`/dev/ttyUSB0` on Linux, `/dev/cu.usbserial-*` on macOS). If no port shows up, install the CH340 or CP2102 driver.
@@ -114,7 +114,7 @@ Replace `COM3` with your serial port (`/dev/ttyUSB0` on Linux, `/dev/cu.usbseria
 1. Open a serial terminal at **115200** baud.
 2. Log in as **root** with password **liftcate**, then **change it right away**: `passwd <new password>`.
 3. Join WiFi: `wifi connect "MyWiFi" <password>`. The setting is saved. If it can't connect within 30 seconds, the board starts its own access point `liftcate-XXXXXX` (password `liftcate`, board IP `192.168.4.1`).
-4. From your computer: `ssh root@liftcate.local` (or `ssh root@<board-ip>`), `telnet liftcate.local`, or open `http://liftcate.local/term` in a browser.
+4. From your computer: `ssh root@liftcate.local` (or `ssh root@<board-ip>`), or open `http://liftcate.local/term` in a browser. Telnet, FTP and VNC are off by default to save memory; turn one on with `service telnetd enable` (then `service telnetd start` or reboot).
 
 ### Build from source
 
@@ -171,6 +171,20 @@ Run `python file.py`, `python -c '...'`, or put a `#!/bin/python` script in `/bi
 - **Not supported:** `async for` / `async with`, `match`, multiple inheritance from built-in types, most of the standard library beyond the modules above. Recursion is limited to 32 levels.
 
 > **Why not swap?** The ESP8266 has no MMU, so it cannot page memory out to flash the way Linux does. `shelve` is the honest alternative: keep large data on flash and only the index in RAM.
+
+### Low-level access (root)
+
+```sh
+devmem 0x60000318               # read GPIO_IN (all pin levels) like busybox devmem
+devmem 0x60000310 32 4          # GPIO2 as output (GPIO_ENABLE_W1TS)
+devmem 0x60000308 32 4          # GPIO2 low: the blue LED on most boards turns on
+memdump 0x40200000 64           # hex dump of the start of the firmware in flash
+cpufreq 80                      # or 160 MHz
+```
+
+In Python, `import machine` gives `machine.mem8/mem16/mem32(addr)` to read and `machine.mem32(addr, value)` to write, plus `machine.freq()` (`machine.freq(80000000)` to change it), `machine.ticks_cpu()` (CPU cycle counter), `machine.unique_id()`, `machine.flash_id()` and `machine.reset()`.
+
+The ESP8266 has no memory protection, so a read from a bad address resets the board. Only RAM, the peripheral registers (`0x60000000`), DPORT (`0x3FF00000`), IRAM and mapped flash are allowed, IRAM and flash read-only. Writing to RAM can still crash the system: use registers unless you know what is there.
 
 ### Web code editor
 
@@ -239,14 +253,14 @@ ssh root@liftcate.local 'df; free'         # run a command
 scp notes.txt root@liftcate.local:/root/   # copy to the board
 scp root@liftcate.local:/etc/motd .        # copy from the board
 sftp root@liftcate.local                   # get / put / ls / mkdir / rm / rename
-ftp liftcate.local                         # or FileZilla, passive mode, port 21
+ftp liftcate.local                         # after: service ftpd enable; service ftpd start
 ```
 
 The board makes its SSH host key on first boot. `dmesg | grep sshd` shows its fingerprint so you can check it the first time you connect. Logins use the same users and passwords as the console. The board handles one SSH and one FTP client at a time.
 
 ### VNC desktop
 
-Open a VNC viewer (RealVNC Viewer, TightVNC, TigerVNC, the macOS Screen Sharing app…) and connect to `<board-ip>:5900` (or `<board-ip>::5900`). The default VNC password is `liftcate`; change it right away as root with `vncpasswd <new>` (VNC uses at most 8 characters).
+VNC is off by default; turn it on once as root with `service vncd enable; service vncd start`. Then open a VNC viewer (RealVNC Viewer, TightVNC, TigerVNC, the macOS Screen Sharing app…) and connect to `<board-ip>:5900` (or `<board-ip>::5900`). The default VNC password is `liftcate`; change it right away as root with `vncpasswd <new>` (VNC uses at most 8 characters).
 
 - 480 × 320 desktop with **Terminal**, **Monitor**, **Files** and **About** icons, a taskbar and a clock.
 - Windows open with one click, move by dragging the title bar and close with the red ×.
@@ -335,7 +349,7 @@ Turn features off in `lc_config.h` to save flash:
 ## 🔐 Security notes
 
 - Change the default root password right after the first boot.
-- Telnet, FTP and HTTP (including the browser terminal) are not encrypted. Use SSH, scp or sftp when you can, and only use the others on a network you trust. Turn off what you don't use: `service ftpd stop`, `service telnetd stop`.
+- Telnet, FTP and HTTP (including the browser terminal) are not encrypted. Use SSH, scp or sftp when you can, and only use the others on a network you trust. Telnet, FTP and VNC are off unless you enable them; turn off anything else you don't use with `service <name> disable`.
 - VNC is not encrypted either, and its password protocol is weak. Change the VNC password with `vncpasswd`, and use it only on your own network.
 - Check the SSH host key fingerprint (`dmesg | grep sshd`) the first time you connect.
 - The OTA and access point password is `AP_PASSWORD` in `lc_net.cpp`. Change it and build your own firmware before real use.
@@ -354,6 +368,7 @@ Turn features off in `lc_config.h` to save flash:
 | `lc_perm.*`, `lc_cmds_perm.cpp` | file permissions, groups, `chmod` / `chown` |
 | `lc_tar.cpp` | `tar`, `backup`, `restore` |
 | `lc_wdog.cpp` | crash log and low-memory watchdog |
+| `lc_mem.*` | `devmem`, `memdump`, Python `machine.mem32` |
 | `lc_cmds*.cpp` | built-in commands |
 | `lc_procfs.cpp` | `/proc` and `/dev` |
 | `lc_net.*` | WiFi, telnetd, ntpd, mDNS, OTA, httpd, TLS |
@@ -380,6 +395,7 @@ Ideas and pull requests are welcome. Please open an [issue](https://github.com/R
 
 ## Versions
 
+- **0.6.1**: `devmem`, `memdump` and Python `machine.mem32` / `freq` / `ticks_cpu` for low-level access; `top` no longer crashes the board (it refreshes as a job instead of running the network inside itself); telnet, FTP and VNC are off by default (`service <name> enable`); more text moved from RAM to flash
 - **0.6.0 "canopy"**: web code editor, BASIC, git lite, Python `asyncio` / `struct` / `shelve` and `/lib` modules, `chmod` / `chown` / groups, `tar` / `backup` / `restore`, crash log and watchdog, live `top` and `meminfo`, `service enable/disable`
 - **0.5.1**: VNC no longer crashes the board when memory is short (needs about 15 KB free, otherwise the viewer shows why), uses 1.5 KB less RAM, skips huge clipboard pastes; CPU runs at 160 MHz (`cpufreq 80` to save power); Python dicts with many keys are about 20x faster
 - **0.5.0 "forest"**: VNC desktop with windows, terminal, system monitor and files

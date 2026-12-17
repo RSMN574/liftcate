@@ -71,9 +71,9 @@ int cmd_wifi(ARGS) {
 int cmd_nslookup(ARGS) {
   if (argc < 2) { out.println(F("usage: nslookup <host>")); return 1; }
   IPAddress ip;
-  if (!WiFi.hostByName(argv[1].c_str(), ip)) { out.println("nslookup: can't resolve " + argv[1]); return 1; }
-  out.println("Name:    " + argv[1]);
-  out.println("Address: " + ip.toString());
+  if (!WiFi.hostByName(argv[1].c_str(), ip)) { out.println(String(F("nslookup: can't resolve ")) + argv[1]); return 1; }
+  out.println(String(F("Name:    ")) + argv[1]);
+  out.println(String(F("Address: ")) + ip.toString());
   return 0;
 }
 
@@ -88,7 +88,7 @@ int cmd_ping(ARGS) {
     else host = argv[i];
   }
   IPAddress ip;
-  if (!WiFi.hostByName(host.c_str(), ip)) { out.println("ping: unknown host " + host); return 2; }
+  if (!WiFi.hostByName(host.c_str(), ip)) { out.println(String(F("ping: unknown host ")) + host); return 2; }
   out.printf_P(PSTR("PING %s (%s) tcp port %d\n"), host.c_str(), ip.toString().c_str(), port);
   int ok = 0;
   for (int i = 0; i < count && !lcKilled(); i++) {
@@ -136,20 +136,20 @@ static int httpGet(ShellCtx& s, Print& out, const String& url, const String& out
   bool ok;
 #if LC_WITH_TLS
   std::unique_ptr<BearSSL::WiFiClientSecure> tls;
-  if (url.startsWith("https://")) {
+  if (url.startsWith(F("https://"))) {
     tls.reset(netNewTls(hostOf(url), insecure, out));
     if (!tls) return 1;
     ok = http.begin(*tls, url);
   } else
 #endif
   {
-    if (url.startsWith("https://")) { out.println(F("https is disabled in this build (LC_WITH_TLS)")); return 1; }
+    if (url.startsWith(F("https://"))) { out.println(F("https is disabled in this build (LC_WITH_TLS)")); return 1; }
     ok = http.begin(plain, url);
   }
   if (!ok) { out.println(F("bad url")); return 1; }
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
   http.setUserAgent(F("liftcate/" LC_VERSION));
-  if (!quiet) { out.println("--> GET " + url); out.flush(); }
+  if (!quiet) { out.println(String(F("--> GET ")) + url); out.flush(); }
   int code = http.GET();
   if (code <= 0) { out.println(http.errorToString(code)); http.end(); return 1; }
   if (!quiet) out.printf_P(PSTR("HTTP %d, length %d\n"), code, http.getSize());
@@ -159,7 +159,7 @@ static int httpGet(ShellCtx& s, Print& out, const String& url, const String& out
   } else {
     String p = P(outFile);
     File f = LittleFS.open(p, "w");
-    if (!f) { out.println("cannot write " + outFile); http.end(); return 1; }
+    if (!f) { out.println(String(F("cannot write ")) + outFile); http.end(); return 1; }
     int n = http.writeToStream(&f);
     f.close();
     if (!quiet) out.printf_P(PSTR("saved '%s' (%d bytes)\n"), p.c_str(), n);
@@ -216,14 +216,14 @@ int netHttp(const String& method, const String& url, const String& body, const S
   StreamString msg;
 #if LC_WITH_TLS
   std::unique_ptr<BearSSL::WiFiClientSecure> tls;
-  if (url.startsWith("https://")) {
+  if (url.startsWith(F("https://"))) {
     tls.reset(netNewTls(hostOf(url), false, msg));
     if (!tls) { err = msg; err.trim(); return 1; }
     ok = http.begin(*tls, url);
   } else
 #endif
   {
-    if (url.startsWith("https://")) { err = F("https is disabled in this build (LC_WITH_TLS)"); return 1; }
+    if (url.startsWith(F("https://"))) { err = F("https is disabled in this build (LC_WITH_TLS)"); return 1; }
     ok = http.begin(plain, url);
   }
   if (!ok) { err = F("bad url"); return 1; }
@@ -333,7 +333,7 @@ int otaGithub(Print& out, int argc, String* argv, bool insecure) {
 
   // TLS needs one ~22 KB block; stop the file servers for a moment if the heap is short
   bool stopped[2] = {false, false};
-  if (base.startsWith("https://") && ESP.getMaxFreeBlockSize() < 22000) {
+  if (base.startsWith(F("https://")) && ESP.getMaxFreeBlockSize() < 22000) {
     for (int i = 0; i < 2; i++)
       if (serviceRunning(OTA_SPARE_SERVICES[i])) { serviceStop(OTA_SPARE_SERVICES[i]); stopped[i] = true; }
     if (stopped[0] || stopped[1]) out.println(F("ota: stopped sshd/ftpd for a moment to free memory"));
@@ -342,7 +342,7 @@ int otaGithub(Print& out, int argc, String* argv, bool insecure) {
     for (int i = 0; i < 2; i++) if (stopped[i]) serviceStart(OTA_SPARE_SERVICES[i]);
   };
 
-  out.println("ota: checking " + base + F("/manifest.txt"));
+  out.println(String(F("ota: checking ")) + base + F("/manifest.txt"));
   out.flush();
   int code = 0;
   String body, err;
@@ -381,9 +381,9 @@ int otaGithub(Print& out, int argc, String* argv, bool insecure) {
 }
 
 int otaFlash(Print& out, const String& url, bool insecure) {
-  out.println("ota: downloading " + url);
+  out.println(String(F("ota: downloading ")) + url);
   out.flush();
-  klog("ota: update from " + url);
+  klog(String(F("ota: update from ")) + url);
   ESPhttpUpdate.rebootOnUpdate(false);
   static Print* po;
   static int lastPct;
@@ -396,7 +396,7 @@ int otaFlash(Print& out, const String& url, bool insecure) {
   t_httpUpdate_return r;
   WiFiClient plain;
 #if LC_WITH_TLS
-  if (url.startsWith("https://")) {
+  if (url.startsWith(F("https://"))) {
     std::unique_ptr<BearSSL::WiFiClientSecure> tls(netNewTls(hostOf(url), insecure, out));
     if (!tls) return 1;
     r = ESPhttpUpdate.update(*tls, url, LC_VERSION);
@@ -412,7 +412,7 @@ int otaFlash(Print& out, const String& url, bool insecure) {
     return 0;
   }
   if (r == HTTP_UPDATE_NO_UPDATES) { out.println(F("ota: server says no update")); return 0; }
-  out.println("ota: failed: " + ESPhttpUpdate.getLastErrorString());
+  out.println(String(F("ota: failed: ")) + ESPhttpUpdate.getLastErrorString());
   return 1;
 }
 

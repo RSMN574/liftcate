@@ -35,6 +35,9 @@ struct Job {
   // read builtin
   String readVar;
   bool readWait = false;
+  // top refresh (runs as job steps so it never blocks the scheduler)
+  bool topOn = false;
+  uint16_t topLeft = 0, topMs = 2000;
   // output
   JobOut jout;
   Print* out = nullptr;

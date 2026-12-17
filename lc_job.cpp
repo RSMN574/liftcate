@@ -92,7 +92,7 @@ static bool compile(Job& j, const String& prog, String& err) {
     String w = firstWord(j.st[i]);
     if (w == "if") { stack.push_back(i); branches.push_back(-1); branches.push_back(i); }
     else if (w == "elif" || w == "else") {
-      if (stack.empty() || firstWord(j.st[stack.back()]) != "if") { err = w + " without if"; return false; }
+      if (stack.empty() || firstWord(j.st[stack.back()]) != "if") { err = w + F(" without if"); return false; }
       j.jmp[branches.back()] = i;
       branches.push_back(i);
     } else if (w == "fi") {
@@ -112,7 +112,7 @@ static bool compile(Job& j, const String& prog, String& err) {
       int loop = -1;
       for (int k = stack.size() - 1; k >= 0; k--)
         if (firstWord(j.st[stack[k]]) != "if") { loop = stack[k]; break; }
-      if (loop < 0) { err = w + " outside a loop"; return false; }
+      if (loop < 0) { err = w + F(" outside a loop"); return false; }
       j.jmp[i] = loop;
     }
   }
@@ -131,8 +131,8 @@ static Proc* spawnChild(Job& j, Proc* p, const String& prog, const String& name,
 static int runScriptFile(Job& j, Proc* p, const String& path, int argc, String* argv, bool share,
                          bool& paused) {
   String prog = fsReadFile(path);
-  bool py = path.endsWith(".py") || prog.startsWith("#!/bin/python") || prog.startsWith("#!/usr/bin/python");
-  bool bas = path.endsWith(".bas") || prog.startsWith("#!/bin/basic");
+  bool py = path.endsWith(F(".py")) || prog.startsWith(F("#!/bin/python")) || prog.startsWith(F("#!/usr/bin/python"));
+  bool bas = path.endsWith(F(".bas")) || prog.startsWith(F("#!/bin/basic"));
   if (j.sync) {
     if (py) return lpyRunSync(prog, *j.ctx, *j.out, argv, argc);
     if (bas) return basicRunSync(prog, *j.ctx, *j.out);
@@ -147,6 +147,7 @@ static int runScriptFile(Job& j, Proc* p, const String& path, int argc, String* 
 }
 
 // Executes the statement at pc. Returns false when the job must pause.
+void topScreen(Print& out);
 static bool stepStmt(Job& j, Proc* p) {
   String stmt = j.st[j.pc];
   String rest;
@@ -241,6 +242,39 @@ static bool stepStmt(Job& j, Proc* p) {
     }
   }
   if (simple) {
+    // top refreshing: one screen per step, then sleep like `sleep` does. Waiting inside the
+    // command would run the network and other sessions nested on this stack (crashed boards)
+    if (w == "top" && !j.sync && p) {
+      if (!j.topOn) {
+        int count = 0;
+        float sec = 2;
+        bool ok = true;
+        String a = expandWord(*j.ctx, rest), t;
+        while (a.length()) {
+          t = firstWord(a, &a);
+          if (t == F("-b")) count = 1;
+          else if (t == F("-n") && a.length()) count = firstWord(a, &a).toInt();
+          else if (t == F("-d") && a.length()) sec = firstWord(a, &a).toFloat();
+          else ok = false;
+        }
+        if (ok && count != 1) {
+          j.topOn = true;
+          j.topLeft = count;
+          j.topMs = sec < 0.5f ? 500 : sec > 60 ? 60000 : (uint16_t)(sec * 1000);
+        }
+      }
+      if (j.topOn) {
+        if (p->killed) { j.topOn = false; j.lastRc = 130; return true; }
+        out.print(F("\x1b[2J\x1b[H"));
+        topScreen(out);
+        if (j.topLeft && --j.topLeft == 0) { j.topOn = false; j.lastRc = 0; return true; }
+        j.pc--;  // run this statement again
+        p->wakeAt = millis() + j.topMs;
+        if (!p->wakeAt) p->wakeAt = 1;
+        p->state = 'S';
+        return false;
+      }
+    }
     if (w == "sleep") {
       String a = expandWord(*j.ctx, rest);
       uint32_t ms = (uint32_t)(a.toFloat() * 1000);
@@ -292,7 +326,7 @@ static bool stepStmt(Job& j, Proc* p) {
       if (w == "sh" || w == "source" || w == ".") {
         if (argc < 2) { out.println(F("usage: sh <script> [args]")); j.lastRc = 2; return true; }
         path = fsResolve(j.ctx->cwd, homeOf(j.ctx->user), argv[1]);
-        if (!LittleFS.exists(path) || fsIsDir(path)) { out.println("sh: " + argv[1] + F(": No such file")); j.lastRc = 127; return true; }
+        if (!LittleFS.exists(path) || fsIsDir(path)) { out.println(String(F("sh: ")) + argv[1] + F(": No such file")); j.lastRc = 127; return true; }
         j.lastRc = runScriptFile(j, p, path, argc - 1, argv + 1, w != "sh", paused);
         return !paused;
       }
@@ -300,9 +334,9 @@ static bool stepStmt(Job& j, Proc* p) {
         String prog, name = F("basic");
         if (argc >= 2) {
           path = fsResolve(j.ctx->cwd, homeOf(j.ctx->user), argv[1]);
-          if (!LittleFS.exists(path) && !argv[1].endsWith(".bas") && LittleFS.exists(path + ".bas")) path += ".bas";
-          if (!LittleFS.exists(path) || fsIsDir(path)) { out.println("basic: can't open file '" + argv[1] + "'"); j.lastRc = 2; return true; }
-          if (!permCanRead(j.ctx->user, path)) { out.println("basic: " + argv[1] + F(": Permission denied")); j.lastRc = 1; return true; }
+          if (!LittleFS.exists(path) && !argv[1].endsWith(F(".bas")) && LittleFS.exists(path + F(".bas"))) path += ".bas";
+          if (!LittleFS.exists(path) || fsIsDir(path)) { out.println(String(F("basic: can't open file '")) + argv[1] + "'"); j.lastRc = 2; return true; }
+          if (!permCanRead(j.ctx->user, path)) { out.println(String(F("basic: ")) + argv[1] + F(": Permission denied")); j.lastRc = 1; return true; }
           prog = fsReadFile(path);
           name += " " + argv[1];
         }
@@ -331,8 +365,8 @@ static bool stepStmt(Job& j, Proc* p) {
           return false;
         }
         path = fsResolve(j.ctx->cwd, homeOf(j.ctx->user), argv[1]);
-        if (!LittleFS.exists(path) || fsIsDir(path)) { out.println("python: can't open file '" + argv[1] + "'"); j.lastRc = 2; return true; }
-        if (!permCanRead(j.ctx->user, path)) { out.println("python: " + argv[1] + F(": Permission denied")); j.lastRc = 1; return true; }
+        if (!LittleFS.exists(path) || fsIsDir(path)) { out.println(String(F("python: can't open file '")) + argv[1] + "'"); j.lastRc = 2; return true; }
+        if (!permCanRead(j.ctx->user, path)) { out.println(String(F("python: ")) + argv[1] + F(": Permission denied")); j.lastRc = 1; return true; }
         String prog = fsReadFile(path);
         if (j.sync || !p) { j.lastRc = lpyRunSync(prog, *j.ctx, out, argv + 1, argc - 1); return true; }
         Proc* c = spawnChild(j, p, prog, "python " + argv[1], true, argv + 1, argc - 1, Job::PYTHON);
@@ -362,7 +396,7 @@ static Job* newJob(const String& prog, ShellCtx* shared, const ShellCtx& base, c
   for (int i = 0; i < j->nargs; i++) j->args[i] = args[i];
   if (engine == Job::PYTHON) {
     String dir = j->ctx->cwd;
-    if (j->nargs > 0 && j->args[0].endsWith(".py")) dir = fsDirname(fsResolve(j->ctx->cwd, homeOf(j->ctx->user), j->args[0]));
+    if (j->nargs > 0 && j->args[0].endsWith(F(".py"))) dir = fsDirname(fsResolve(j->ctx->cwd, homeOf(j->ctx->user), j->args[0]));
     j->py = lpyCreate(prog, err, dir);
     if (!j->py) { delete j; return nullptr; }
     return j;

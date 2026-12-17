@@ -208,7 +208,7 @@ int cmd_mqtt(ARGS) {
   }
   MqttClient m;
   String err;
-  if (!m.connect(c, err)) { out.println("mqtt: " + err); return 1; }
+  if (!m.connect(c, err)) { out.println(String(F("mqtt: ")) + err); return 1; }
   if (op == "pub") {
     String msg;
     if (pos.size() >= 3) {

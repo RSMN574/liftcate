@@ -339,8 +339,8 @@ static int runSimple(ShellCtx& s, const String& seg, Print& out, const String* i
     bool ok = false;
     inBuf = procfsRead(p, ok);
     if (!ok) {
-      if (!LittleFS.exists(p) || fsIsDir(p)) { out.println("lsh: " + inFile + F(": No such file")); return 1; }
-      if (!permCanRead(s.user, p)) { out.println("lsh: " + inFile + F(": Permission denied")); return 1; }
+      if (!LittleFS.exists(p) || fsIsDir(p)) { out.println(String(F("lsh: ")) + inFile + F(": No such file")); return 1; }
+      if (!permCanRead(s.user, p)) { out.println(String(F("lsh: ")) + inFile + F(": Permission denied")); return 1; }
       inBuf = fsReadFile(p);
     }
     in = &inBuf;
@@ -350,7 +350,7 @@ static int runSimple(ShellCtx& s, const String& seg, Print& out, const String* i
   if (!cmd) {
     String path;
     if (isScriptPath(s, argv[0], path)) {
-      if (!permCanRead(s.user, path)) { out.println("lsh: " + argv[0] + F(": Permission denied")); return 126; }
+      if (!permCanRead(s.user, path)) { out.println(String(F("lsh: ")) + argv[0] + F(": Permission denied")); return 126; }
       String prog = fsReadFile(path);
       return jobRunSync(prog, s, pipeOut ? *pipeOut : out, argv, argc);
     }
@@ -504,7 +504,7 @@ static void loginOk(LcSession& s, const String& user) {
   setSessionProc(s, "-lsh", user);
   klog(String(F("login: ")) + user + F(" on ") + s.tty);
   s.term.print(fsReadFile("/etc/motd"));
-  String profile = homeOf(user) + "/.profile";
+  String profile = homeOf(user) + F("/.profile");
   if (LittleFS.exists(profile)) {
     Proc* p = jobSpawn(fsReadFile(profile), profile, &s.ctx, s.ctx, s.pid, s.idx, true);
     if (p) { s.fgPid = p->pid; return; }
@@ -835,7 +835,7 @@ bool shellAttachTelnet(WiFiClient& c) {
     // IAC WILL ECHO, IAC WILL SUPPRESS-GO-AHEAD, IAC DO SUPPRESS-GO-AHEAD
     const uint8_t neg[] = {255, 251, 1, 255, 251, 3, 255, 253, 3};
     s.client.write(neg, sizeof(neg));
-    klog(String(F("telnetd: connection from ")) + c.remoteIP().toString() + " -> " + s.tty);
+    klog(String(F("telnetd: connection from ")) + c.remoteIP().toString() + F(" -> ") + s.tty);
     startLogin(s);
     return true;
   }
@@ -858,7 +858,7 @@ int shellAttachWeb(const String& user, const char* tty) {
     s.io = s.pipe;
     s.term.io = s.pipe;
     s.tty = String(tty) + (i - 1);
-    klog(String(F("terminal for ")) + user + " -> " + s.tty);
+    klog(String(F("terminal for ")) + user + F(" -> ") + s.tty);
     loginOk(s, user);
     return i;
   }

@@ -5,7 +5,7 @@
 #include "lc_config.h"
 
 #define LC_NAME      "liftcate"
-#define LC_VERSION  "0.6.0"
+#define LC_VERSION "0.6.1"
 #define LC_CODENAME  "canopy"
 
 // ---- kernel log (dmesg) ----

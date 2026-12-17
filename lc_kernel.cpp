@@ -250,11 +250,12 @@ bool serviceRunning(const String& name) {
   return s && s->pid;
 }
 
-// /etc/services.conf: "disabled=ftpd mdnsd" keeps those from starting at boot
+// /etc/services.conf: "disabled=ftpd mdnsd" keeps those from starting at boot. Without the
+// file, the unencrypted and memory-hungry ones stay off: `service <name> enable` turns them on
 static String disabledList() {
   String c = fsReadFile(F("/etc/services.conf"));
   int at = c.indexOf(F("disabled="));
-  if (at < 0) return String();
+  if (at < 0) return String(F(" telnetd ftpd vncd "));
   int e = c.indexOf('\n', at);
   String l = " " + c.substring(at + 9, e < 0 ? c.length() : e) + " ";
   l.replace(',', ' ');

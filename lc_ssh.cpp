@@ -853,7 +853,7 @@ static void chReply(bool want, bool ok) {
 static void startExec(const String& cmd) {
   Conn& k = *C;
   // scp -t <dir/file> (upload to us) / scp -f <file> (download)
-  if (cmd.startsWith("scp ")) {
+  if (cmd.startsWith(F("scp "))) {
     String rest = cmd.substring(4);
     bool sink = false, source = false;
     String path;
@@ -1150,7 +1150,7 @@ void sshTick() {
     line.concat((const char*)k.rx.data(), nl - k.rx.begin());
     k.rx.erase(k.rx.begin(), nl + 1);
     line.trim();
-    if (!line.startsWith("SSH-2.0-")) return;  // other banner lines are allowed before it
+    if (!line.startsWith(F("SSH-2.0-"))) return;  // other banner lines are allowed before it
     k.vc = line;
     k.phase = 1;
     sendKexinit();

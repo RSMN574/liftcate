@@ -27,6 +27,8 @@
 #include "lc_job.h"
 #include "lc_mqtt.h"
 #include "lc_perm.h"
+#include "lc_mem.h"
+bool cpuSet(int mhz);  // lc_cmds.cpp
 
 // ============================================================ values
 enum VT : uint8_t { T_UNDEF, T_NONE, T_BOOL, T_INT, T_FLOAT, T_FUNC, T_BUILTIN, T_MODULE,
@@ -119,6 +121,8 @@ static DictObj* newDict(Value& out) { DictObj* d = new DictObj(); out = mkObj(T_
   X(F_exists, "os.exists") X(F_sexit, "sys.exit") \
   X(F_gmode, "gpio.mode") X(F_gwrite, "gpio.write") X(F_gread, "gpio.read") X(F_gadc, "gpio.adc") \
   X(F_gpwm, "gpio.pwm") X(F_gled, "gpio.led") \
+  X(F_gmem8, "gpio.mem8") X(F_gmem16, "gpio.mem16") X(F_gmem32, "gpio.mem32") X(F_gfreq, "gpio.freq") \
+  X(F_greset, "gpio.reset") X(F_guid, "gpio.unique_id") X(F_gticks, "gpio.ticks_cpu") X(F_gflashid, "gpio.flash_id") \
   X(F_isinstance, "isinstance") X(F_hasattr, "hasattr") X(F_getattr, "getattr") X(F_setattr, "setattr") \
   X(F_callable, "callable") X(F_map, "map") X(F_filter, "filter") X(F_set, "set") X(F_frozenset, "frozenset") \
   X(F_iter, "iter") X(F_next, "next") X(F_id, "id") X(F_format, "format") X(F_staticmethod, "staticmethod") \
@@ -3849,6 +3853,40 @@ static void callBuiltin(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Va
     case F_gread: NEED(1); r = mkInt(digitalRead(asI(a[0]))); return;
     case F_gadc: r = mkInt(analogRead(A0)); return;
     case F_gpwm: NEED(2); analogWrite(asI(a[0]), asI(a[1])); return;
+    case F_gmem8: case F_gmem16: case F_gmem32: {
+      // machine.mem32(addr) reads, machine.mem32(addr, value) writes (root only, see lc_mem.cpp)
+      NEED(1);
+      int w = id == F_gmem8 ? 8 : id == F_gmem16 ? 16 : 32;
+      uint32_t addr = (uint32_t)asI(a[0]);
+      if (vm.ctx->user != "root") { lfail(vm, F("PermissionError"), F("memory access needs root")); return; }
+      const __FlashStringHelper* why = memCheck(addr, w, n > 1);
+      if (why) { lfail(vm, F("ValueError"), why); return; }
+      if (n > 1) { memWrite(addr, w, (uint32_t)asI(a[1])); return; }
+      r = mkInt((int32_t)memRead(addr, w));
+      return;
+    }
+    case F_gfreq:
+      if (n > 0) {
+        int hz = asI(a[0]), mhz = hz >= 1000000 ? hz / 1000000 : hz;
+        if (vm.ctx->user != "root") { lfail(vm, F("PermissionError"), F("changing the clock needs root")); return; }
+        if ((mhz != 80 && mhz != 160) || !cpuSet(mhz)) { lfail(vm, F("ValueError"), F("freq must be 80 or 160 MHz")); return; }
+        return;
+      }
+      r = mkInt((int32_t)ESP.getCpuFreqMHz() * 1000000);
+      return;
+    case F_greset:
+      if (vm.ctx->user != "root") { lfail(vm, F("PermissionError"), F("reset needs root")); return; }
+      ESP.restart();
+      return;
+    case F_guid: { char b[9]; snprintf_P(b, sizeof b, PSTR("%06x"), (unsigned)ESP.getChipId()); r = mkStr(String(b)); return; }
+    case F_gticks: r = mkInt((int32_t)ESP.getCycleCount()); return;
+    case F_gflashid:
+#ifndef HOST_MOCK
+      r = mkInt((int32_t)ESP.getFlashChipId());
+#else
+      r = mkInt(0);
+#endif
+      return;
     case F_gled: NEED(1); pinMode(LED_BUILTIN, OUTPUT); digitalWrite(LED_BUILTIN, truthy(a[0]) ? LOW : HIGH); return;
     case F_isinstance: NEED(2); r = mkBool(typeMatches(vm, a[0], a[1])); return;
     case F_hasattr: case F_getattr: {

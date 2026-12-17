@@ -73,11 +73,11 @@ void cronTick() {
     l.trim();
     if (!l.length() || l[0] == '#') continue;
     line++;
-    if (l.startsWith("@reboot")) {
+    if (l.startsWith(F("@reboot"))) {
       if (!bootDone) runCmd(l.substring(7));
       continue;
     }
-    if (l.startsWith("@every")) {
+    if (l.startsWith(F("@every"))) {
       String rest = l.substring(6);
       rest.trim();
       int sp = rest.indexOf(' ');

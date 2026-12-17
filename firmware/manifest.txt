@@ -1,6 +1,6 @@
 # read by `ota github` on the board: latest version and one file per flash size
-version=0.6.0
-1M=liftcate-0.6.0-lite-1M.bin
-2M=liftcate-0.6.0-generic-2M.bin
-4M=liftcate-0.6.0-nodemcu-4M.bin
-16M=liftcate-0.6.0-d1minipro-16M.bin
+version=0.6.1
+1M=liftcate-0.6.1-lite-1M.bin
+2M=liftcate-0.6.1-generic-2M.bin
+4M=liftcate-0.6.1-nodemcu-4M.bin
+16M=liftcate-0.6.1-d1minipro-16M.bin

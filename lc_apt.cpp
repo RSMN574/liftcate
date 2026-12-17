@@ -53,7 +53,7 @@ static std::vector<String> aptSources() {
 // every package in the downloaded index (source url appended as a 5th field by apt update)
 static std::vector<PkgInfo> aptIndex() {
   std::vector<PkgInfo> v;
-  String txt = fsReadFile(String(APT_DIR) + "/index");
+  String txt = fsReadFile(String(APT_DIR) + F("/index"));
   int st = 0;
   while (st < (int)txt.length()) {
     int e = txt.indexOf('\n', st);
@@ -76,10 +76,10 @@ static const PkgInfo* findPkg(const std::vector<PkgInfo>& idx, const String& nam
   for (auto& p : idx) if (p.name == name) return &p;
   return nullptr;
 }
-static String listPath(const String& name) { return String(APT_DIR) + "/" + name + ".list"; }
+static String listPath(const String& name) { return String(APT_DIR) + "/" + name + F(".list"); }
 static String installedVersion(const String& name) {
   String t = fsReadFile(listPath(name));
-  if (!t.startsWith("Version: ")) return String();
+  if (!t.startsWith(F("Version: "))) return String();
   int e = t.indexOf('\n');
   return t.substring(9, e < 0 ? t.length() : e);
 }
@@ -118,12 +118,12 @@ static bool installBundle(Print& out, const String& bundle, const String& expect
     String l = txt.substring(st, e);
     st = e + 1;
     if (l.endsWith("\r")) l.remove(l.length() - 1);
-    if (l.startsWith("=== ")) {
+    if (l.startsWith(F("=== "))) {
       String f = l.substring(4);
       f.trim();
-      if (!f.startsWith("/") || f.indexOf("..") >= 0 || f.startsWith("/etc/passwd") || f.startsWith("/etc/shadow") ||
-          f.startsWith("/var/lib/apt") || f.startsWith("/proc") || f.startsWith("/dev")) {
-        out.println("E: refusing to install to " + f);
+      if (!f.startsWith("/") || f.indexOf("..") >= 0 || f.startsWith(F("/etc/passwd")) || f.startsWith(F("/etc/shadow")) ||
+          f.startsWith(F("/var/lib/apt")) || f.startsWith(F("/proc")) || f.startsWith(F("/dev"))) {
+        out.println(String(F("E: refusing to install to ")) + f);
         return false;
       }
       files.push_back(f);
@@ -131,8 +131,8 @@ static bool installBundle(Print& out, const String& bundle, const String& expect
       continue;
     }
     if (body) continue;
-    if (l.startsWith("Package:")) { name = l.substring(8); name.trim(); }
-    else if (l.startsWith("Version:")) { version = l.substring(8); version.trim(); }
+    if (l.startsWith(F("Package:"))) { name = l.substring(8); name.trim(); }
+    else if (l.startsWith(F("Version:"))) { version = l.substring(8); version.trim(); }
   }
   if (!validName(name) || (expectName.length() && name != expectName)) { out.println(F("E: bad package header")); return false; }
   // pass 2: write the files
@@ -151,7 +151,7 @@ static bool installBundle(Print& out, const String& bundle, const String& expect
     int en = e < 0 ? txt.length() : e + 1;
     String l = txt.substring(st, en);
     st = en;
-    if (l.startsWith("=== ")) {
+    if (l.startsWith(F("=== "))) {
       flush();
       cur = l.substring(4);
       cur.trim();
@@ -169,7 +169,7 @@ static bool installBundle(Print& out, const String& bundle, const String& expect
 
 static bool aptRemoveOne(Print& out, const String& name, bool quiet) {
   String t = fsReadFile(listPath(name));
-  if (!t.length()) { if (!quiet) out.println("E: package '" + name + "' is not installed"); return false; }
+  if (!t.length()) { if (!quiet) out.println(String(F("E: package '")) + name + F("' is not installed")); return false; }
   int st = t.indexOf('\n') + 1, n = 0;
   while (st > 0 && st < (int)t.length()) {
     int e = t.indexOf('\n', st);
@@ -189,7 +189,7 @@ static bool aptInstallOne(ShellCtx& s, Print& out, const std::vector<PkgInfo>& i
   for (auto& d : done) if (d == name) return true;
   done.push_back(name);
   const PkgInfo* p = findPkg(idx, name);
-  if (!p) { out.println("E: Unable to locate package " + name + " (try 'apt update')"); return false; }
+  if (!p) { out.println(String(F("E: Unable to locate package ")) + name + F(" (try 'apt update')")); return false; }
   if (depth > 8) { out.println(F("E: dependency chain too deep")); return false; }
   if (p->deps.length()) {
     String d = p->deps;
@@ -205,13 +205,13 @@ static bool aptInstallOne(ShellCtx& s, Print& out, const std::vector<PkgInfo>& i
     }
   }
   String iv = installedVersion(name);
-  if (iv.length() && verCmp(iv, p->version) >= 0) { out.println(name + " is already the newest version (" + iv + ")."); return true; }
-  String tmp = String(APT_DIR) + "/partial.pkg";
-  String url = p->source + "/" + name + ".pkg";
-  out.println("Get: " + url);
+  if (iv.length() && verCmp(iv, p->version) >= 0) { out.println(name + F(" is already the newest version (") + iv + ")."); return true; }
+  String tmp = String(APT_DIR) + F("/partial.pkg");
+  String url = p->source + "/" + name + F(".pkg");
+  out.println(String(F("Get: ")) + url);
   out.flush();
   fsMkdirs(APT_DIR);
-  if (netFetchFile(s, out, url, tmp, true, insecure) != 0) { fsRemove(tmp); out.println("E: failed to fetch " + name); return false; }
+  if (netFetchFile(s, out, url, tmp, true, insecure) != 0) { fsRemove(tmp); out.println(String(F("E: failed to fetch ")) + name); return false; }
   if (iv.length()) aptRemoveOne(out, name, true);  // upgrade: drop old files first
   String got;
   bool ok = installBundle(out, tmp, name, got);
@@ -238,10 +238,10 @@ int cmd_apt(ARGS) {
     String all;
     int n = 0, srcN = 0;
     for (auto& src : aptSources()) {
-      String tmp = String(APT_DIR) + "/index.part";
-      out.println("Get:" + String(++srcN) + " " + src + "/index.txt");
+      String tmp = String(APT_DIR) + F("/index.part");
+      out.println(String(F("Get:")) + String(++srcN) + " " + src + F("/index.txt"));
       out.flush();
-      if (netFetchFile(s, out, src + "/index.txt", tmp, true, insecure) != 0) { out.println("W: failed to fetch " + src); continue; }
+      if (netFetchFile(s, out, src + "/index.txt", tmp, true, insecure) != 0) { out.println(String(F("W: failed to fetch ")) + src); continue; }
       String t = fsReadFile(tmp);
       fsRemove(tmp);
       int st = 0;
@@ -287,7 +287,7 @@ int cmd_apt(ARGS) {
       Dir d = LittleFS.openDir(APT_DIR);
       while (d.next()) {
         String f = d.fileName();
-        if (!f.endsWith(".list")) continue;
+        if (!f.endsWith(F(".list"))) continue;
         String nm = f.substring(0, f.length() - 5);
         if (findPkg(idx, nm)) continue;
         out.printf_P(PSTR("%-14s %-8s (local) [installed]\n"), nm.c_str(), installedVersion(nm).c_str());
@@ -302,16 +302,16 @@ int cmd_apt(ARGS) {
     const auto idx = aptIndex();
     const PkgInfo* p = findPkg(idx, argv[2]);
     String iv = installedVersion(argv[2]);
-    if (!p && !iv.length()) { out.println("E: no package '" + argv[2] + "'"); return 1; }
-    out.println("Package: " + argv[2]);
+    if (!p && !iv.length()) { out.println(String(F("E: no package '")) + argv[2] + "'"); return 1; }
+    out.println(String(F("Package: ")) + argv[2]);
     if (p) {
-      out.println("Version: " + p->version);
-      if (p->deps.length()) out.println("Depends: " + p->deps);
-      out.println("Source: " + p->source);
-      out.println("Description: " + p->desc);
+      out.println(String(F("Version: ")) + p->version);
+      if (p->deps.length()) out.println(String(F("Depends: ")) + p->deps);
+      out.println(String(F("Source: ")) + p->source);
+      out.println(String(F("Description: ")) + p->desc);
     }
     if (iv.length()) {
-      out.println("Installed: " + iv);
+      out.println(String(F("Installed: ")) + iv);
       String t = fsReadFile(listPath(argv[2]));
       out.print("Files:\n" + t.substring(t.indexOf('\n') + 1));
     }
@@ -324,7 +324,7 @@ int cmd_apt(ARGS) {
     int bad = 0;
     for (int i = 2; i < argc; i++) {
       if (argv[i].startsWith("-")) continue;
-      if (argv[i].endsWith(".pkg")) {  // local package file
+      if (argv[i].endsWith(F(".pkg"))) {  // local package file
         String nm;
         if (!installBundle(out, P(argv[i]), String(), nm)) bad++;
         continue;
@@ -349,7 +349,7 @@ int cmd_apt(ARGS) {
     for (auto& p : idx) {
       String iv = installedVersion(p.name);
       if (!iv.length() || verCmp(iv, p.version) >= 0) continue;
-      out.println("Upgrading " + p.name + " " + iv + " -> " + p.version);
+      out.println(String(F("Upgrading ")) + p.name + " " + iv + F(" -> ") + p.version);
       if (aptInstallOne(s, out, idx, p.name, insecure, done, 0)) n++; else bad++;
     }
     out.printf_P(PSTR("%d upgraded, %d failed.\n"), n, bad);

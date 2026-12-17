@@ -89,7 +89,7 @@ bool webAuth(bool rootOnly) {
   // HTTP basic auth checked against /etc/passwd
   if (!web->hasHeader("Authorization")) { web->requestAuthentication(BASIC_AUTH, "liftcate"); return false; }
   String h = web->header("Authorization");
-  if (!h.startsWith("Basic ")) { web->requestAuthentication(BASIC_AUTH, "liftcate"); return false; }
+  if (!h.startsWith(F("Basic "))) { web->requestAuthentication(BASIC_AUTH, "liftcate"); return false; }
   static const char* T = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   String enc = h.substring(6), dec;
   uint32_t acc = 0;

@@ -31,7 +31,7 @@ bool readAny(const String& p, String& text) {
 
 bool getInput(ShellCtx& s, Print& out, const char* cmd, const String& fileArg, const String* in, String& text) {
   if (fileArg.length() && fileArg != "-") {
-    if (!fileArg.startsWith("/proc") && LittleFS.exists(P(fileArg)) && !chkRead(s, out, cmd, P(fileArg))) return false;
+    if (!fileArg.startsWith(F("/proc")) && LittleFS.exists(P(fileArg)) && !chkRead(s, out, cmd, P(fileArg))) return false;
     if (!readAny(P(fileArg), text)) { out.println(String(cmd) + ": " + fileArg + F(": No such file")); return false; }
     return true;
   }
@@ -81,16 +81,16 @@ static int cmd_ls(ARGS) {
   for (int t = 0; t < nt; t++) {
     String p = targets[t].length() ? P(targets[t]) : s.cwd;
     if (nt > 1 && fsIsDir(p)) out.println(targets[t] + ":");
-    if (p == "/proc" || p == "/dev" || p.startsWith("/proc/")) { procfsList(p, out); continue; }
+    if (p == "/proc" || p == "/dev" || p.startsWith(F("/proc/"))) { procfsList(p, out); continue; }
     if (!fsIsDir(p)) {
-      if (!LittleFS.exists(p)) { out.println("ls: cannot access '" + targets[t] + F("': No such file or directory")); rc = 2; continue; }
+      if (!LittleFS.exists(p)) { out.println(String(F("ls: cannot access '")) + targets[t] + F("': No such file or directory")); rc = 2; continue; }
       File f = LittleFS.open(p, "r");
       if (lng) { PermInfo pi = permGet(p); out.printf_P(PSTR("%s %-6s %-6s %8s %s\n"), permModeString(pi).c_str(), pi.owner.c_str(), pi.group.c_str(), humanSize(f.size()).c_str(), targets[t].c_str()); }
       else out.println(targets[t]);
       f.close();
       continue;
     }
-    if (!permCanRead(s.user, p)) { out.println("ls: cannot open directory '" + targets[t] + F("': Permission denied")); rc = 2; continue; }
+    if (!permCanRead(s.user, p)) { out.println(String(F("ls: cannot open directory '")) + targets[t] + F("': Permission denied")); rc = 2; continue; }
     Dir d = LittleFS.openDir(p);
     int col = 0;
     if (p == "/" && (all || true)) {  // virtual mount points
@@ -125,8 +125,8 @@ static int cmd_cd(ARGS) {
   String arg = argc > 1 ? argv[1] : String("~");
   if (arg == "-") arg = envGet("OLDPWD");
   String p = P(arg);
-  if (!fsIsDir(p)) { out.println("cd: " + arg + F(": No such directory")); return 1; }
-  if (s.user != "root" && !permAllowed(s.user, p, 'x')) { out.println("cd: " + arg + F(": Permission denied")); return 1; }
+  if (!fsIsDir(p)) { out.println(String(F("cd: ")) + arg + F(": No such directory")); return 1; }
+  if (s.user != "root" && !permAllowed(s.user, p, 'x')) { out.println(String(F("cd: ")) + arg + F(": Permission denied")); return 1; }
   envSet("OLDPWD", s.cwd);
   s.cwd = p;
   return 0;
@@ -158,7 +158,7 @@ static int cmd_cat(ARGS) {
     if (ok) { emit(v); continue; }
     if (LittleFS.exists(p) && !fsIsDir(p) && !chkRead(s, out, "cat", p)) { rc = 1; continue; }
     File f = LittleFS.open(p, "r");
-    if (!f || f.isDirectory()) { out.println("cat: " + argv[i] + F(": No such file")); rc = 1; continue; }
+    if (!f || f.isDirectory()) { out.println(String(F("cat: ")) + argv[i] + F(": No such file")); rc = 1; continue; }
     if (num) { String t = f.readString(); emit(t); }
     else {
       uint8_t buf[128];
@@ -187,7 +187,7 @@ static int cmd_touch(ARGS) {
     if (!chkWrite(s, out, "touch", p)) return 1;
     bool isNew = !LittleFS.exists(p);
     File f = LittleFS.open(p, "a");
-    if (!f) { out.println("touch: cannot touch '" + argv[i] + "'"); return 1; }
+    if (!f) { out.println(String(F("touch: cannot touch '")) + argv[i] + "'"); return 1; }
     f.close();
     if (isNew) permCreated(s.user, p);
   }
@@ -200,12 +200,12 @@ static int cmd_mkdir(ARGS) {
   for (int i = 1; i < argc; i++) {
     if (argv[i] == "-p") continue;
     String p = P(argv[i]);
-    if (LittleFS.exists(p)) { if (!pf) out.println("mkdir: '" + argv[i] + F("' exists")); continue; }
+    if (LittleFS.exists(p)) { if (!pf) out.println(String(F("mkdir: '")) + argv[i] + F("' exists")); continue; }
     String top = p;  // the first directory that does not exist yet
     while (!LittleFS.exists(fsDirname(top)) && fsDirname(top) != "/") top = fsDirname(top);
     if (!chkWrite(s, out, "mkdir", top)) return 1;
     bool ok = pf ? fsMkdirs(p) : LittleFS.mkdir(p);
-    if (!ok) { out.println("mkdir: cannot create '" + argv[i] + "'"); return 1; }
+    if (!ok) { out.println(String(F("mkdir: cannot create '")) + argv[i] + "'"); return 1; }
     for (String q = p;; q = fsDirname(q)) { permCreated(s.user, q); if (q == top || q.length() <= 1) break; }
   }
   return 0;
@@ -221,10 +221,10 @@ static int cmd_rm(ARGS) {
     files++;
     String p = P(argv[i]);
     if (p == "/") { out.println(F("rm: refusing to remove '/'")); rc = 1; continue; }
-    if (!LittleFS.exists(p)) { if (!force) { out.println("rm: " + argv[i] + F(": No such file")); rc = 1; } continue; }
-    if (fsIsDir(p) && !rec) { out.println("rm: " + argv[i] + F(": is a directory (use -r)")); rc = 1; continue; }
+    if (!LittleFS.exists(p)) { if (!force) { out.println(String(F("rm: ")) + argv[i] + F(": No such file")); rc = 1; } continue; }
+    if (fsIsDir(p) && !rec) { out.println(String(F("rm: ")) + argv[i] + F(": is a directory (use -r)")); rc = 1; continue; }
     if (!chkDelete(s, out, "rm", p)) { rc = 1; continue; }
-    if (!fsRemoveRecursive(p)) { out.println("rm: cannot remove " + argv[i]); rc = 1; }
+    if (!fsRemoveRecursive(p)) { out.println(String(F("rm: cannot remove ")) + argv[i]); rc = 1; }
     else permForget(p);
   }
   if (!files) { out.println(F("usage: rm [-rf] <path>...")); return 1; }
@@ -279,11 +279,11 @@ static int cmd_cp(ARGS) {
   int rc = 0;
   for (int i = 0; i < n - 1; i++) {
     String src = P(a[i]);
-    if (fsIsDir(src) && !rec) { out.println("cp: -r not specified; omitting directory '" + a[i] + "'"); rc = 1; continue; }
+    if (fsIsDir(src) && !rec) { out.println(String(F("cp: -r not specified; omitting directory '")) + a[i] + "'"); rc = 1; continue; }
     String dst = destPath(s, src, a[n - 1]);
     if (!chkRead(s, out, "cp", src) || !chkWrite(s, out, "cp", dst)) { rc = 1; continue; }
     bool isNew = !LittleFS.exists(dst);
-    if (copyTree(src, dst)) { out.println("cp: failed to copy '" + a[i] + "'"); rc = 1; }
+    if (copyTree(src, dst)) { out.println(String(F("cp: failed to copy '")) + a[i] + "'"); rc = 1; }
     else if (isNew) permCreated(s.user, dst);
   }
   return rc;
@@ -294,7 +294,7 @@ static int cmd_mv(ARGS) {
   int rc = 0;
   for (int i = 1; i < argc - 1; i++) {
     String src = P(argv[i]);
-    if (!LittleFS.exists(src)) { out.println("mv: " + argv[i] + F(": No such file")); rc = 1; continue; }
+    if (!LittleFS.exists(src)) { out.println(String(F("mv: ")) + argv[i] + F(": No such file")); rc = 1; continue; }
     String dst = destPath(s, src, argv[argc - 1]);
     if (dst == src) continue;
     if (!chkDelete(s, out, "mv", src) || !chkWrite(s, out, "mv", dst)) { rc = 1; continue; }
@@ -395,10 +395,10 @@ static int cmd_du(ARGS) {
 static int cmd_stat(ARGS) {
   if (argc < 2) { out.println(F("usage: stat <path>")); return 1; }
   String p = P(argv[1]);
-  if (!LittleFS.exists(p) && !fsIsDir(p)) { out.println("stat: cannot stat '" + argv[1] + "'"); return 1; }
+  if (!LittleFS.exists(p) && !fsIsDir(p)) { out.println(String(F("stat: cannot stat '")) + argv[1] + "'"); return 1; }
   File f = LittleFS.open(p, "r");
   bool dir = fsIsDir(p);
-  out.println("  File: " + p);
+  out.println(String(F("  File: ")) + p);
   out.printf_P(PSTR("  Size: %u\t\tType: %s\n"), dir || !f ? 0 : (unsigned)f.size(), dir ? "directory" : "regular file");
   if (f) {
     time_t c = f.getCreationTime(), m = f.getLastWrite();
@@ -479,7 +479,7 @@ static int cmd_false(ARGS) { return 1; }
 static int cmd_nproc(ARGS) { out.println(1); return 0; }
 
 // CPU clock: 160 MHz (default) or 80 MHz to save power; kept in /etc/cpu.conf
-static bool cpuSet(int mhz) {
+bool cpuSet(int mhz) {
 #ifndef HOST_MOCK
   return system_update_cpu_freq(mhz);
 #else
@@ -513,10 +513,10 @@ static int cmd_date(ARGS) {
 }
 
 static int cmd_env(ARGS) {
-  out.println("USER=" + s.user);
-  out.println("HOME=" + homeOf(s.user));
-  out.println("PWD=" + s.cwd);
-  out.println("HOSTNAME=" + shellHostname());
+  out.println(String(F("USER=")) + s.user);
+  out.println(String(F("HOME=")) + homeOf(s.user));
+  out.println(String(F("PWD=")) + s.cwd);
+  out.println(String(F("HOSTNAME=")) + shellHostname());
   envPrint(out);
   return 0;
 }
@@ -576,7 +576,7 @@ static int cmd_exit(ARGS) {
 static int cmd_reboot(ARGS) {
   if (!needRoot(s, out, "reboot")) return 1;
   out.println(F("The system is going down for reboot NOW!"));
-  klog("init: reboot requested by " + s.user);
+  klog(String(F("init: reboot requested by ")) + s.user);
   out.flush();
   lcSleep(300);
   ESP.restart();
@@ -659,7 +659,7 @@ static String memK(int32_t b) {
   return t;
 }
 
-static void topScreen(Print& out) {
+void topScreen(Print& out) {
   int run = 0, sleep = 0, stop = 0;
   for (int i = 0; i < LC_MAX_PROCS; i++) {
     if (!procs[i].pid) continue;
@@ -688,24 +688,16 @@ static void topScreen(Print& out) {
   }
 }
 
-// top [-b] [-n count] [-d seconds]: refreshes until Ctrl-C (-b / -n 1: print once)
+// top [-b] [-n count] [-d seconds]: typed at a prompt it refreshes until Ctrl-C (the job engine
+// runs that loop, see lc_job.cpp); here, inside pipes and $(...), it prints one screen
 static int cmd_top(ARGS) {
-  int count = 0;
-  float delaySec = 2;
   for (int i = 1; i < argc; i++) {
-    if (argv[i] == "-b") count = 1;
-    else if (argv[i] == "-n" && i + 1 < argc) count = argv[++i].toInt();
-    else if (argv[i] == "-d" && i + 1 < argc) delaySec = argv[++i].toFloat();
-    else { out.println(F("usage: top [-b] [-n count] [-d seconds]   (Ctrl-C to quit)")); return 2; }
+    if (argv[i] == "-b") continue;
+    if ((argv[i] == "-n" || argv[i] == "-d") && i + 1 < argc) { i++; continue; }
+    out.println(F("usage: top [-b] [-n count] [-d seconds]   (Ctrl-C to quit)"));
+    return 2;
   }
-  if (delaySec < 0.5) delaySec = 0.5;
-  for (int k = 0; !count || k < count; k++) {
-    if (count != 1) out.print(F("\x1b[2J\x1b[H"));
-    topScreen(out);
-    if (count == 1 || (count && k + 1 >= count)) break;
-    out.flush();
-    if (!lcSleep((uint32_t)(delaySec * 1000))) break;
-  }
+  topScreen(out);
   return 0;
 }
 
@@ -744,7 +736,7 @@ static int cmd_meminfo(ARGS) {
 static int sigNum(const String& a) {
   String x = a;
   x.toUpperCase();
-  if (x.startsWith("SIG")) x = x.substring(3);
+  if (x.startsWith(F("SIG"))) x = x.substring(3);
   if (x == "KILL") return 9;
   if (x == "TERM") return 15;
   if (x == "INT") return 2;
@@ -767,9 +759,9 @@ static int cmd_kill(ARGS) {
     int pid = a.toInt();
     n++;
     Proc* p = procFind(pid);
-    if (!p) { out.println("kill: (" + a + F(") - No such process")); rc = 1; continue; }
+    if (!p) { out.println(String(F("kill: (")) + a + F(") - No such process")); rc = 1; continue; }
     if (pid == 1) { out.println(F("kill: cannot kill init")); rc = 1; continue; }
-    if (!mayKill(s, p)) { out.println("kill: (" + a + F(") - Operation not permitted")); rc = 1; continue; }
+    if (!mayKill(s, p)) { out.println(String(F("kill: (")) + a + F(") - Operation not permitted")); rc = 1; continue; }
     if (curProc && pid == curProc->pid) { curProc->killed = true; continue; }
     procKill(pid, sig);
   }
@@ -861,7 +853,7 @@ static int cmd_service(ARGS) {
   }
   if (argc < 3) { out.println(F("usage: service <name> start|stop|restart|status|enable|disable")); return 1; }
   Service* sv = findService(argv[1]);
-  if (!sv) { out.println("service: unknown service " + argv[1]); return 1; }
+  if (!sv) { out.println(String(F("service: unknown service ")) + argv[1]); return 1; }
   if (argv[2] == "status") { out.println(String(sv->name) + (sv->pid ? F(" is running") : F(" is stopped"))); return sv->pid ? 0 : 3; }
   if (!needRoot(s, out, "service")) return 1;
   if (argv[2] == "enable" || argv[2] == "disable") {
@@ -903,9 +895,9 @@ static int cmd_passwd(ARGS) {
   String pw = argc > 2 ? argv[2] : (argc > 1 ? argv[1] : String());
   if (!pw.length()) { out.println(F("usage: passwd [user] <new-password>")); return 1; }
   if (who != s.user && !needRoot(s, out, "passwd")) return 1;
-  if (!authUserExists(who)) { out.println("passwd: user '" + who + F("' does not exist")); return 1; }
+  if (!authUserExists(who)) { out.println(String(F("passwd: user '")) + who + F("' does not exist")); return 1; }
   authSetPassword(who, pw);
-  out.println("passwd: password updated for " + who);
+  out.println(String(F("passwd: password updated for ")) + who);
   return 0;
 }
 
@@ -915,14 +907,14 @@ static int cmd_useradd(ARGS) {
   if (authUserExists(argv[1])) { out.println(F("useradd: user exists")); return 1; }
   authSetPassword(argv[1], argv[2]);
   fsMkdirs(homeOf(argv[1]));
-  out.println("useradd: created " + argv[1] + " (home " + homeOf(argv[1]) + ")");
+  out.println(String(F("useradd: created ")) + argv[1] + F(" (home ") + homeOf(argv[1]) + ")");
   return 0;
 }
 
 static int cmd_userdel(ARGS) {
   if (argc < 2) { out.println(F("usage: userdel <user>")); return 1; }
   if (!needRoot(s, out, "userdel")) return 1;
-  if (!authDeleteUser(argv[1])) { out.println("userdel: cannot delete " + argv[1]); return 1; }
+  if (!authDeleteUser(argv[1])) { out.println(String(F("userdel: cannot delete ")) + argv[1]); return 1; }
   String all = fsReadFile(F("/etc/group"));  // drop the user from every group
   for (int i = 0; i < (int)all.length();) {
     int e = all.indexOf('\n', i);
@@ -986,7 +978,7 @@ int cmd_head(ARGS); int cmd_tail(ARGS); int cmd_wc(ARGS); int cmd_grep(ARGS); in
 int cmd_sort(ARGS); int cmd_uniq(ARGS); int cmd_cut(ARGS); int cmd_tr(ARGS); int cmd_rev(ARGS);
 int cmd_tee(ARGS); int cmd_nl(ARGS); int cmd_basename(ARGS); int cmd_dirname(ARGS); int cmd_seq(ARGS);
 int cmd_printf(ARGS); int cmd_expr(ARGS); int cmd_test(ARGS); int cmd_which(ARGS); int cmd_md5sum(ARGS);
-int cmd_sha1sum(ARGS); int cmd_diff(ARGS); int cmd_xargs(ARGS); int cmd_yes(ARGS); int cmd_watch(ARGS); int cmd_chmod(ARGS); int cmd_chown(ARGS); int cmd_chgrp(ARGS); int cmd_groups(ARGS); int cmd_groupadd(ARGS); int cmd_groupdel(ARGS); int cmd_usermod(ARGS); int cmd_tar(ARGS); int cmd_backup(ARGS); int cmd_restore(ARGS); int cmd_crashlog(ARGS); int cmd_watchdog(ARGS);
+int cmd_sha1sum(ARGS); int cmd_diff(ARGS); int cmd_xargs(ARGS); int cmd_yes(ARGS); int cmd_watch(ARGS); int cmd_chmod(ARGS); int cmd_chown(ARGS); int cmd_chgrp(ARGS); int cmd_groups(ARGS); int cmd_groupadd(ARGS); int cmd_groupdel(ARGS); int cmd_usermod(ARGS); int cmd_tar(ARGS); int cmd_backup(ARGS); int cmd_restore(ARGS); int cmd_crashlog(ARGS); int cmd_watchdog(ARGS); int cmd_devmem(ARGS); int cmd_memdump(ARGS);
 int cmd_base64(ARGS); int cmd_cal(ARGS);
 // defined in lc_cmds_net.cpp
 int cmd_ifconfig(ARGS); int cmd_wifi(ARGS); int cmd_nslookup(ARGS); int cmd_ping(ARGS); int cmd_wget(ARGS);
@@ -1003,14 +995,14 @@ static int cmd_python(ARGS) {
   if (argc < 2) { out.println(F("usage: python <file.py> [args...]  |  python -c 'code'")); return 2; }
   if (argv[1] == "-c" && argc > 2) return lpyRunSync(argv[2], s, out, argv + 2, argc - 2);
   String path = P(argv[1]);
-  if (!LittleFS.exists(path) || fsIsDir(path)) { out.println("python: can't open file '" + argv[1] + "'"); return 2; }
+  if (!LittleFS.exists(path) || fsIsDir(path)) { out.println(String(F("python: can't open file '")) + argv[1] + "'"); return 2; }
   return lpyRunSync(fsReadFile(path), s, out, argv + 1, argc - 1);
 }
 static int cmd_basic(ARGS) {
   if (argc < 2) { out.println(F("usage: basic <file.bas>  (or just `basic` at the prompt for interactive mode)")); return 2; }
   String path = P(argv[1]);
-  if (!LittleFS.exists(path) && LittleFS.exists(path + ".bas")) path += ".bas";
-  if (!LittleFS.exists(path) || fsIsDir(path)) { out.println("basic: can't open file '" + argv[1] + "'"); return 2; }
+  if (!LittleFS.exists(path) && LittleFS.exists(path + F(".bas"))) path += ".bas";
+  if (!LittleFS.exists(path) || fsIsDir(path)) { out.println(String(F("basic: can't open file '")) + argv[1] + "'"); return 2; }
   if (!chkRead(s, out, "basic", path)) return 1;
   return basicRunSync(fsReadFile(path), s, out);
 }
@@ -1018,7 +1010,7 @@ static int cmd_sh(ARGS) {
   if (argc < 2) { if (in) return jobRunSync(*in, s, out); out.println(F("usage: sh <script> [args...]")); return 2; }
   if (argv[1] == "-c" && argc > 2) return jobRunSync(argv[2], s, out, argv + 2, argc - 2);
   String path = P(argv[1]);
-  if (!LittleFS.exists(path) || fsIsDir(path)) { out.println("sh: " + argv[1] + F(": No such file")); return 127; }
+  if (!LittleFS.exists(path) || fsIsDir(path)) { out.println(String(F("sh: ")) + argv[1] + F(": No such file")); return 127; }
   return jobRunSync(fsReadFile(path), s, out, argv + 1, argc - 1);
 }
 
@@ -1040,7 +1032,7 @@ const BuiltinCmd commands[] PROGMEM = {
   {"env", cmd_env}, {"printenv", cmd_env}, {"export", cmd_export}, {"unset", cmd_unset},
   {"history", cmd_history}, {"clear", cmd_clear}, {"sleep", cmd_sleep}, {"time", cmd_time}, {"watch", cmd_watch},
   {"sync", cmd_sync}, {"nproc", cmd_nproc}, {"cpufreq", cmd_cpufreq}, {"logger", cmd_logger},
-  {"ps", cmd_ps}, {"top", cmd_top}, {"meminfo", cmd_meminfo}, {"crashlog", cmd_crashlog}, {"tar", cmd_tar}, {"chmod", cmd_chmod}, {"chown", cmd_chown}, {"chgrp", cmd_chgrp}, {"groups", cmd_groups}, {"groupadd", cmd_groupadd}, {"groupdel", cmd_groupdel}, {"usermod", cmd_usermod}, {"backup", cmd_backup}, {"restore", cmd_restore}, {"watchdog", cmd_watchdog}, {"kill", cmd_kill}, {"killall", cmd_killall}, {"pidof", cmd_pidof},
+  {"ps", cmd_ps}, {"top", cmd_top}, {"meminfo", cmd_meminfo}, {"crashlog", cmd_crashlog}, {"tar", cmd_tar}, {"chmod", cmd_chmod}, {"chown", cmd_chown}, {"chgrp", cmd_chgrp}, {"groups", cmd_groups}, {"groupadd", cmd_groupadd}, {"groupdel", cmd_groupdel}, {"usermod", cmd_usermod}, {"backup", cmd_backup}, {"restore", cmd_restore}, {"watchdog", cmd_watchdog}, {"devmem", cmd_devmem}, {"memdump", cmd_memdump}, {"kill", cmd_kill}, {"killall", cmd_killall}, {"pidof", cmd_pidof},
   {"jobs", cmd_jobs}, {"fg", cmd_fg}, {"bg", cmd_bg}, {"nohup", cmd_nohup}, {"service", cmd_service},
   {"crontab", cmd_crontab},
   {"whoami", cmd_whoami}, {"id", cmd_id}, {"who", cmd_who}, {"passwd", cmd_passwd}, {"useradd", cmd_useradd},
@@ -1064,7 +1056,7 @@ static const char HELP[] PROGMEM =
   "shell      sh source read test [ expr true false which export unset env\n"
   "           history clear sleep time watch exit logout\n"
   "processes  ps top kill killall pidof jobs fg bg wait nohup service crontab\n"
-  "system     uname hostname uptime free meminfo df mount dmesg crashlog watchdog date cal sync nproc cpufreq\n"
+  "system     uname hostname uptime free meminfo df mount dmesg crashlog watchdog date cal sync nproc cpufreq devmem memdump\n"
   "           logger reboot poweroff mkfs liftfetch\n"
   "users      whoami id who passwd useradd userdel usermod groups groupadd groupdel su vncpasswd\n"
   "network    ifconfig wifi nslookup ping wget curl httpd ota mqtt ai\n"

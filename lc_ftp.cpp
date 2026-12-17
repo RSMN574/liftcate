@@ -218,7 +218,7 @@ static void pumpData() {
       if (n <= 0) {
         if (!data.connected()) {
           endData();
-          klog(String(F("ftpd: ")) + user + F(" uploaded ") + xpath + " (" + xbytes + " bytes)");
+          klog(String(F("ftpd: ")) + user + F(" uploaded ") + xpath + " (" + xbytes + F(" bytes)"));
           reply(226, F("Transfer complete"));
         }
         return;

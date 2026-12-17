@@ -9,7 +9,7 @@ static const char* const procFiles[] = {"cpuinfo", "meminfo", "uptime", "loadavg
 
 bool procfsIsDir(const String& p) {
   if (p == "/proc" || p == "/dev") return true;
-  if (p.startsWith("/proc/")) {
+  if (p.startsWith(F("/proc/"))) {
     String rest = p.substring(6);
     return rest.length() && rest.indexOf('/') < 0 && isdigit(rest[0]) && procFind(rest.toInt());
   }
@@ -25,7 +25,7 @@ String procfsRead(const String& p, bool& ok) {
     for (int i = 0; i < 16; i++) r += (char)(RANDOM_REG32 & 0xff);
     return r;
   }
-  if (!p.startsWith("/proc/")) { ok = false; return String(); }
+  if (!p.startsWith(F("/proc/"))) { ok = false; return String(); }
   String f = p.substring(6);
   if (f == "cpuinfo") {
     snprintf_P(b, sizeof(b), PSTR("processor\t: 0\nmodel name\t: Tensilica Xtensa LX106 (ESP8266)\ncpu MHz\t\t: %d\n"),

@@ -116,7 +116,7 @@ Download from the [latest release](https://github.com/RSMN574/liftcate/releases/
 
 The `-ota.bin` files next to them are for `ota github` and the `/update` page; you don't flash those by hand. On the ESP32 boards the serial console is UART0 (the USB-to-serial chip on most dev boards). The ESP32 builds leave out SSH because its crypto comes from BearSSL, which the ESP32 core doesn't ship; telnet, the browser terminal and FTP work. Pin numbers are the chip's GPIO numbers (`gpio write 2 1`, or `GP2` / `IO2`); the ESP8266 `D1`-style names only exist on the ESP8266.
 
-**Arduino Uno / Nano (ATmega328P)** have 2 KB of RAM, too little for liftcate itself. Support for them is being planned separately.
+**Arduino Uno / Nano (ATmega328P)** have 2 KB of RAM, too little for liftcate, and are not supported.
 
 Not sure how much flash your board has? Run `python -m esptool --port COM3 flash_id` and look at "Detected flash size".
 
@@ -457,7 +457,6 @@ Turn features off in `lc_config.h` to save flash:
 
 - [ ] Test reports from more boards (ESP-01, Wemos D1 mini, Sonoff, ESP32, Pico W…)
 - [ ] SSH on the ESP32 (port the crypto to mbedTLS)
-- [ ] Arduino Uno / Nano support
 - [ ] SSH public-key login
 - [ ] One bytecode for Python, BASIC and shell scripts (BASIC done in 0.6.2, shell next)
 - [ ] More `apt` packages (send yours as a pull request)

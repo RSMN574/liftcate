@@ -92,7 +92,7 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統，0.9.0 起也能跑在 **
 - `uname -a`、`lscpu`、`/proc/cpuinfo`、Python 的 `sys.platform` 會顯示實際的晶片；`ota github` 會挑這塊板子的韌體。
 - ESP32 系列沒有 SSH（SSH 的加密用 BearSSL，ESP32 核心沒有），Telnet、瀏覽器終端機、FTP 照常可用；ESP32-C3 另外拿掉 VNC、mDNS 和 Arduino IDE 網路上傳才放得下。
 - 腳位用晶片的 GPIO 編號（`gpio write 2 1`，也可寫 `GP2`、`IO2`）；`D1` 這種名稱只有 ESP8266 有。
-- Arduino Uno／Nano 只有 2 KB RAM，跑不動 liftcate 本體，另外規劃中。
+- Arduino Uno／Nano 只有 2 KB RAM，跑不動 liftcate，不支援。
 - 新板子目前只在編譯階段驗證過，還沒在實體板子上跑過，有問題請回報。
 
 ## 0.8.0 "pulse"：更完整的 GPIO 與底層操作

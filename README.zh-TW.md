@@ -81,6 +81,12 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 
 ---
 
+## 0.6.2：BASIC 跑在 Python 虛擬機上
+
+- `RUN` 會把 BASIC 程式編譯成和 Python 一樣的位元組碼，在同一個虛擬機執行。這是「Python、BASIC、shell 共用一種位元組碼」的第一步。
+- 迴圈比舊的直譯器快約 25%（在模擬器量測）；BASIC 程式也是一般工作，Ctrl-C、`&`、`ps`、`kill` 都能用。
+- 錯誤訊息照樣標出 BASIC 行號，例如 `?division by zero in line 25`。
+
 ## 0.6.1 修正
 
 - `top` 不會再讓板子當機（改成以工作方式定時刷新，不再在指令裡面跑網路）。
@@ -96,7 +102,7 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 
   ![網頁編輯器](docs/img/web-editor.png)
 
-- **BASIC 直譯器**：`basic` 進入互動模式（`LIST`、`RUN`、`SAVE "名稱"`、`LOAD`、`BYE`），或 `basic game.bas` 直接跑。有 `INPUT`、`GOSUB`、`FOR/WHILE`、`DATA/READ`、`DIM`，以及 `LED`、`DWRITE`、`DREAD`、`AREAD` 控制腳位。
+- **BASIC**：`basic` 進入互動模式（`LIST`、`RUN`、`SAVE "名稱"`、`LOAD`、`BYE`），或 `basic game.bas` 直接跑。有 `INPUT`、`GOSUB`、`FOR/WHILE`、`DATA/READ`、`DIM`，以及 `LED`、`DWRITE`、`DREAD`、`AREAD` 控制腳位。
 - **git 精簡版**：`git clone 擁有者/repo [-p 子資料夾]`、`git pull`、`git status`、`git log`，從 GitHub 拉檔案。自己改過的檔案會保留，`git pull -f` 才會蓋掉。不支援 push 和歷史紀錄。
 - **Python 新模組**：`async def`／`await` 與 `asyncio`（`run`、`sleep`、`create_task`、`gather`、`wait_for`、`Event`、`Queue`），`struct`，`random.choices`／`gauss`，`binascii.hexlify`；`/lib` 內建 `heapq`、`bisect`、`functools`、`itertools`。
 - **shelve（取代 swap 的做法）**：ESP8266 沒有 MMU，無法像 Linux 那樣把記憶體換到 flash。改用 `shelve.open('/root/data.db')`，資料存在 flash，RAM 只放索引（每個 key 8 bytes）。
@@ -157,10 +163,10 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 
 | Flash | 板子 | 韌體檔 | 檔案系統 | 內容 |
 |---|---|---|---|---|
-| **4 MB** | NodeMCU、Wemos D1 mini、大部分 ESP-12E/F | `firmware/liftcate-0.6.1-nodemcu-4M.bin` | 2 MB | 全部功能 |
-| **16 MB** | Wemos D1 mini Pro | `firmware/liftcate-0.6.1-d1minipro-16M.bin` | 14 MB | 全部功能 |
-| **2 MB** | ESP-WROOM-02、部分 ESP-12 模組 | `firmware/liftcate-0.6.1-generic-2M.bin` | 256 KB | 沒有 VNC 和 FTP，OTA 更新才放得下（DOUT 模式） |
-| **1 MB** | ESP-01 / ESP-01S、Sonoff 等 | `firmware/liftcate-0.6.1-lite-1M.bin` | 64 KB | 沒有 HTTPS／`ai`／mDNS（DOUT 模式） |
+| **4 MB** | NodeMCU、Wemos D1 mini、大部分 ESP-12E/F | `firmware/liftcate-0.6.2-nodemcu-4M.bin` | 2 MB | 全部功能 |
+| **16 MB** | Wemos D1 mini Pro | `firmware/liftcate-0.6.2-d1minipro-16M.bin` | 14 MB | 全部功能 |
+| **2 MB** | ESP-WROOM-02、部分 ESP-12 模組 | `firmware/liftcate-0.6.2-generic-2M.bin` | 256 KB | 沒有 VNC 和 FTP，OTA 更新才放得下（DOUT 模式） |
+| **1 MB** | ESP-01 / ESP-01S、Sonoff 等 | `firmware/liftcate-0.6.2-lite-1M.bin` | 64 KB | 沒有 HTTPS／`ai`／mDNS（DOUT 模式） |
 
 - 不知道板子的 flash 多大？執行 `python -m esptool --port COM3 flash_id`，看 "Detected flash size"。
 - 1 MB 精簡版因為空間不夠放兩份韌體，**不能用 OTA 更新**，只能接線燒錄。
@@ -171,7 +177,7 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 
 ```powershell
 pip install esptool
-python -m esptool --port COM3 write_flash 0x0 firmware\liftcate-0.6.1-nodemcu-4M.bin
+python -m esptool --port COM3 write_flash 0x0 firmware\liftcate-0.6.2-nodemcu-4M.bin
 ```
 
 - `COM3` 換成你的序列埠，可以在「裝置管理員 → 連接埠 (COM 和 LPT)」查到。找不到的話，先裝 CH340 或 CP2102 驅動。
@@ -523,7 +529,7 @@ ai config                        # 查看目前設定
 | `lc_shell.*` | 終端機、登入、行編輯、指令解析與展開 |
 | `lc_job.*` | 腳本直譯器（if/for/while、背景工作） |
 | `lc_lpy.*` | 迷你 Python 編譯器與虛擬機（asyncio、struct、shelve） |
-| `lc_basic.*` | BASIC 直譯器 |
+| `lc_basic.*` | BASIC 編輯器與編譯器（編成 Python 位元組碼） |
 | `lc_git.cpp` | git 精簡版 |
 | `lc_perm.*`、`lc_cmds_perm.cpp` | 檔案權限、群組、`chmod`／`chown` |
 | `lc_tar.cpp` | `tar`、`backup`、`restore` |
@@ -545,6 +551,7 @@ ai config                        # 查看目前設定
 
 ## 版本
 
+- 0.6.2：BASIC 改為編譯成 Python 位元組碼，在同一個虛擬機執行（Python、BASIC、shell 共用位元組碼的第一步），快約 25%
 - 0.6.1：devmem／memdump 與 Python machine.mem32 等底層操作；修正 top 當機；Telnet、FTP、VNC 預設關閉；更多字串搬到 flash 省 RAM
 - 0.6.0 "canopy"：網頁程式編輯器、BASIC、git 精簡版、Python asyncio／struct／shelve 與 /lib 模組、chmod／chown／群組、tar／backup／restore、當機紀錄與看門狗、即時 top 與 meminfo、service enable/disable
 - 0.5.1：記憶體不夠時 VNC 不再讓板子當機（需要約 15 KB 可用記憶體，不夠時 Viewer 會顯示原因），VNC 少用 1.5 KB RAM，太長的剪貼簿會略過；CPU 改跑 160 MHz（`cpufreq 80` 可省電）；Python 大字典查找快約 20 倍

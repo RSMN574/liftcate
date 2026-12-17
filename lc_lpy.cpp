@@ -154,7 +154,12 @@ static DictObj* newDict(Value& out) { DictObj* d = new DictObj(); out = mkObj(T_
   X(F_aqueue, "asyncio.Queue") X(F_awaitfor, "asyncio.wait_for") X(F_acurrent, "asyncio.current_task") \
   X(F_spack, "struct.pack") X(F_sunpack, "struct.unpack") X(F_sunpackf, "struct.unpack_from") \
   X(F_scalc, "struct.calcsize") X(F_choices, "random.choices") X(F_gauss, "random.gauss") \
-  X(F_hexlify, "base64.hexlify") X(F_unhexlify, "base64.unhexlify") X(F_shopen, "shelve.open")
+  X(F_hexlify, "base64.hexlify") X(F_unhexlify, "base64.unhexlify") X(F_shopen, "shelve.open") \
+  X(F_bs, "_b.s") X(F_bp, "_b.p") X(F_bnl, "_b.nl") X(F_btab, "_b.tab") X(F_bspc, "_b.spc") X(F_bzone, "_b.zone") \
+  X(F_bval, "_b.val") X(F_basc, "_b.asc") X(F_bleft, "_b.left") X(F_bright, "_b.right") X(F_bmid, "_b.mid") \
+  X(F_binstr, "_b.instr") X(F_bstrs, "_b.strs") X(F_bsgn, "_b.sgn") X(F_brnd, "_b.rnd") X(F_btimer, "_b.timer") \
+  X(F_btm, "_b.tm") X(F_bidiv, "_b.idiv") X(F_bmod, "_b.mod") X(F_bpw, "_b.pw") X(F_bsplit, "_b.split") \
+  X(F_brd, "_b.rd") X(F_brestore, "_b.restore") X(F_bpop, "_b.pop") X(F_bix, "_b.ix") X(F_bbye, "_b.bye") X(F_bchr, "_b.chr") X(F_bseed, "_b.seed") X(F_bcls, "_b.cls")
 
 #define LPY_CONSTS(X) \
   X(C_pi, "math.pi") X(C_e, "math.e") X(C_argv, "sys.argv") X(C_platform, "sys.platform") \
@@ -172,7 +177,7 @@ static DictObj* newDict(Value& out) { DictObj* d = new DictObj(); out = mkObj(T_
   X(MD_os, "os") X(MD_sys, "sys") X(MD_gpio, "gpio") X(MD_path, "os.path") X(MD_json, "json") \
   X(MD_re, "re") X(MD_coll, "collections") X(MD_string, "string") X(MD_b64, "base64") \
   X(MD_requests, "requests") X(MD_gc, "gc") X(MD_mqtt, "mqtt") \
-  X(MD_asyncio, "asyncio") X(MD_struct, "struct") X(MD_shelve, "shelve")
+  X(MD_asyncio, "asyncio") X(MD_struct, "struct") X(MD_shelve, "shelve") X(MD_bas, "_b")
 
 #define LPY_METHODS(X) \
   X(M_append, "append") X(M_pop, "pop") X(M_insert, "insert") X(M_remove, "remove") \
@@ -346,6 +351,11 @@ struct LpyVM {
   Value curTask;                // task whose context is loaded (None: none, or idle)
   uint32_t awaitPc = 0, taskEndPc = 0, schedPc = 0;  // stubs after the program code
   bool awaitNow = false, coroStart = false;
+  // BASIC programs compiled to this VM (lc_basic.cpp): source line -> BASIC line number, print column, DATA pointer
+  std::vector<uint16_t> bmap;
+  uint8_t bcol = 0;
+  uint32_t bdp = 0;
+  bool bquit = false;
 };
 static LpyVM* gVM = nullptr;    // the running VM, for __str__ etc. called from helpers
 static String gLpyDir;          // directory of the program, for importing user modules
@@ -1117,6 +1127,8 @@ struct Comp {
   std::vector<uint16_t> included;   // user modules already compiled in
   uint8_t incDepth = 0;
   std::vector<uint8_t>& code;
+  // hidden __label N / __goto N / __jf N expr statements, used by compiled BASIC
+  std::vector<std::pair<int32_t, uint32_t>> labels, gotos;
 
   Comp(LpyVM& v, Lexer* l) : vm(v), lx(l), code(v.code) {}
 
@@ -1806,7 +1818,33 @@ struct Comp {
     if (tok.k == K_NL) advance();
     else if (tok.k != K_END && tok.k != K_DEDENT) fail(F("invalid syntax"));
   }
+  bool hiddenStmt() {
+    if (tok.k != K_NAME || tok.s[0] != '_' || tok.s[1] != '_') return false;
+    int kind = KW("__goto") ? 1 : KW("__label") ? 2 : KW("__jf") ? 3 : 0;
+    if (!kind) return false;
+    advance();
+    if (tok.k != K_NUM) { fail(F("label number expected")); return true; }
+    int32_t id = tok.iv;
+    advance();
+    if (kind == 2) { labels.push_back({id, (uint32_t)code.size()}); return true; }
+    if (kind == 3) test();
+    gotos.push_back({id, ej(kind == 1 ? O_JMP : O_JF)});
+    return true;
+  }
+  bool resolveGotos() {
+    for (auto& g : gotos) {
+      int32_t target = -1;
+      for (auto& l : labels) if (l.first == g.first) { target = l.second; break; }
+      if (target < 0) { err = String(F("undefined line ")) + g.first; bad = true; return false; }
+      int32_t off = target - (int32_t)(g.second + 2);
+      if (off < -32768 || off > 32767) { err = F("program too large"); bad = true; return false; }
+      code[g.second] = off & 0xFF;
+      code[g.second + 1] = (off >> 8) & 0xFF;
+    }
+    return true;
+  }
   void smallStmt() {
+    if (hiddenStmt()) return;
     if (KW("pass")) { advance(); return; }
     if (KW("break") || KW("continue")) {
       bool br = KW("break");
@@ -2268,6 +2306,8 @@ struct Comp {
   }
 };
 
+static String gCompErr;
+static uint16_t gCompErrLine;
 static bool compileProg(LpyVM& vm, const String& src, String& err) {
   Lexer L(src.c_str(), src.length());
   Comp c(vm, &L);
@@ -2276,6 +2316,7 @@ static bool compileProg(LpyVM& vm, const String& src, String& err) {
     if (c.tok.k == K_DEDENT) { c.advance(); continue; }
     c.stmt();
   }
+  if (!c.bad && !c.gotos.empty() && !c.resolveGotos()) c.errLine = 0;
   c.e8(O_END);
   vm.awaitPc = vm.code.size();  // a task that runs a plain awaitable: await it, then end
   c.e8(O_AWAIT);
@@ -2285,6 +2326,8 @@ static bool compileProg(LpyVM& vm, const String& src, String& err) {
   c.e8(O_ASCHED);
   if (c.bad) {
     err = String(F("SyntaxError: ")) + c.err + F(" (line ") + String(c.errLine) + ")";
+    gCompErr = c.err;
+    gCompErrLine = c.errLine;
     return false;
   }
   if (vm.code.size() > 60000) { err = F("program too large"); return false; }
@@ -3513,6 +3556,18 @@ static void asyncioCall(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Va
 static void shelfOpen(LpyVM& vm, Value* a, int n, Value& r);
 static void structCall(LpyVM& vm, int id, Value* a, int n, Value& r);
 
+// a value as BASIC prints it: numbers with up to 7 significant digits, no ".0"
+static String basStr(const Value& v) {
+  if (v.t == T_STR) return SSTR(v);
+  if (v.t == T_INT || v.t == T_BOOL) return String(v.u.i);
+  if (v.t == T_FLOAT) {
+    if (v.u.f == (int32_t)v.u.f && fabsf(v.u.f) < 1e9f) return String((int32_t)v.u.f);
+    char b[20];
+    snprintf(b, sizeof b, "%.7g", v.u.f);
+    return String(b);
+  }
+  return toStr(v);
+}
 static void callBuiltin(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Value& r) {
   switch (id) {
     case F_print: {
@@ -3880,6 +3935,100 @@ static void callBuiltin(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Va
       return;
     case F_guid: { char b[9]; snprintf_P(b, sizeof b, PSTR("%06x"), (unsigned)ESP.getChipId()); r = mkStr(String(b)); return; }
     case F_gticks: r = mkInt((int32_t)ESP.getCycleCount()); return;
+    // ---- _b: runtime of compiled BASIC programs (lc_basic.cpp) ----
+    case F_bs: NEED(1); r = mkStr(basStr(a[0])); return;
+    case F_bp:
+      for (int i = 0; i < n; i++) {
+        String t = basStr(a[i]);
+        vm.out->print(t);
+        int nl = t.lastIndexOf('\n');
+        vm.bcol = nl >= 0 ? t.length() - nl - 1 : vm.bcol + t.length();
+      }
+      return;
+    case F_bnl: vm.out->print('\n'); vm.bcol = 0; return;
+    case F_btab: NEED(1); { int c = asI(a[0]); while (vm.bcol < c && vm.bcol < 200) { vm.out->print(' '); vm.bcol++; } } return;
+    case F_bspc: NEED(1); for (int i = 0; i < asI(a[0]) && i < 200; i++) { vm.out->print(' '); vm.bcol++; } return;
+    case F_bzone: do { vm.out->print(' '); vm.bcol++; } while (vm.bcol % 14); return;
+    case F_bval: NEED(1); { float f = toStr(a[0]).toFloat(); r = f == (int32_t)f && fabsf(f) < 1e9f ? mkInt((int32_t)f) : mkFloat(f); } return;
+    case F_basc: NEED(1); { String t = toStr(a[0]); r = mkInt(t.length() ? (uint8_t)t[0] : 0); } return;
+    case F_bchr: NEED(1); r = mkStr(String((char)asI(a[0]))); return;
+    case F_bleft: NEED(2); { int k = asI(a[1]); r = mkStr(toStr(a[0]).substring(0, k < 0 ? 0 : k)); } return;
+    case F_bright: NEED(2); {
+      String t = toStr(a[0]);
+      int k = asI(a[1]);
+      r = mkStr(k >= (int)t.length() ? t : t.substring(t.length() - (k < 0 ? 0 : k)));
+      return;
+    }
+    case F_bmid: NEED(2); {
+      String t = toStr(a[0]);
+      int st = asI(a[1]) - 1, k = n > 2 ? asI(a[2]) : (int)t.length();
+      if (st < 0) st = 0;
+      r = mkStr(t.substring(st, st + (k < 0 ? 0 : k)));
+      return;
+    }
+    case F_binstr: NEED(2);
+      if (n > 2) { int st = asI(a[0]) - 1; r = mkInt(toStr(a[1]).indexOf(toStr(a[2]), st < 0 ? 0 : st) + 1); }
+      else r = mkInt(toStr(a[0]).indexOf(toStr(a[1])) + 1);
+      return;
+    case F_bstrs: NEED(2); {
+      int k = asI(a[0]);
+      char c = a[1].t == T_STR ? (SSTR(a[1]).length() ? SSTR(a[1])[0] : ' ') : (char)asI(a[1]);
+      String t;
+      for (int i = 0; i < k && i < 1000; i++) t += c;
+      r = mkStr(t);
+      return;
+    }
+    case F_bsgn: NEED(1); { float f = asF(a[0]); r = mkInt(f > 0 ? 1 : f < 0 ? -1 : 0); } return;
+    case F_brnd: {
+      float x = n ? asF(a[0]) : 1;
+      if (x > 1) r = mkInt(1 + random((int32_t)x));  // RND(6) -> 1..6
+      else r = mkFloat(random(0x7FFFFFFF) / 2147483648.0f);
+      return;
+    }
+    case F_btimer: r = mkFloat(millis() / 1000.0f); return;
+    case F_btm: {
+      time_t t = time(nullptr);
+      struct tm lt;
+      localtime_r(&t, &lt);
+      char b[16];
+      strftime(b, sizeof b, n && asI(a[0]) ? "%Y-%m-%d" : "%H:%M:%S", &lt);
+      r = mkStr(String(b));
+      return;
+    }
+    case F_bidiv: NEED(2); if (!asI(a[1])) { lfail(vm, F("ZeroDivisionError"), F("division by zero")); return; } r = mkInt(asI(a[0]) / asI(a[1])); return;
+    case F_bmod: NEED(2); if (asF(a[1]) == 0) { lfail(vm, F("ZeroDivisionError"), F("division by zero")); return; }
+      if (a[0].t == T_INT && a[1].t == T_INT) r = mkInt(a[0].u.i % a[1].u.i); else r = mkFloat(fmodf(asF(a[0]), asF(a[1])));
+      return;
+    case F_bpw: NEED(2); { float f = powf(asF(a[0]), asF(a[1])); r = f == (int32_t)f && fabsf(f) < 1e9f ? mkInt((int32_t)f) : mkFloat(f); } return;
+    case F_bsplit: NEED(2); {  // INPUT: comma-separated items, the last one takes the rest of the line
+      String line = toStr(a[0]);
+      int k = asI(a[1]), from = 0;
+      std::vector<Value> items;
+      for (int i = 0; i < k; i++) {
+        int c = i == k - 1 ? -1 : line.indexOf(',', from);
+        String it = c < 0 ? line.substring(from) : line.substring(from, c);
+        from = c < 0 ? line.length() : c + 1;
+        it.trim();
+        items.push_back(mkStr(it));
+      }
+      vm.bcol = 0;
+      r = listFrom(std::move(items));
+      return;
+    }
+    case F_brd: NEED(1);
+      if (a[0].t != T_LIST || vm.bdp >= LST(a[0])->v.size()) { lfail(vm, F("IndexError"), F("out of DATA")); return; }
+      r = LST(a[0])->v[vm.bdp++];
+      return;
+    case F_brestore: vm.bdp = 0; return;
+    case F_bpop: NEED(1);
+      if (a[0].t != T_LIST || LST(a[0])->v.empty()) { lfail(vm, F("RuntimeError"), F("RETURN without GOSUB")); return; }
+      r = LST(a[0])->v.back();
+      LST(a[0])->v.pop_back();
+      return;
+    case F_bix: NEED(1); { int32_t i = asI(a[0]); if (i < 0) { lfail(vm, F("IndexError"), F("subscript out of range")); return; } r = mkInt(i); } return;
+    case F_bseed: randomSeed(n ? (uint32_t)asI(a[0]) : micros()); return;
+    case F_bcls: if (!n) vm.out->print(F("\x1b[2J\x1b[H")); vm.bcol = 0; return;
+    case F_bbye: vm.bquit = true; vm.exitReq = true; vm.signal = true; return;
     case F_gflashid:
 #ifndef HOST_MOCK
       r = mkInt((int32_t)ESP.getFlashChipId());
@@ -5964,6 +6113,16 @@ static bool unwind(LpyVM& vm) {
 }
 
 static int traceback(LpyVM& vm) {
+  if (vm.bmap.size()) {  // a BASIC program: ?message in line N
+    if (vm.bcol) vm.out->println();
+    vm.bcol = 0;
+    vm.out->print('?');
+    vm.out->print(vm.emsg.length() ? vm.emsg : vm.etype);
+    uint16_t ln = vm.line < vm.bmap.size() ? vm.bmap[vm.line] : 0;
+    if (ln) { vm.out->print(F(" in line ")); vm.out->print(ln); }
+    vm.out->println();
+    return 1;
+  }
   vm.out->print(F("Traceback (most recent call last):\n  line "));
   vm.out->print(vm.line);
   vm.out->print('\n');
@@ -6461,3 +6620,32 @@ int lpyRunSync(const String& prog, ShellCtx& ctx, Print& out, String* argv, int 
   gVM = prev;
   return rc;
 }
+
+// ---- BASIC programs (lc_basic.cpp translates them to this VM) ----
+LpyVM* lpyCreateBasic(const String& py, const std::vector<uint16_t>& lineMap, String& err) {
+  gCompErrLine = 0;
+  LpyVM* vm = lpyCreate(py, err);
+  if (!vm) {
+    uint16_t ln = gCompErrLine < lineMap.size() ? lineMap[gCompErrLine] : 0;
+    err = gCompErr + (ln ? String(F(" in line ")) + ln : String());
+    return nullptr;
+  }
+  vm->bmap = lineMap;
+  return vm;
+}
+
+int lpyRunBasic(LpyVM* vm, ShellCtx& ctx, Print& out, Proc* p, uint32_t sliceMs) {
+  vm->ctx = &ctx;
+  vm->out = &out;
+  vm->args = nullptr;
+  vm->nargs = 0;
+  vm->sync = !p;
+  LpyVM* prev = gVM;
+  gVM = vm;
+  int rc = run(*vm, p, sliceMs);
+  gVM = prev == vm ? vm : prev;
+  return rc;
+}
+
+bool lpyBasicQuit(LpyVM* vm) { return vm->bquit; }
+uint8_t lpyBasicCol(LpyVM* vm) { return vm->bcol; }

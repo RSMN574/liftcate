@@ -1,765 +1,565 @@
-// lc_basic.cpp : a small BASIC interpreter (classic line-numbered style).
+// lc_basic.cpp : a small BASIC (classic line-numbered style), compiled to liftcate bytecode.
 //
 //   10 PRINT "HELLO"            statements: PRINT (?) INPUT LET IF/THEN/ELSE GOTO GOSUB RETURN
 //   20 FOR I = 1 TO 10 STEP 2   FOR/NEXT WHILE/WEND DIM DATA/READ/RESTORE END STOP REM (')
-//   30 NEXT I                   CLS SLEEP s  RANDOMIZE  PINMODE p,m  DWRITE p,v  LED v
+//   30 NEXT I                   CLS SLEEP s  PAUSE ms  RANDOMIZE  PINMODE p,m  DWRITE p,v  LED v  SHELL "cmd"
 //
-// Variables: A, NAME, A$ (string), arrays DIM A(10), B$(5), M(3,3). Numbers are floats.
+// Variables: A, NAME, A$ (string), arrays DIM A(10), B$(5), M(3,3).
 // Operators: + - * / ^ MOD \ (integer divide) = <> < > <= >= AND OR NOT (true is -1).
-// Functions: ABS INT SGN SQR SIN COS TAN ATN EXP LOG RND LEN VAL ASC CHR$ STR$ LEFT$ RIGHT$ MID$
-//            INSTR UCASE$ LCASE$ STRING$ TIMER TIME$ DREAD AREAD, and TAB()/SPC() in PRINT.
+// Functions: ABS INT FIX SGN SQR SIN COS TAN ATN EXP LOG RND MIN MAX LEN VAL ASC CHR$ STR$ LEFT$
+//            RIGHT$ MID$ INSTR UCASE$ LCASE$ STRING$ SPACE$ TIMER TIME$ DATE$ DREAD AREAD, TAB()/SPC().
 // Several statements per line with ':'. A program without line numbers is numbered 10, 20, ...
 // Interactive mode: type numbered lines to edit, RUN, LIST [a-b], NEW, SAVE "f", LOAD "f", FILES, BYE.
-// The program text is interpreted directly from the stored lines (no compile step), which keeps RAM small.
+//
+// How it runs: RUN translates the program into the source language of the lpy VM (lc_lpy.cpp), one
+// output line per BASIC line, using three hidden statements (__label N, __goto N, __jf N cond) and
+// the native module _b for PRINT formatting, string functions, DATA and GOSUB. lpy compiles that
+// to the same bytecode as Python programs, so BASIC and Python share one VM and one scheduler.
+// FOR/NEXT and WHILE/WEND are matched in program order.
 #include "lc_basic.h"
 #include <vector>
-#include <math.h>
-#include <time.h>
 #include <LittleFS.h>
 #include "lc_fs.h"
 #include "lc_job.h"
 #include "lc_perm.h"
+#include "lc_lpy.h"
 
-struct BVal { bool s = false; float n = 0; String str; };
 struct BLine { uint16_t num; String t; };
-struct BFor { String var; float lim, step; int li; uint16_t pos; };
-struct BPos { int li; uint16_t pos; };
-struct BArr { String name; uint16_t d1 = 0, d2 = 0; std::vector<float> n; std::vector<String> s; };
 
 struct BasicVM {
   std::vector<BLine> prog;
-  std::vector<String> nk; std::vector<float> nv;   // numeric variables
-  std::vector<String> sk; std::vector<String> sv;  // string variables
-  std::vector<BArr> arrs;
-  std::vector<BFor> fors;
-  std::vector<BPos> gosubs, whiles;
-  std::vector<BVal> data;
-  size_t dataIx = 0;
-  int li = -1;                 // current line (-1: the immediate line)
-  String imm;                  // interactive mode: the line being executed
-  const char* base = nullptr;  // text of the current line
-  const char* p = nullptr;     // parse position
-  bool running = false, repl = false, err = false, ended = false, quit = false;
-  String emsg;
-  uint8_t col = 0;             // print column
-  // INPUT
-  bool wantLine = false;
-  std::vector<String> inVars;
   String file;
-  uint32_t sleepMs = 0;
+  bool repl = false, quit = false, wantLine = false, greeted = false;
+  LpyVM* run = nullptr;
   Print* out = nullptr;
   ShellCtx* ctx = nullptr;
 };
 
-// ------------------------------------------------------------ helpers
-static void berr(BasicVM& v, const String& m) {
-  if (v.err) return;
-  v.err = true;
-  v.emsg = m;
-}
-static void skipSp(BasicVM& v) { while (*v.p == ' ' || *v.p == '\t') v.p++; }
-static bool isIdStart(char c) { return isalpha((unsigned char)c) || c == '_'; }
-static bool isIdChar(char c) { return isalnum((unsigned char)c) || c == '_'; }
-// keyword at p (case-insensitive, not followed by a name character); consumes it
-static bool kwP(BasicVM& v, PGM_P w) {
-  skipSp(v);
-  size_t n = strlen_P(w);
-  if (strncasecmp_P(v.p, w, n)) return false;
-  char c = v.p[n];
-  if (isIdChar(c) && isalpha((unsigned char)pgm_read_byte(w + n - 1))) return false;
-  v.p += n;
-  return true;
-}
-#define kw(v, s) kwP(v, PSTR(s))
-static bool sym(BasicVM& v, char c) {
-  skipSp(v);
-  if (*v.p != c) return false;
-  v.p++;
-  return true;
-}
-static bool expect(BasicVM& v, char c) {
-  if (sym(v, c)) return true;
-  berr(v, String(F("expected '")) + c + "'");
-  return false;
-}
-static String ident(BasicVM& v) {
-  skipSp(v);
-  String s;
-  while (isIdChar(*v.p)) s += (char)toupper(*v.p++);
-  if (s.length() && *v.p == '$') { s += '$'; v.p++; }
-  return s;
-}
-static String fmtNum(float n) {
-  if (n == (int32_t)n && fabsf(n) < 1e9f) return String((int32_t)n);
-  char b[24];
-  snprintf(b, sizeof b, "%.7g", n);
-  return String(b);
-}
-static float* numVar(BasicVM& v, const String& k) {
-  for (size_t i = 0; i < v.nk.size(); i++) if (v.nk[i] == k) return &v.nv[i];
-  if (v.nk.size() >= 200) { berr(v, F("too many variables")); static float dummy; return &dummy; }
-  v.nk.push_back(k);
-  v.nv.push_back(0);
-  return &v.nv.back();
-}
-static String* strVar(BasicVM& v, const String& k) {
-  for (size_t i = 0; i < v.sk.size(); i++) if (v.sk[i] == k) return &v.sv[i];
-  if (v.sk.size() >= 100) { berr(v, F("too many variables")); static String dummy; return &dummy; }
-  v.sk.push_back(k);
-  v.sv.push_back(String());
-  return &v.sv.back();
-}
-static BArr* findArr(BasicVM& v, const String& k) {
-  for (auto& a : v.arrs) if (a.name == k) return &a;
-  return nullptr;
-}
-static BArr* makeArr(BasicVM& v, const String& k, int d1, int d2) {
-  if (findArr(v, k)) { berr(v, String(F("array already dimensioned: ")) + k); return nullptr; }
-  uint32_t n = (uint32_t)(d1 + 1) * (d2 + 1);
-  if (d1 < 0 || d2 < 0 || n > 4000) { berr(v, F("array too big (4000 elements max)")); return nullptr; }
-  BArr a;
-  a.name = k;
-  a.d1 = d1;
-  a.d2 = d2;
-  if (k.endsWith("$")) a.s.resize(n); else a.n.assign(n, 0);
-  v.arrs.push_back(std::move(a));
-  return &v.arrs.back();
-}
-static int lineIndex(BasicVM& v, int num) {
-  int lo = 0, hi = (int)v.prog.size() - 1;
-  while (lo <= hi) {
-    int m = (lo + hi) / 2;
-    if (v.prog[m].num == num) return m;
-    if (v.prog[m].num < num) lo = m + 1; else hi = m - 1;
-  }
-  return -1;
-}
-static void setLine(BasicVM& v, int li, uint16_t pos = 0) {
-  v.li = li;
-  v.base = li < 0 ? v.imm.c_str() : v.prog[li].t.c_str();
-  v.p = v.base + pos;
-}
-static uint16_t posNow(BasicVM& v) { return v.p - v.base; }
-static void toEol(BasicVM& v) { v.p += strlen(v.p); }
+// labels after the program: 999999 (GOSUB return dispatcher) and 999998 (END)
 
-static void outStr(BasicVM& v, const String& s) {
-  v.out->print(s);
-  for (size_t i = 0; i < s.length(); i++) v.col = s[i] == '\n' ? 0 : v.col + 1;
+// Builds text from a flash template: each '#' takes the next argument (keeps the translator small).
+static String Jv(PGM_P t, const String* const* a) {
+  String o;
+  o.reserve(strlen_P(t) + 16);
+  for (char c; (c = pgm_read_byte(t)); t++)
+    if (c == '#') o += *(*a++);
+    else o += c;
+  return o;
+}
+static String J(PGM_P t, const String& a) { const String* v[] = {&a}; return Jv(t, v); }
+static String J(PGM_P t, const String& a, const String& b) { const String* v[] = {&a, &b}; return Jv(t, v); }
+static String J(PGM_P t, const String& a, const String& b, const String& c) { const String* v[] = {&a, &b, &c}; return Jv(t, v); }
+static String J(PGM_P t, const String& a, const String& b, const String& c, const String& d) { const String* v[] = {&a, &b, &c, &d}; return Jv(t, v); }
+static String J(PGM_P t, const String& a, const String& b, const String& c, const String& d, const String& e) {
+  const String* v[] = {&a, &b, &c, &d, &e};
+  return Jv(t, v);
+}
+static String J(PGM_P t, const String& a, const String& b, const String& c, const String& d, const String& e, const String& f) {
+  const String* v[] = {&a, &b, &c, &d, &e, &f};
+  return Jv(t, v);
 }
 
-// ------------------------------------------------------------ expressions
-static BVal expr(BasicVM& v);
-static float num(BasicVM& v) {
-  BVal x = expr(v);
-  if (x.s) berr(v, F("type mismatch (number expected)"));
-  return x.n;
-}
-static String str(BasicVM& v) {
-  BVal x = expr(v);
-  if (!x.s) berr(v, F("type mismatch (string expected)"));
-  return x.str;
-}
-static BVal mkN(float n) { BVal r; r.n = n; return r; }
-static BVal mkS(const String& s) { BVal r; r.s = true; r.str = s; return r; }
+// ------------------------------------------------------------ translator
+struct Tr {
+  const char* p = nullptr;
+  String err;
+  uint16_t line = 0;
+  int32_t lab = 1000000;  // internal labels (BASIC lines are < 65536)
+  std::vector<String> nvars, svars;
+  struct Arr { String id; uint8_t dims; bool str, dimmed; };
+  std::vector<Arr> arrs;
+  struct Open { char kind; String var; int32_t top, end; uint16_t line; };
+  std::vector<Open> open;
+  std::vector<int32_t> rets;
+  String data;  // python list items
+  int ndata = 0;
 
-// array element reference after NAME( was read
-static bool arrIndex(BasicVM& v, const String& k, BArr*& a, uint32_t& ix) {
-  int i1 = (int)num(v), i2 = 0;
-  if (sym(v, ',')) i2 = (int)num(v);
-  if (!expect(v, ')')) return false;
-  a = findArr(v, k);
-  if (!a) a = makeArr(v, k, 10, i2 ? 10 : 0);  // classic: arrays up to 10 need no DIM
-  if (!a || v.err) return false;
-  if (i1 < 0 || i1 > a->d1 || i2 < 0 || i2 > a->d2) { berr(v, String(F("subscript out of range: ")) + k); return false; }
-  ix = (uint32_t)i1 * (a->d2 + 1) + i2;
-  return true;
-}
-
-#define FEQ(s) (strcmp_P(f.c_str(), PSTR(s)) == 0)
-static BVal callFn(BasicVM& v, const String& f) {
-  // every function takes its arguments in parentheses (TIMER and TIME$ take none)
-  if (FEQ("TIMER")) return mkN(millis() / 1000.0f);
-  if (FEQ("TIME$") || FEQ("DATE$")) {
-    time_t t = time(nullptr);
-    struct tm lt;
-    localtime_r(&t, &lt);
-    char b[16];
-    if (FEQ("TIME$")) strftime(b, sizeof b, "%H:%M:%S", &lt); else strftime(b, sizeof b, "%Y-%m-%d", &lt);
-    return mkS(b);
+  bool fail(const __FlashStringHelper* m) { if (!err.length()) err = m; return false; }
+  void sp() { while (*p == ' ' || *p == '\t') p++; }
+  static bool idStart(char c) { return isalpha((unsigned char)c) || c == '_'; }
+  static bool idChar(char c) { return isalnum((unsigned char)c) || c == '_'; }
+  bool kwP(PGM_P w) {
+    sp();
+    size_t n = strlen_P(w);
+    if (strncasecmp_P(p, w, n)) return false;
+    if (idChar(p[n]) && isalpha((unsigned char)pgm_read_byte(w + n - 1))) return false;
+    p += n;
+    return true;
   }
-  if (FEQ("RND") && !(skipSp(v), *v.p == '(')) return mkN(random(0x7FFFFFFF) / 2147483648.0f);
-  if (!expect(v, '(')) return BVal();
-  std::vector<BVal> a;
-  if (!sym(v, ')')) {
-    do a.push_back(expr(v)); while (!v.err && sym(v, ','));
-    if (!expect(v, ')')) return BVal();
+  bool sym(char c) { sp(); if (*p != c) return false; p++; return true; }
+  bool expect(char c) {
+    if (sym(c)) return true;
+    if (!err.length()) { err = F("' ' expected"); err[1] = c; }
+    return false;
   }
-  if (v.err) return BVal();
-  auto N = [&](size_t i) -> float { if (i >= a.size() || a[i].s) { berr(v, String(F("bad argument to ")) + f); return 0; } return a[i].n; };
-  auto S = [&](size_t i) -> String { if (i >= a.size() || !a[i].s) { berr(v, String(F("bad argument to ")) + f); return String(); } return a[i].str; };
-  if (FEQ("ABS")) return mkN(fabsf(N(0)));
-  if (FEQ("INT")) return mkN(floorf(N(0)));
-  if (FEQ("FIX")) return mkN(truncf(N(0)));
-  if (FEQ("SGN")) { float x = N(0); return mkN(x > 0 ? 1 : x < 0 ? -1 : 0); }
-  if (FEQ("SQR")) { float x = N(0); if (x < 0) { berr(v, F("illegal function call (SQR of a negative)")); return BVal(); } return mkN(sqrtf(x)); }
-  if (FEQ("SIN")) return mkN(sinf(N(0)));
-  if (FEQ("COS")) return mkN(cosf(N(0)));
-  if (FEQ("TAN")) return mkN(tanf(N(0)));
-  if (FEQ("ATN")) return mkN(atanf(N(0)));
-  if (FEQ("EXP")) return mkN(expf(N(0)));
-  if (FEQ("LOG")) { float x = N(0); if (x <= 0) { berr(v, F("illegal function call (LOG)")); return BVal(); } return mkN(logf(x)); }
-  if (FEQ("RND")) {
-    float x = a.empty() ? 1 : N(0);
-    if (x > 1) return mkN(1 + random((int32_t)x));  // RND(6) -> 1..6
-    return mkN(random(0x7FFFFFFF) / 2147483648.0f);
-  }
-  if (FEQ("MIN")) return mkN(fminf(N(0), N(1)));
-  if (FEQ("MAX")) return mkN(fmaxf(N(0), N(1)));
-  if (FEQ("LEN")) return mkN(S(0).length());
-  if (FEQ("VAL")) return mkN(S(0).toFloat());
-  if (FEQ("ASC")) { String s = S(0); return mkN(s.length() ? (uint8_t)s[0] : 0); }
-  if (FEQ("CHR$")) return mkS(String((char)(int)N(0)));
-  if (FEQ("STR$")) return mkS(fmtNum(N(0)));
-  if (FEQ("LEFT$")) { String s = S(0); int n = N(1); return mkS(s.substring(0, n < 0 ? 0 : n)); }
-  if (FEQ("RIGHT$")) { String s = S(0); int n = N(1); return mkS(n >= (int)s.length() ? s : s.substring(s.length() - (n < 0 ? 0 : n))); }
-  if (FEQ("MID$")) {
-    String s = S(0);
-    int st = (int)N(1) - 1, n = a.size() > 2 ? (int)N(2) : (int)s.length();
-    if (st < 0) st = 0;
-    return mkS(s.substring(st, st + (n < 0 ? 0 : n)));
-  }
-  if (FEQ("INSTR")) {
-    if (a.size() == 3) { int st = (int)N(0) - 1; return mkN(S(1).indexOf(S(2), st < 0 ? 0 : st) + 1); }
-    return mkN(S(0).indexOf(S(1)) + 1);
-  }
-  if (FEQ("UCASE$") || FEQ("UPPER$")) { String s = S(0); s.toUpperCase(); return mkS(s); }
-  if (FEQ("LCASE$") || FEQ("LOWER$")) { String s = S(0); s.toLowerCase(); return mkS(s); }
-  if (FEQ("STRING$")) {
-    int n = N(0);
-    char c = a.size() > 1 && a[1].s ? (a[1].str.length() ? a[1].str[0] : ' ') : (char)(a.size() > 1 ? (int)a[1].n : ' ');
+  bool isElse() { return !strncasecmp_P(p, PSTR("ELSE"), 4) && !idChar(p[4]); }
+  bool atEnd() { sp(); return !*p || *p == ':' || isElse(); }
+  String ident() {
+    sp();
     String s;
-    for (int i = 0; i < n && i < 1000; i++) s += c;
-    return mkS(s);
+    while (idChar(*p)) s += (char)toupper(*p++);
+    if (s.length() && *p == '$') { s += '$'; p++; }
+    return s;
   }
-  if (FEQ("SPACE$")) { String s; for (int i = 0; i < (int)N(0) && i < 1000; i++) s += ' '; return mkS(s); }
-  if (FEQ("DREAD")) return mkN(digitalRead((int)N(0)));
-  if (FEQ("AREAD")) return mkN(analogRead(A0));
-  berr(v, String(F("unknown function ")) + f);
-  return BVal();
-}
+  int32_t num() {
+    sp();
+    if (!isdigit((unsigned char)*p)) { fail(F("line number expected")); return 0; }
+    return strtol(p, (char**)&p, 10);
+  }
+  int32_t newLab() { return lab++; }
 
-static const char FN_NAMES[] PROGMEM = "ABS INT FIX SGN SQR SIN COS TAN ATN EXP LOG RND MIN MAX LEN VAL ASC CHR$ STR$ "
-  "LEFT$ RIGHT$ MID$ INSTR UCASE$ UPPER$ LCASE$ LOWER$ STRING$ SPACE$ DREAD AREAD TIMER TIME$ DATE$ ";
-static bool isFnName(const String& n) {
-  PGM_P p = FN_NAMES;
-  for (;;) {
-    size_t i = 0;
-    char c;
-    while ((c = pgm_read_byte(p + i)) != ' ' && c) i++;
-    if (!c) return false;
-    if (i == n.length() && !strncmp_P(n.c_str(), p, i)) return true;
-    p += i + 1;
+  // variables: A -> A, A$ -> A_S, A() -> A_A (+ A_AD, the row size of 2-D arrays), A$() -> A_SA
+  static bool isStr(const String& n) { return n.endsWith("$"); }
+  String var(const String& n) {
+    String id = isStr(n) ? n.substring(0, n.length() - 1) + F("_S") : n;
+    auto& v = isStr(n) ? svars : nvars;
+    for (auto& x : v) if (x == id) return id;
+    v.push_back(id);
+    return id;
   }
-}
+  Arr* arr(const String& n, uint8_t dims, bool dim) {
+    String id = isStr(n) ? n.substring(0, n.length() - 1) + F("_SA") : n + F("_A");
+    for (auto& a : arrs)
+      if (a.id == id) {
+        if (a.dims != dims) { fail(F("wrong number of subscripts")); return nullptr; }
+        if (dim) a.dimmed = true;
+        return &a;
+      }
+    arrs.push_back({id, dims, isStr(n), dim});
+    return &arrs.back();
+  }
+  // NAME(i[, j]) after "NAME(": the python element expression
+  String element(const String& n) {
+    String a1 = expr(), a2;
+    uint8_t dims = 1;
+    if (sym(',')) { a2 = expr(); dims = 2; }
+    if (!expect(')')) return String();
+    Arr* a = arr(n, dims, false);
+    if (!a) return String();
+    if (dims == 1) return J(PSTR("#[_b.ix(#)]"), a->id, a1);
+    return J(PSTR("#[_b.ix(#)*#D+_b.ix(#)]"), a->id, a1, a->id, a2);
+  }
 
-static BVal atom(BasicVM& v) {
-  skipSp(v);
-  char c = *v.p;
-  if (c == '"') {
-    v.p++;
-    const char* e = strchr(v.p, '"');
-    String s;
-    if (!e) { s = v.p; v.p += s.length(); return mkS(s); }
-    s.concat(v.p, e - v.p);
-    v.p = e + 1;
-    return mkS(s);
+  // ---------------- expressions (python text)
+  String strLit() {
+    p++;  // opening quote
+    String s = F("'");
+    while (*p && *p != '"') {
+      char c = *p++;
+      if (c == '\\' || c == '\'') s += '\\';
+      s += c;
+    }
+    if (*p == '"') p++;
+    return s + '\'';
   }
-  if (isdigit((unsigned char)c) || c == '.') {
-    char* e;
-    float n = strtof(v.p, &e);
-    if (e == v.p) { berr(v, F("syntax error")); return BVal(); }
-    v.p = e;
-    return mkN(n);
+  String args(int mn, int mx, String* list) {  // "(a, b)": fills list[0..2], returns "a, b"
+    int n = 0;
+    String j;
+    if (!expect('(')) return String();
+    if (!sym(')')) {
+      do {
+        String a = expr();
+        if (n < 3) list[n] = a;
+        if (n) j += F(", ");
+        j += a;
+        n++;
+      } while (!err.length() && sym(','));
+      if (!expect(')')) return String();
+    }
+    if (n < mn || n > mx) fail(F("wrong number of arguments"));
+    return j;
   }
-  if (c == '&' && (v.p[1] == 'H' || v.p[1] == 'h')) {  // &HFF
-    char* e;
-    long n = strtol(v.p + 2, &e, 16);
-    v.p = e;
-    return mkN(n);
+  struct FnMap { char b[8]; char py[11]; uint8_t mn, mx; };
+  bool call(const String& f, String& out) {
+    static const FnMap map[] PROGMEM = {
+      {"ABS", "abs", 1, 1}, {"INT", "math.floor", 1, 1}, {"FIX", "int", 1, 1}, {"SGN", "_b.sgn", 1, 1},
+      {"SQR", "math.sqrt", 1, 1}, {"SIN", "math.sin", 1, 1}, {"COS", "math.cos", 1, 1}, {"TAN", "math.tan", 1, 1},
+      {"ATN", "math.atan", 1, 1}, {"EXP", "math.exp", 1, 1}, {"LOG", "math.log", 1, 1}, {"RND", "_b.rnd", 0, 1},
+      {"MIN", "min", 2, 2}, {"MAX", "max", 2, 2}, {"LEN", "len", 1, 1}, {"VAL", "_b.val", 1, 1},
+      {"ASC", "_b.asc", 1, 1}, {"CHR$", "_b.chr", 1, 1}, {"STR$", "_b.s", 1, 1}, {"LEFT$", "_b.left", 2, 2},
+      {"RIGHT$", "_b.right", 2, 2}, {"MID$", "_b.mid", 2, 3}, {"INSTR", "_b.instr", 2, 3},
+      {"STRING$", "_b.strs", 2, 2}, {"DREAD", "gpio.read", 1, 1}, {"AREAD", "gpio.adc", 0, 0}};
+    String a[3];
+    const char* s = f.c_str();
+    // no parentheses
+    if (!strcmp_P(s, PSTR("TIMER"))) { out = F("_b.timer()"); return true; }
+    if (!strcmp_P(s, PSTR("TIME$"))) { out = F("_b.tm(0)"); return true; }
+    if (!strcmp_P(s, PSTR("DATE$"))) { out = F("_b.tm(1)"); return true; }
+    if ((!strcmp_P(s, PSTR("RND")) || !strcmp_P(s, PSTR("AREAD"))) && (sp(), *p != '(')) {
+      out = s[0] == 'R' ? F("_b.rnd()") : F("gpio.adc()");
+      return true;
+    }
+    for (auto& e : map) {
+      FnMap m;
+      memcpy_P(&m, &e, sizeof m);
+      if (strcmp(s, m.b)) continue;
+      String j = args(m.mn, m.mx, a);
+      out = String(m.py) + '(' + j + ')';
+      return true;
+    }
+    if (!strcmp_P(s, PSTR("UCASE$")) || !strcmp_P(s, PSTR("UPPER$")) || !strcmp_P(s, PSTR("LCASE$")) || !strcmp_P(s, PSTR("LOWER$"))) {
+      args(1, 1, a);
+      out = String('(') + a[0] + (s[0] == 'U' ? F(").upper()") : F(").lower()"));
+      return true;
+    }
+    if (!strcmp_P(s, PSTR("SPACE$"))) { args(1, 1, a); out = J(PSTR("_b.strs(#, ' ')"), a[0]); return true; }
+    return false;
   }
-  if (c == '(') {
-    v.p++;
-    BVal x = expr(v);
-    expect(v, ')');
+  String atom() {
+    sp();
+    char c = *p;
+    if (c == '"') return strLit();
+    if (isdigit((unsigned char)c) || c == '.') {
+      char* e;
+      float n = strtof(p, &e);
+      if (e == p) { fail(F("syntax error")); return String(); }
+      p = e;
+      if (n == (int32_t)n && fabsf(n) < 1e9f) return String((int32_t)n);
+      char b[24];
+      snprintf(b, sizeof b, "%.9g", n);
+      String r = b;
+      if (r.indexOf('.') < 0 && r.indexOf('e') < 0) r += F(".0");
+      return r;
+    }
+    if (c == '&' && (p[1] == 'H' || p[1] == 'h')) { long n = strtol(p + 2, (char**)&p, 16); return String(n); }
+    if (c == '(') { p++; String x = expr(); expect(')'); return String('(') + x + ')'; }
+    if (idStart(c)) {
+      String n = ident(), out;
+      if (call(n, out)) return out;
+      if (sym('(')) return element(n);
+      return var(n);
+    }
+    fail(F("syntax error"));
+    return String();
+  }
+  String unary() {
+    if (sym('-')) return J(PSTR("(-#)"), unary());
+    if (sym('+')) return unary();
+    String x = atom();
+    if (sym('^')) x = J(PSTR("_b.pw(#, #)"), x, unary());
     return x;
   }
-  if (isIdStart(c)) {
-    String n = ident(v);
-    if (isFnName(n)) return callFn(v, n);
-    if (sym(v, '(')) {
-      BArr* a;
-      uint32_t ix;
-      if (!arrIndex(v, n, a, ix)) return BVal();
-      return n.endsWith("$") ? mkS(a->s[ix]) : mkN(a->n[ix]);
+  String mul() {
+    String x = unary();
+    for (;;) {
+      if (sym('*')) x = x + '*' + unary();
+      else if (sym('/')) x = x + '/' + unary();
+      else if (sym('\\')) x = J(PSTR("_b.idiv(#, #)"), x, unary());
+      else if (kwP(PSTR("MOD"))) x = J(PSTR("_b.mod(#, #)"), x, unary());
+      else return x;
     }
-    if (n.endsWith("$")) return mkS(*strVar(v, n));
-    return mkN(*numVar(v, n));
   }
-  berr(v, F("syntax error"));
-  return BVal();
-}
-static BVal unary(BasicVM& v);
-static BVal powr(BasicVM& v) {
-  BVal x = atom(v);
-  if (sym(v, '^')) {
-    BVal y = unary(v);
-    if (x.s || y.s) { berr(v, F("type mismatch")); return BVal(); }
-    x.n = powf(x.n, y.n);
+  String add() {
+    String x = mul();
+    for (;;) {
+      sp();
+      char op = *p;
+      if (op != '+' && op != '-') return x;
+      p++;
+      x = x + op + mul();
+    }
   }
-  return x;
-}
-static BVal unary(BasicVM& v) {
-  if (sym(v, '-')) { BVal x = unary(v); if (x.s) berr(v, F("type mismatch")); x.n = -x.n; return x; }
-  if (sym(v, '+')) return unary(v);
-  return powr(v);
-}
-static BVal mul(BasicVM& v) {
-  BVal x = unary(v);
-  for (;;) {
-    char op;
-    if (sym(v, '*')) op = '*';
-    else if (sym(v, '/')) op = '/';
-    else if (sym(v, '\\')) op = '\\';
-    else if (kw(v, "MOD")) op = '%';
-    else return x;
-    BVal y = unary(v);
-    if (x.s || y.s) { berr(v, F("type mismatch")); return x; }
-    if ((op != '*') && y.n == 0) { berr(v, F("division by zero")); return x; }
-    if (op == '*') x.n *= y.n;
-    else if (op == '/') x.n /= y.n;
-    else if (op == '\\') x.n = (int32_t)x.n / (int32_t)y.n;
-    else x.n = fmodf(x.n, y.n);
+  String cmp() {
+    String x = add();
+    sp();
+    const char* op = nullptr;
+    if (p[0] == '<' && p[1] == '>') { op = "!="; p += 2; }
+    else if (p[0] == '<' && p[1] == '=') { op = "<="; p += 2; }
+    else if (p[0] == '>' && p[1] == '=') { op = ">="; p += 2; }
+    else if (p[0] == '=') { op = "=="; p++; }
+    else if (p[0] == '<') { op = "<"; p++; }
+    else if (p[0] == '>') { op = ">"; p++; }
+    if (!op) return x;
+    String y = add();
+    return J(PSTR("(-1 if # # # else 0)"), x, op, y);
   }
-}
-static BVal add(BasicVM& v) {
-  BVal x = mul(v);
-  for (;;) {
-    skipSp(v);
-    char op = *v.p;
-    if (op != '+' && op != '-') return x;
-    v.p++;
-    BVal y = mul(v);
-    if (x.s != y.s || (x.s && op == '-')) { berr(v, F("type mismatch")); return x; }
-    if (x.s) x.str += y.str;
-    else x.n = op == '+' ? x.n + y.n : x.n - y.n;
+  String notx() {
+    if (kwP(PSTR("NOT"))) return J(PSTR("(0 if # else -1)"), notx());
+    return cmp();
   }
-}
-static BVal cmp(BasicVM& v) {
-  BVal x = add(v);
-  skipSp(v);
-  int op = 0;  // 1 = 2 <> 3 < 4 > 5 <= 6 >=
-  if (v.p[0] == '<' && v.p[1] == '>') { op = 2; v.p += 2; }
-  else if (v.p[0] == '<' && v.p[1] == '=') { op = 5; v.p += 2; }
-  else if (v.p[0] == '>' && v.p[1] == '=') { op = 6; v.p += 2; }
-  else if (v.p[0] == '=') { op = 1; v.p++; }
-  else if (v.p[0] == '<') { op = 3; v.p++; }
-  else if (v.p[0] == '>') { op = 4; v.p++; }
-  if (!op) return x;
-  BVal y = add(v);
-  if (x.s != y.s) { berr(v, F("type mismatch")); return x; }
-  int c = x.s ? x.str.compareTo(y.str) : (x.n < y.n ? -1 : x.n > y.n ? 1 : 0);
-  bool r = op == 1 ? c == 0 : op == 2 ? c != 0 : op == 3 ? c < 0 : op == 4 ? c > 0 : op == 5 ? c <= 0 : c >= 0;
-  return mkN(r ? -1 : 0);
-}
-static bool truth(const BVal& x) { return x.s ? x.str.length() > 0 : x.n != 0; }
-static BVal notx(BasicVM& v) {
-  if (kw(v, "NOT")) { BVal x = notx(v); return mkN(truth(x) ? 0 : -1); }
-  return cmp(v);
-}
-static BVal andx(BasicVM& v) {
-  BVal x = notx(v);
-  while (kw(v, "AND")) { BVal y = notx(v); x = mkN(truth(x) && truth(y) ? -1 : 0); }
-  return x;
-}
-static BVal expr(BasicVM& v) {
-  BVal x = andx(v);
-  while (kw(v, "OR")) { BVal y = andx(v); x = mkN(truth(x) || truth(y) ? -1 : 0); }
-  return x;
-}
+  String andx() {
+    String x = notx();
+    while (kwP(PSTR("AND"))) x = J(PSTR("(-1 if (#) and (#) else 0)"), x, notx());
+    return x;
+  }
+  String expr() {
+    String x = andx();
+    while (kwP(PSTR("OR"))) x = J(PSTR("(-1 if (#) or (#) else 0)"), x, andx());
+    return x;
+  }
 
-// ------------------------------------------------------------ statements
-static void gotoLine(BasicVM& v, int num) {
-  int i = lineIndex(v, num);
-  if (i < 0) { berr(v, String(F("undefined line ")) + num); return; }
-  setLine(v, i);
-  v.running = true;
-}
-static void endRun(BasicVM& v) {
-  v.ended = true;
-  v.running = false;
-}
-// next statement: skip ':' or move to the next line
-static void nextStmt(BasicVM& v) {
-  skipSp(v);
-  if (*v.p == ':') { v.p++; return; }
-  if (*v.p == 0) {
-    if (v.li < 0 || v.li + 1 >= (int)v.prog.size()) { endRun(v); return; }
-    setLine(v, v.li + 1);
-    return;
+  // assignment target: NAME or NAME(i[, j])
+  bool lvalue(String& target, bool& str) {
+    sp();
+    if (!idStart(*p)) return fail(F("variable expected"));
+    String n = ident();
+    str = isStr(n);
+    target = sym('(') ? element(n) : var(n);
+    return !err.length();
   }
-  if (kw(v, "ELSE")) { toEol(v); return; }  // end of a THEN part
-  berr(v, F("syntax error"));
-}
 
-// skips forward past the matching close keyword (WEND / NEXT), counting nested open ones
-static bool skipBlock(BasicVM& v, PGM_P open, PGM_P close) {
-  int depth = 1;
-  for (;;) {
-    while (*v.p) {
-      char c = *v.p;
-      if (c == '"') { const char* e = strchr(v.p + 1, '"'); v.p = e ? e + 1 : v.p + strlen(v.p); continue; }
-      if (isIdStart(c) && (v.p == v.base || !isIdChar(v.p[-1]))) {
-        if (kw(v, "REM")) { toEol(v); break; }
-        if (kwP(v, open)) { depth++; continue; }
-        if (kwP(v, close)) {
-          if (--depth == 0) {
-            skipSp(v);
-            if (isIdStart(*v.p) && pgm_read_byte(close) == 'N') ident(v);  // NEXT I
-            return true;
-          }
-          continue;
-        }
-        while (isIdChar(*v.p)) v.p++;
+  // ---------------- statements: python simple statements, each followed by "; "
+  String print() {
+    String o, pend;
+    bool nl = true;
+    auto flush = [&]() { if (pend.length()) { o += J(PSTR("_b.p(#); "), pend); pend = String(); } };
+    for (;;) {
+      if (atEnd()) break;
+      if (sym(';')) { nl = false; continue; }
+      if (sym(',')) { flush(); o += F("_b.zone(); "); nl = false; continue; }
+      bool tab = kwP(PSTR("TAB"));
+      if (tab || kwP(PSTR("SPC"))) {
+        String a[3];
+        args(1, 1, a);
+        flush();
+        o += J(tab ? PSTR("_b.tab(#); ") : PSTR("_b.spc(#); "), a[0]);
+        nl = true;
         continue;
       }
-      v.p++;
+      String x = expr();
+      if (err.length()) return String();
+      if (pend.length()) pend += F(", ");
+      pend += x;
+      nl = true;
     }
-    if (v.li < 0 || v.li + 1 >= (int)v.prog.size()) { berr(v, String(open) + F(" without ") + close); return false; }
-    setLine(v, v.li + 1);
+    flush();
+    if (nl) o += F("_b.nl(); ");
+    return o;
   }
-}
-
-static void collectData(BasicVM& v) {
-  v.data.clear();
-  for (auto& l : v.prog) {
-    const char* s = l.t.c_str();
-    bool inq = false;
-    for (const char* q = s; *q; q++) {
-      if (*q == '"') inq = !inq;
-      if (inq || strncasecmp(q, "DATA", 4) || (q > s && isIdChar(q[-1]))) continue;
-      const char* d = q + 4;
-      for (;;) {
-        while (*d == ' ') d++;
-        String item;
-        bool quoted = *d == '"';
-        if (quoted) {
-          const char* e = strchr(d + 1, '"');
-          item.concat(d + 1, e ? e - d - 1 : strlen(d + 1));
-          d = e ? e + 1 : d + strlen(d);
-          while (*d && *d != ',' && *d != ':') d++;
-        } else {
-          while (*d && *d != ',' && *d != ':') item += *d++;
-          item.trim();
+  String input() {
+    sp();
+    String prompt = F("'? '");
+    if (*p == '"') {
+      String s = strLit();
+      if (sym(';')) prompt = s.substring(0, s.length() - 1) + F("? '");
+      else if (sym(',')) prompt = s;
+      else { fail(F("syntax error in INPUT")); return String(); }
+    }
+    std::vector<String> t;
+    String st;
+    do {
+      String target;
+      bool s;
+      if (!lvalue(target, s)) return String();
+      t.push_back(target);
+      st += s ? 's' : 'n';
+    } while (sym(','));
+    String o = J(PSTR("__t = _b.split(input(#), #); "), prompt, String(t.size()));
+    for (size_t i = 0; i < t.size(); i++) o += J(st[i] == 's' ? PSTR("# = __t[#]; ") : PSTR("# = _b.val(__t[#]); "), t[i], String(i));
+    return o;
+  }
+  void dataItems() {
+    for (;;) {
+      sp();
+      String item;
+      if (*p == '"') {
+        item = strLit();
+        while (*p && *p != ',' && *p != ':') p++;
+      } else {
+        String raw;
+        while (*p && *p != ',' && *p != ':') raw += *p++;
+        raw.trim();
+        char* e;
+        float n = strtof(raw.c_str(), &e);
+        if (raw.length() && !*e) item = n == (int32_t)n ? String((int32_t)n) : String(n, 6);
+        else {
+          item = F("'");
+          for (size_t i = 0; i < raw.length(); i++) { if (raw[i] == '\\' || raw[i] == '\'') item += '\\'; item += raw[i]; }
+          item += '\'';
         }
-        BVal x;
-        x.s = true;
-        x.str = item;
-        if (!quoted && item.length()) { char* e; float n = strtof(item.c_str(), &e); if (!*e) { x.s = false; x.n = n; } }
-        v.data.push_back(x);
-        if (v.data.size() > 2000) return;
-        if (*d != ',') break;
-        d++;
       }
-      break;
+      if (ndata++) data += F(", ");
+      data += item;
+      if (*p != ',') break;
+      p++;
     }
   }
-}
-
-static void doPrint(BasicVM& v) {
-  bool nl = true;
-  for (;;) {
-    skipSp(v);
-    char c = *v.p;
-    if (!c || c == ':' || (isIdStart(c) && !strncasecmp(v.p, "ELSE", 4) && !isIdChar(v.p[4]))) break;
-    nl = true;
-    if (c == ';') { v.p++; nl = false; continue; }
-    if (c == ',') { v.p++; do outStr(v, " "); while (v.col % 14); nl = false; continue; }
-    if (kw(v, "TAB")) { expect(v, '('); int n = num(v); expect(v, ')'); while (v.col < n && v.col < 200) outStr(v, " "); continue; }
-    if (kw(v, "SPC")) { expect(v, '('); int n = num(v); expect(v, ')'); for (int i = 0; i < n && i < 200; i++) outStr(v, " "); continue; }
-    BVal x = expr(v);
-    if (v.err) return;
-    outStr(v, x.s ? x.str : fmtNum(x.n));
+  String gotoNum() { return J(PSTR("__goto #; "), String(num())); }
+  // IF cond THEN ... [ELSE ...]
+  String ifStmt() {
+    String c = expr();
+    if (err.length()) return String();
+    String thenPart;
+    if (kwP(PSTR("THEN"))) { sp(); thenPart = isdigit((unsigned char)*p) ? gotoNum() : stmts(true); }
+    else if (kwP(PSTR("GOTO"))) thenPart = gotoNum();
+    else { fail(F("THEN expected")); return String(); }
+    int32_t lEnd = newLab();
+    if (kwP(PSTR("ELSE"))) {
+      int32_t lElse = newLab();
+      sp();
+      String elsePart = isdigit((unsigned char)*p) ? gotoNum() : stmts(true);
+      String e(lElse), n(lEnd);
+      return J(PSTR("__jf # #; #__goto #; __label #; "), e, c, thenPart, n, e) + elsePart + J(PSTR("__label #; "), n);
+    }
+    String n(lEnd);
+    return J(PSTR("__jf # #; #__label #; "), n, c, thenPart, n);
   }
-  if (nl) outStr(v, "\n");
-}
+  String forCond(const String& v, const String& k) {
+    return J(PSTR("((-1 if # <= __L# else 0) if __S# >= 0 else (-1 if # >= __L# else 0))"), v, k, k, v, k);
+  }
+  String stmt() {
+    sp();
+    if (!*p) return String();
+    if (*p == '\'' || kwP(PSTR("REM"))) { p += strlen(p); return String(); }
+    if (*p == '?') { p++; return print(); }
+    if (kwP(PSTR("PRINT"))) return print();
+    if (kwP(PSTR("IF"))) return ifStmt();
+    if (kwP(PSTR("GOTO"))) return gotoNum();
+    if (kwP(PSTR("GOSUB"))) {
+      int32_t r = newLab();
+      rets.push_back(r);
+      int32_t n = num();
+      String rs(r);
+      return J(PSTR("__gs.append(#); __goto #; __label #; "), rs, String(n), rs);
+    }
+    if (kwP(PSTR("RETURN"))) return F("__r = _b.pop(__gs); __goto 999999; ");
+    if (kwP(PSTR("END")) || kwP(PSTR("STOP"))) return F("__goto 999998; ");
+    if (kwP(PSTR("FOR"))) {
+      String n = ident();
+      if (!n.length() || isStr(n)) { fail(F("numeric variable expected")); return String(); }
+      String v = var(n);
+      if (!expect('=')) return String();
+      String a = expr();
+      if (!kwP(PSTR("TO"))) { fail(F("TO expected")); return String(); }
+      String b = expr(), s = F("1");
+      if (kwP(PSTR("STEP"))) s = expr();
+      Open o{'F', v, newLab(), newLab(), line};
+      open.push_back(o);
+      String k = String(o.top);
+      return J(PSTR("# = #; __L# = #; __S# = #; "), v, a, k, b, k, s) + J(PSTR("__jf # #; __label #; "), String(o.end), forCond(v, k), k);
+    }
+    if (kwP(PSTR("NEXT"))) {
+      String o;
+      do {
+        sp();
+        String v = idStart(*p) ? var(ident()) : String();
+        if (open.empty() || open.back().kind != 'F' || (v.length() && open.back().var != v)) { fail(F("NEXT without FOR")); return String(); }
+        Open f = open.back();
+        open.pop_back();
+        String k = String(f.top);
+        String e(f.end);
+        o += J(PSTR("# = # + __S#; __jf # #; "), f.var, f.var, k, e, forCond(f.var, k)) + J(PSTR("__goto #; __label #; "), k, e);
+      } while (sym(','));
+      return o;
+    }
+    if (kwP(PSTR("WHILE"))) {
+      Open o{'W', String(), newLab(), newLab(), line};
+      String c = expr();
+      open.push_back(o);
+      return J(PSTR("__label #; __jf # #; "), String(o.top), String(o.end), c);
+    }
+    if (kwP(PSTR("WEND"))) {
+      if (open.empty() || open.back().kind != 'W') { fail(F("WEND without WHILE")); return String(); }
+      Open o = open.back();
+      open.pop_back();
+      return J(PSTR("__goto #; __label #; "), String(o.top), String(o.end));
+    }
+    if (kwP(PSTR("DIM"))) {
+      String o;
+      do {
+        String n = ident();
+        if (!n.length() || !expect('(')) return String();
+        String a1 = expr(), a2;
+        uint8_t dims = 1;
+        if (sym(',')) { a2 = expr(); dims = 2; }
+        if (!expect(')')) return String();
+        Arr* a = arr(n, dims, true);
+        if (!a) return String();
+        String fill = a->str ? F("['']") : F("[0]");
+        if (dims == 1) o += J(PSTR("# = # * (int(#) + 1); "), a->id, fill, a1);
+        else o += J(PSTR("#D = int(#) + 1; # = # * ((int(#) + 1) * #D); "), a->id, a2, a->id, fill, a1, a->id);
+      } while (sym(','));
+      return o;
+    }
+    if (kwP(PSTR("DATA"))) { dataItems(); return String(); }
+    if (kwP(PSTR("READ"))) {
+      String o;
+      do {
+        String t;
+        bool s;
+        if (!lvalue(t, s)) return String();
+        o += t + (s ? F(" = _b.s(_b.rd(__data)); ") : F(" = _b.val(_b.rd(__data)); "));
+      } while (sym(','));
+      return o;
+    }
+    if (kwP(PSTR("RESTORE"))) { sp(); if (isdigit((unsigned char)*p)) num(); return F("_b.restore(); "); }
+    if (kwP(PSTR("INPUT"))) return input();
+    if (kwP(PSTR("CLS"))) return F("_b.cls(); ");
+    if (kwP(PSTR("RANDOMIZE"))) { String a = atEnd() ? String() : expr(); return J(PSTR("_b.seed(#); "), a); }
+    if (kwP(PSTR("SLEEP"))) return J(PSTR("time.sleep(#); "), expr());
+    if (kwP(PSTR("PAUSE"))) return J(PSTR("time.sleep_ms(#); "), expr());
+    if (kwP(PSTR("PINMODE"))) { String a = expr(); expect(','); return J(PSTR("gpio.mode(int(#), int(#)); "), a, expr()); }
+    if (kwP(PSTR("DWRITE"))) { String a = expr(); expect(','); return J(PSTR("gpio.write(int(#), #); "), a, expr()); }
+    if (kwP(PSTR("LED"))) return J(PSTR("gpio.led(#); "), expr());
+    const char* st = p;
+    if (kwP(PSTR("SYSTEM")) && atEnd()) return F("_b.bye(); ");
+    p = st;
+    if (kwP(PSTR("SHELL")) || kwP(PSTR("SYSTEM"))) return J(PSTR("os.system(#); _b.cls(0); "), expr());
+    kwP(PSTR("LET"));
+    String t;
+    bool s;
+    if (!lvalue(t, s)) return String();
+    if (!sym('=')) { fail(F("syntax error")); return String(); }
+    return J(PSTR("# = #; "), t, expr());
+  }
+  // statements separated by ':' up to the end of the line (or an ELSE inside an IF)
+  String stmts(bool inIf) {
+    String o;
+    for (;;) {
+      o += stmt();
+      if (err.length()) return String();
+      sp();
+      if (*p == ':') { p++; continue; }
+      if (!*p) break;
+      if (isElse()) {
+        if (inIf) break;
+        p += strlen(p);  // ELSE after IF ... THEN <line>: handled by ifStmt, nothing left here
+        break;
+      }
+      fail(F("syntax error"));
+      return String();
+    }
+    return o;
+  }
+};
 
-static void assign(BasicVM& v, const String& n, const BVal& x, BArr* a, uint32_t ix) {
-  bool isS = n.endsWith("$");
-  if (isS != x.s) { berr(v, F("type mismatch")); return; }
-  if (a) { if (isS) a->s[ix] = x.str; else a->n[ix] = x.n; return; }
-  if (isS) *strVar(v, n) = x.str; else *numVar(v, n) = x.n;
-}
-// a variable or array element on the left of '=' (or in INPUT / READ)
-static bool lvalue(BasicVM& v, String& n, BArr*& a, uint32_t& ix) {
-  n = ident(v);
-  if (!n.length()) { berr(v, F("syntax error")); return false; }
-  a = nullptr;
-  ix = 0;
-  if (sym(v, '(')) return arrIndex(v, n, a, ix);
+// The python-like program. lineMap: output line (1-based) -> BASIC line number.
+static bool translate(const std::vector<BLine>& prog, String& py, std::vector<uint16_t>& lineMap, String& err, uint16_t& errLine) {
+  Tr t;
+  String body;
+  std::vector<uint16_t> lines;
+  for (auto& l : prog) {
+    t.p = l.t.c_str();
+    t.line = l.num;
+    String s = t.stmts(false);
+    if (t.err.length()) { err = t.err; errLine = l.num; return false; }
+    body += J(PSTR("__label #; #pass\n"), String(l.num), s);
+    lines.push_back(l.num);
+  }
+  if (!t.open.empty()) {
+    err = t.open.back().kind == 'F' ? F("FOR without NEXT") : F("WHILE without WEND");
+    errLine = t.open.back().line;
+    return false;
+  }
+  py = F("import _b, math, gpio, time, os\n");
+  py += J(PSTR("__gs = []; __r = 0; __t = 0; __data = [#]; _b.restore(); "), t.data);
+  for (auto& v : t.nvars) py += v + F(" = 0; ");
+  for (auto& v : t.svars) py += v + F(" = ''; ");
+  for (auto& a : t.arrs) {
+    String fill = a.str ? F("['']") : F("[0]");
+    if (a.dimmed) py += a.id + F(" = []; ") + (a.dims == 2 ? a.id + F("D = 0; ") : String());
+    else if (a.dims == 1) py += a.id + F(" = ") + fill + F(" * 11; ");  // used without DIM: 0..10
+    else py += a.id + F("D = 11; ") + a.id + F(" = ") + fill + F(" * 121; ");
+  }
+  py += F("pass\n");
+  py += body;
+  py += F("__goto 999998; __label 999999; ");
+  for (auto r : t.rets) { String rs(r); py += J(PSTR("__jf # __r != #; "), rs, rs); }
+  py += F("__label 999998; pass\n");
+  lineMap.assign(3, 0);
+  for (auto n : lines) lineMap.push_back(n);
+  lineMap.push_back(0);
   return true;
-}
-
-
-// one statement; returns after moving to the next statement
-static void stmt(BasicVM& v) {
-  skipSp(v);
-  if (!*v.p || *v.p == ':') { nextStmt(v); return; }
-  if (*v.p == '\'') { toEol(v); nextStmt(v); return; }
-  if (*v.p == '?') { v.p++; doPrint(v); nextStmt(v); return; }
-  const char* st = v.p;
-  if (kw(v, "REM")) { toEol(v); nextStmt(v); return; }
-  if (kw(v, "PRINT")) { doPrint(v); nextStmt(v); return; }
-  if (kw(v, "LET")) st = v.p;
-  else if (kw(v, "IF")) {
-    BVal c = expr(v);
-    if (v.err) return;
-    bool t = truth(c);
-    bool gotoForm = false;
-    if (kw(v, "THEN")) { skipSp(v); gotoForm = isdigit((unsigned char)*v.p); }
-    else if (kw(v, "GOTO")) gotoForm = true;
-    else { berr(v, F("IF without THEN")); return; }
-    if (t) {
-      if (gotoForm) { gotoLine(v, (int)num(v)); return; }
-      return;  // the statements after THEN run next; ELSE ends them
-    }
-    // false: find ELSE on this line (outside strings), else the next line
-    int depth = 0;
-    while (*v.p) {
-      if (*v.p == '"') { const char* e = strchr(v.p + 1, '"'); v.p = e ? e + 1 : v.p + strlen(v.p); continue; }
-      if (isIdStart(*v.p) && !isIdChar(v.p[-1])) {
-        if (kw(v, "IF")) { depth++; continue; }
-        if (kw(v, "ELSE")) {
-          if (depth-- > 0) continue;
-          skipSp(v);
-          if (isdigit((unsigned char)*v.p)) { gotoLine(v, (int)num(v)); return; }
-          return;
-        }
-        while (isIdChar(*v.p)) v.p++;
-        continue;
-      }
-      v.p++;
-    }
-    nextStmt(v);
-    return;
-  }
-  else if (kw(v, "ELSE")) { toEol(v); nextStmt(v); return; }
-  else if (kw(v, "GOTO")) { gotoLine(v, (int)num(v)); return; }
-  else if (kw(v, "GOSUB")) {
-    int n = num(v);
-    if (v.err) return;
-    if (v.gosubs.size() >= 64) { berr(v, F("GOSUB nested too deeply")); return; }
-    skipSp(v);
-    v.gosubs.push_back({v.li, posNow(v)});
-    gotoLine(v, n);
-    return;
-  }
-  else if (kw(v, "RETURN")) {
-    if (v.gosubs.empty()) { berr(v, F("RETURN without GOSUB")); return; }
-    BPos r = v.gosubs.back();
-    v.gosubs.pop_back();
-    if (r.li < 0 && v.li >= 0) { endRun(v); return; }
-    setLine(v, r.li, r.pos);
-    nextStmt(v);
-    return;
-  }
-  else if (kw(v, "FOR")) {
-    String n = ident(v);
-    if (!n.length() || n.endsWith("$")) { berr(v, F("FOR needs a numeric variable")); return; }
-    if (!expect(v, '=')) return;
-    float a = num(v);
-    if (!kw(v, "TO")) { berr(v, F("FOR without TO")); return; }
-    float lim = num(v), step = 1;
-    if (kw(v, "STEP")) step = num(v);
-    if (v.err) return;
-    *numVar(v, n) = a;
-    for (size_t i = 0; i < v.fors.size(); i++) if (v.fors[i].var == n) { v.fors.resize(i); break; }
-    if (step >= 0 ? a > lim : a < lim) { if (skipBlock(v, PSTR("FOR"), PSTR("NEXT"))) nextStmt(v); return; }
-    if (v.fors.size() >= 32) { berr(v, F("FOR nested too deeply")); return; }
-    v.fors.push_back({n, lim, step, v.li, posNow(v)});
-    nextStmt(v);
-    return;
-  }
-  else if (kw(v, "NEXT")) {
-    String n = ident(v);
-    if (n.length()) while (!v.fors.empty() && v.fors.back().var != n) v.fors.pop_back();
-    if (v.fors.empty()) { berr(v, F("NEXT without FOR")); return; }
-    BFor& f = v.fors.back();
-    float* x = numVar(v, f.var);
-    *x += f.step;
-    if (f.step >= 0 ? *x <= f.lim : *x >= f.lim) { setLine(v, f.li, f.pos); nextStmt(v); return; }
-    v.fors.pop_back();
-    nextStmt(v);
-    return;
-  }
-  else if (kw(v, "WHILE")) {
-    uint16_t at = st - v.base;
-    BVal c = expr(v);
-    if (v.err) return;
-    if (truth(c)) {
-      if (v.whiles.size() >= 32) { berr(v, F("WHILE nested too deeply")); return; }
-      v.whiles.push_back({v.li, at});
-      nextStmt(v);
-    } else if (skipBlock(v, PSTR("WHILE"), PSTR("WEND"))) nextStmt(v);
-    return;
-  }
-  else if (kw(v, "WEND")) {
-    if (v.whiles.empty()) { berr(v, F("WEND without WHILE")); return; }
-    BPos w = v.whiles.back();
-    v.whiles.pop_back();
-    setLine(v, w.li, w.pos);
-    return;
-  }
-  else if (kw(v, "END") || kw(v, "STOP")) { endRun(v); return; }
-  else if (kw(v, "CLS")) { outStr(v, "\x1b[2J\x1b[H"); v.col = 0; nextStmt(v); return; }
-  else if (kw(v, "DIM")) {
-    do {
-      String n = ident(v);
-      if (!n.length() || !expect(v, '(')) { berr(v, F("syntax error in DIM")); return; }
-      int d1 = num(v), d2 = 0;
-      if (sym(v, ',')) d2 = num(v);
-      if (!expect(v, ')') || v.err) return;
-      makeArr(v, n, d1, d2);
-    } while (!v.err && sym(v, ','));
-    nextStmt(v);
-    return;
-  }
-  else if (kw(v, "DATA")) {
-    while (*v.p && *v.p != ':') {
-      if (*v.p == '"') { const char* e = strchr(v.p + 1, '"'); v.p = e ? e + 1 : v.p + strlen(v.p); } else v.p++;
-    }
-    nextStmt(v);
-    return;
-  }
-  else if (kw(v, "READ")) {
-    do {
-      String n;
-      BArr* a;
-      uint32_t ix;
-      if (!lvalue(v, n, a, ix)) return;
-      if (v.dataIx >= v.data.size()) { berr(v, F("out of DATA")); return; }
-      BVal x = v.data[v.dataIx++];
-      if (n.endsWith("$") && !x.s) { x.s = true; x.str = fmtNum(x.n); }
-      assign(v, n, x, a, ix);
-    } while (!v.err && sym(v, ','));
-    nextStmt(v);
-    return;
-  }
-  else if (kw(v, "RESTORE")) { v.dataIx = 0; skipSp(v); if (isdigit((unsigned char)*v.p)) num(v); nextStmt(v); return; }
-  else if (kw(v, "RANDOMIZE")) { skipSp(v); randomSeed(*v.p && *v.p != ':' ? (uint32_t)num(v) : micros()); nextStmt(v); return; }
-  else if (kw(v, "SLEEP") || kw(v, "PAUSE")) {
-    bool ms = !strncasecmp(st, "PAUSE", 5);
-    float t = num(v);
-    if (v.err) return;
-    v.sleepMs = t <= 0 ? 0 : (uint32_t)(ms ? t : t * 1000);
-    nextStmt(v);
-    return;
-  }
-  else if (kw(v, "INPUT")) {
-    skipSp(v);
-    String prompt = "? ";
-    if (*v.p == '"') {
-      BVal pv = atom(v);
-      prompt = pv.str;
-      if (sym(v, ';')) prompt += "? ";
-      else if (!sym(v, ',')) { berr(v, F("syntax error in INPUT")); return; }
-    }
-    v.inVars.clear();
-    const char* save = v.p;
-    do {
-      String n;
-      BArr* a;
-      uint32_t ix;
-      if (!lvalue(v, n, a, ix)) return;
-    } while (sym(v, ','));
-    // remember where the variable list starts; the line is assigned when it arrives
-    v.inVars.push_back(String((int)(save - v.base)));
-    v.p = save;
-    outStr(v, prompt);
-    v.wantLine = true;
-    return;
-  }
-  else if (kw(v, "PINMODE")) {
-    int pin = num(v);
-    if (!expect(v, ',')) return;
-    int m = num(v);
-    if (v.err) return;
-    pinMode(pin, m == 1 ? OUTPUT : m == 2 ? INPUT_PULLUP : INPUT);
-    nextStmt(v);
-    return;
-  }
-  else if (kw(v, "DWRITE")) {
-    int pin = num(v);
-    if (!expect(v, ',')) return;
-    int val = num(v);
-    if (v.err) return;
-    digitalWrite(pin, val ? HIGH : LOW);
-    nextStmt(v);
-    return;
-  }
-  else if (kw(v, "LED")) {
-    int val = num(v);
-    if (v.err) return;
-    pinMode(LED_BUILTIN, OUTPUT);
-    digitalWrite(LED_BUILTIN, val ? LOW : HIGH);  // the on-board LED is active low
-    nextStmt(v);
-    return;
-  }
-  else if (kw(v, "SHELL") || kw(v, "SYSTEM")) {
-    if (!strncasecmp(st, "SYSTEM", 6)) { skipSp(v); if (!*v.p || *v.p == ':') { v.quit = true; endRun(v); return; } }
-    String cmd = str(v);
-    if (v.err) return;
-    v.out->flush();
-    shellExecStatement(*v.ctx, cmd, *v.out);
-    v.col = 0;
-    nextStmt(v);
-    return;
-  }
-  // assignment
-  v.p = st;
-  String n;
-  BArr* a;
-  uint32_t ix;
-  if (!isIdStart(*v.p)) { berr(v, F("syntax error")); return; }
-  if (!lvalue(v, n, a, ix)) return;
-  if (!sym(v, '=')) { berr(v, String(F("syntax error (unknown statement ")) + n + ")"); return; }
-  BVal x = expr(v);
-  if (v.err) return;
-  assign(v, n, x, a, ix);
-  nextStmt(v);
-}
-
-// a line typed for INPUT
-static void inputLine(BasicVM& v, const String& line) {
-  v.wantLine = false;
-  v.p = v.base + v.inVars[0].toInt();
-  int from = 0;
-  do {
-    String n;
-    BArr* a;
-    uint32_t ix;
-    if (!lvalue(v, n, a, ix)) return;
-    skipSp(v);
-    bool last = *v.p != ',';  // the last variable takes the rest of the line
-    int c = last ? -1 : line.indexOf(',', from);
-    String item = c < 0 ? line.substring(from) : line.substring(from, c);
-    from = c < 0 ? line.length() : c + 1;
-    item.trim();
-    BVal x;
-    if (n.endsWith("$")) { x.s = true; x.str = item; } else x.n = item.toFloat();
-    assign(v, n, x, a, ix);
-  } while (!v.err && sym(v, ','));
-  v.col = 0;
-  nextStmt(v);
 }
 
 // ------------------------------------------------------------ program text
@@ -789,12 +589,12 @@ static bool loadText(BasicVM& v, const String& src, String& err) {
   v.prog.clear();
   bool numbered = false;
   int st = 0;
-  while (st <= (int)src.length()) {  // numbered if any non-blank line starts with a digit
+  while (st <= (int)src.length()) {  // numbered if the first real line starts with a digit
     int e = src.indexOf('\n', st);
     if (e < 0) e = src.length();
     String l = src.substring(st, e);
     l.trim();
-    if (l.length()) { numbered = isdigit((unsigned char)l[0]); break; }
+    if (l.length() && !l.startsWith(F("#!"))) { numbered = isdigit((unsigned char)l[0]); break; }
     st = e + 1;
   }
   st = 0;
@@ -809,14 +609,13 @@ static bool loadText(BasicVM& v, const String& src, String& err) {
     l.replace("\r", "");
     String t = l;
     t.trim();
-    if (!t.length()) continue;
+    if (!t.length() || t.startsWith(F("#!"))) continue;
     if (numbered) {
       uint16_t n;
       String text;
-      if (!parseProgLine(l, n, text)) { err = String(F("line ")) + ln + F(": missing line number"); return false; }
+      if (!parseProgLine(l, n, text)) { err = J(PSTR("line #: missing line number"), String(ln)); return false; }
       storeLine(v, n, text);
     } else {
-      if (t.startsWith(F("#!"))) continue;
       auto10 += 10;
       storeLine(v, auto10, t);
     }
@@ -830,30 +629,32 @@ static String progText(BasicVM& v) {
   return s;
 }
 
-static void resetRun(BasicVM& v) {
-  v.nk.clear(); v.nv.clear(); v.sk.clear(); v.sv.clear();
-  v.arrs.clear(); v.fors.clear(); v.gosubs.clear(); v.whiles.clear();
-  v.dataIx = 0;
-  collectData(v);
-  v.err = v.ended = false;
-  v.col = 0;
-}
-static void startRun(BasicVM& v) {
-  resetRun(v);
-  if (v.prog.empty()) { v.ended = true; return; }
-  setLine(v, 0);
-  v.running = true;
+// compiles prog (or one immediate line) into v.run; prints the error
+static bool startRun(BasicVM& v, const std::vector<BLine>& prog) {
+  String py, err;
+  std::vector<uint16_t> map;
+  uint16_t eline = 0;
+  if (!translate(prog, py, map, err, eline)) {
+    v.out->print('?');
+    v.out->print(err);
+    if (eline) { v.out->print(F(" in line ")); v.out->print(eline); }
+    v.out->println();
+    return false;
+  }
+  v.run = lpyCreateBasic(py, map, err);
+  if (!v.run) { v.out->print('?'); v.out->println(err); return false; }
+  return true;
 }
 
 // ------------------------------------------------------------ interactive commands
-static void prompt(BasicVM& v) { v.out->print(F("> ")); v.col = 0; v.wantLine = true; }
+static void prompt(BasicVM& v) { v.out->print(F("> ")); v.wantLine = true; }
 
 static String fileArg(BasicVM& v, const char* rest) {
   String f = rest;
   f.trim();
   if (f.startsWith("\"")) { f.remove(0, 1); int q = f.indexOf('"'); if (q >= 0) f = f.substring(0, q); }
   if (!f.length()) f = v.file;
-  if (f.length() && f.indexOf('.') < 0) f += ".bas";
+  if (f.length() && f.indexOf('.') < 0) f += F(".bas");
   return f;
 }
 
@@ -864,13 +665,13 @@ static void replLine(BasicVM& v, String line) {
   uint16_t n;
   String text;
   if (parseProgLine(line, n, text)) { storeLine(v, n, text); prompt(v); return; }
-  String w = line;
-  int sp = w.indexOf(' ');
-  String cmd = (sp < 0 ? w : w.substring(0, sp));
+  int sp = line.indexOf(' ');
+  String cmd = (sp < 0 ? line : line.substring(0, sp));
   cmd.toUpperCase();
   const char* rest = sp < 0 ? "" : line.c_str() + sp + 1;
-  if ((strcmp_P(cmd.c_str(), PSTR("RUN")) == 0)) { startRun(v); if (v.ended) prompt(v); return; }
-  if ((strcmp_P(cmd.c_str(), PSTR("LIST")) == 0)) {
+  const char* c = cmd.c_str();
+  if (!strcmp_P(c, PSTR("RUN"))) { if (v.prog.empty() || !startRun(v, v.prog)) prompt(v); return; }
+  if (!strcmp_P(c, PSTR("LIST"))) {
     int a = 0, b = 65535;
     String r = rest;
     r.trim();
@@ -883,51 +684,49 @@ static void replLine(BasicVM& v, String line) {
     prompt(v);
     return;
   }
-  if ((strcmp_P(cmd.c_str(), PSTR("NEW")) == 0)) { v.prog.clear(); resetRun(v); v.out->println(F("Ready")); prompt(v); return; }
-  if ((strcmp_P(cmd.c_str(), PSTR("BYE")) == 0) || (strcmp_P(cmd.c_str(), PSTR("EXIT")) == 0) || (strcmp_P(cmd.c_str(), PSTR("QUIT")) == 0) || (strcmp_P(cmd.c_str(), PSTR("SYSTEM")) == 0)) { v.quit = true; return; }
-  if ((strcmp_P(cmd.c_str(), PSTR("SAVE")) == 0) || (strcmp_P(cmd.c_str(), PSTR("LOAD")) == 0)) {
+  if (!strcmp_P(c, PSTR("NEW"))) { v.prog.clear(); v.out->println(F("Ready")); prompt(v); return; }
+  if (!strcmp_P(c, PSTR("BYE")) || !strcmp_P(c, PSTR("EXIT")) || !strcmp_P(c, PSTR("QUIT")) || !strcmp_P(c, PSTR("SYSTEM"))) { v.quit = true; return; }
+  if (!strcmp_P(c, PSTR("SAVE")) || !strcmp_P(c, PSTR("LOAD"))) {
+    bool save = c[0] == 'S';
     String f = fileArg(v, rest);
     if (!f.length()) { v.out->println(F("usage: SAVE \"name\" / LOAD \"name\"")); prompt(v); return; }
     String path = fsResolve(v.ctx->cwd, homeOf(v.ctx->user), f);
-    if ((strcmp_P(cmd.c_str(), PSTR("SAVE")) == 0)) {
+    if (save) {
       if (!permCanWrite(v.ctx->user, path)) v.out->println(F("Permission denied"));
       else {
         bool isNew = !LittleFS.exists(path);
-        if (fsWriteFile(path, progText(v))) { if (isNew) permCreated(v.ctx->user, path); v.file = f; v.out->println(String(F("Saved ")) + path); }
+        if (fsWriteFile(path, progText(v))) { if (isNew) permCreated(v.ctx->user, path); v.file = f; v.out->print(F("Saved ")); v.out->println(path); }
         else v.out->println(F("Cannot write (disk full?)"));
       }
     } else {
-      if (!LittleFS.exists(path) || fsIsDir(path)) v.out->println(String(F("File not found: ")) + path);
+      if (!LittleFS.exists(path) || fsIsDir(path)) { v.out->print(F("File not found: ")); v.out->println(path); }
       else if (!permCanRead(v.ctx->user, path)) v.out->println(F("Permission denied"));
       else {
         String err;
         if (!loadText(v, fsReadFile(path), err)) v.out->println(err);
-        else { v.file = f; v.out->println(String(F("Loaded ")) + v.prog.size() + F(" lines")); }
+        else { v.file = f; v.out->print(F("Loaded ")); v.out->print(v.prog.size()); v.out->println(F(" lines")); }
       }
     }
     prompt(v);
     return;
   }
-  if ((strcmp_P(cmd.c_str(), PSTR("FILES")) == 0)) {
+  if (!strcmp_P(c, PSTR("FILES"))) {
     Dir d = LittleFS.openDir(v.ctx->cwd);
     while (d.next()) if (d.fileName().endsWith(F(".bas"))) v.out->println(d.fileName());
     prompt(v);
     return;
   }
-  if ((strcmp_P(cmd.c_str(), PSTR("HELP")) == 0)) {
+  if (!strcmp_P(c, PSTR("HELP"))) {
     v.out->println(F("Type numbered lines to write a program (10 PRINT \"HI\"), a number alone deletes a line.\n"
                      "RUN  LIST [a-b]  NEW  SAVE \"name\"  LOAD \"name\"  FILES  BYE\n"
                      "Other lines run right away: PRINT 2+2"));
     prompt(v);
     return;
   }
-  // immediate statement(s)
-  v.imm = line;
-  if (v.data.empty()) collectData(v);
-  setLine(v, -1);
-  v.running = true;
-  v.ended = false;
-  v.err = false;
+  // an immediate statement: a one-line program
+  std::vector<BLine> one;
+  one.push_back(BLine{0, line});
+  if (!startRun(v, one)) prompt(v);
 }
 
 // ------------------------------------------------------------ API
@@ -936,18 +735,11 @@ BasicVM* basicCreate(const String& prog, const String& file, String& err) {
   v->file = file;
   if (!prog.length()) { v->repl = true; return v; }
   if (!loadText(*v, prog, err)) { delete v; return nullptr; }
-  startRun(*v);
   return v;
 }
-void basicDestroy(BasicVM* vm) { delete vm; }
-
-static void reportError(BasicVM& v) {
-  if (v.col) v.out->println();
-  v.out->print(F("?"));
-  v.out->print(v.emsg);
-  if (v.li >= 0 && v.li < (int)v.prog.size()) { v.out->print(F(" in line ")); v.out->print(v.prog[v.li].num); }
-  v.out->println();
-  v.col = 0;
+void basicDestroy(BasicVM* vm) {
+  if (vm->run) lpyDestroy(vm->run);
+  delete vm;
 }
 
 int basicStep(BasicVM* vm, ShellCtx& ctx, Print& out, Proc* p, uint32_t sliceMs) {
@@ -955,23 +747,39 @@ int basicStep(BasicVM* vm, ShellCtx& ctx, Print& out, Proc* p, uint32_t sliceMs)
   v.out = &out;
   v.ctx = &ctx;
   bool sync = !p;
-  uint32_t t0 = millis();
-  int n = 0;
-  if (v.repl && !v.running && !v.wantLine && !v.quit) {
+  if (!v.repl && !v.run) {  // a program file: compile it on the first step
+    if (v.prog.empty()) return 0;
+    if (!startRun(v, v.prog)) return 1;
+  }
+  if (v.repl && !v.greeted) {
+    v.greeted = true;
     out.println(F("liftcate BASIC - type HELP, BYE to leave"));
     prompt(v);
   }
   for (;;) {
     if (v.quit) return 0;
+    if (v.run) {
+      int rc = lpyRunBasic(v.run, ctx, out, p, sliceMs);
+      if (rc == -1) return -1;
+      bool bye = lpyBasicQuit(v.run);
+      if (lpyBasicCol(v.run) && v.repl) out.println();
+      lpyDestroy(v.run);
+      v.run = nullptr;
+      if (bye) return 0;
+      if (!v.repl) return rc;
+      if (rc == 130 || (p && p->killed)) return 130;
+      prompt(v);
+      continue;
+    }
+    if (!v.repl) return 0;
     if (v.wantLine) {
       String line;
       if (!sync && curJob && curJob->readVar == "__basin" && !curJob->readWait) {
-        // a line arrived
-        line = envGet(F("__basin"));
+        line = envGet(F("__basin"));  // a line arrived
         envUnset(F("__basin"));
         curJob->readVar = String();
       } else if (sync) {
-        line = String();
+        return 0;
       } else {
         if (!curJob) return 1;
         out.flush();
@@ -981,59 +789,19 @@ int basicStep(BasicVM* vm, ShellCtx& ctx, Print& out, Proc* p, uint32_t sliceMs)
         p->wakeAt = 0;
         return -1;
       }
-      if (v.running) inputLine(v, line);
-      else if (v.repl) replLine(v, line);
-      else return 0;
-      if (v.quit) return 0;
+      replLine(v, line);
       continue;
     }
-    if (!v.running) {
-      if (v.repl) { if (v.err) { reportError(v); v.err = false; } prompt(v); continue; }
-      return v.err ? 1 : 0;
-    }
-    stmt(v);
-    if (v.err) {
-      reportError(v);
-      v.running = false;
-      if (!v.repl) return 1;
-      v.err = false;
-      prompt(v);
-      continue;
-    }
-    if (v.ended) {
-      v.ended = false;
-      v.running = false;
-      if (v.repl) { if (v.col) out.println(); prompt(v); continue; }
-      return 0;
-    }
-    if (v.sleepMs) {
-      uint32_t ms = v.sleepMs;
-      v.sleepMs = 0;
-      if (sync) { if (!lcSleep(ms)) return 130; continue; }
-      p->wakeAt = millis() + ms;
-      if (!p->wakeAt) p->wakeAt = 1;
-      p->state = 'S';
-      return -1;
-    }
-    if (++n >= 64) {
-      n = 0;
-      if (sync) {
-        if (millis() - t0 > 25) { lcIdle(); t0 = millis(); }
-        if (lcKilled()) return 130;
-      } else {
-        if (p->killed) return 130;
-        if (millis() - t0 >= sliceMs) return -1;
-      }
-    }
+    prompt(v);
   }
 }
 
 int basicRunSync(const String& prog, ShellCtx& ctx, Print& out) {
   String err;
   BasicVM* v = basicCreate(prog, String(), err);
-  if (!v) { out.println(String(F("basic: ")) + err); return 2; }
-  if (v->repl) { delete v; out.println(F("basic: no program")); return 2; }
+  if (!v) { out.print(F("basic: ")); out.println(err); return 2; }
+  if (v->repl) { basicDestroy(v); out.println(F("basic: no program")); return 2; }
   int rc = basicStep(v, ctx, out, nullptr, 0);
-  delete v;
+  basicDestroy(v);
   return rc;
 }

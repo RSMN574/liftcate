@@ -6,6 +6,7 @@
 #include <Arduino.h>
 #include "lc_kernel.h"
 #include "lc_shell.h"
+#include <vector>
 
 struct LpyVM;
 
@@ -17,3 +18,11 @@ void lpyDestroy(LpyVM* vm);
 int lpyStep(LpyVM* vm, ShellCtx& ctx, Print& out, String* args, int nargs, Proc& p, uint32_t sliceMs);
 // Run to completion right now (used inside $(...) and pipelines).
 int lpyRunSync(const String& prog, ShellCtx& ctx, Print& out, String* argv, int argc);
+
+// BASIC (lc_basic.cpp) compiles to Python-like source with __label / __goto / __jf and the _b module.
+// lineMap: source line -> BASIC line number, used for "?error in line N".
+LpyVM* lpyCreateBasic(const String& py, const std::vector<uint16_t>& lineMap, String& err);
+// p == nullptr: run to the end now. Returns -1 while running, else the exit code.
+int lpyRunBasic(LpyVM* vm, ShellCtx& ctx, Print& out, Proc* p, uint32_t sliceMs);
+bool lpyBasicQuit(LpyVM* vm);    // SYSTEM was executed
+uint8_t lpyBasicCol(LpyVM* vm);  // print column

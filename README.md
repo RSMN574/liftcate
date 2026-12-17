@@ -93,10 +93,10 @@ Download from the [latest release](https://github.com/RSMN574/liftcate/releases/
 
 | Flash | Boards | File | Filesystem | What's in it |
 |---|---|---|---|---|
-| **4 MB** | NodeMCU, Wemos D1 mini, most ESP-12E/F | `liftcate-0.6.1-nodemcu-4M.bin` | 2 MB | everything |
-| **16 MB** | Wemos D1 mini Pro | `liftcate-0.6.1-d1minipro-16M.bin` | 14 MB | everything |
-| **2 MB** | ESP-WROOM-02, some ESP-12 modules | `liftcate-0.6.1-generic-2M.bin` | 256 KB | everything except VNC and FTP, so updates still fit (DOUT flash mode) |
-| **1 MB** | ESP-01 / ESP-01S, Sonoff and other 1 MB modules | `liftcate-0.6.1-lite-1M.bin` | 64 KB | no HTTPS / `ai` / mDNS, no OTA (DOUT flash mode) |
+| **4 MB** | NodeMCU, Wemos D1 mini, most ESP-12E/F | `liftcate-0.6.2-nodemcu-4M.bin` | 2 MB | everything |
+| **16 MB** | Wemos D1 mini Pro | `liftcate-0.6.2-d1minipro-16M.bin` | 14 MB | everything |
+| **2 MB** | ESP-WROOM-02, some ESP-12 modules | `liftcate-0.6.2-generic-2M.bin` | 256 KB | everything except VNC and FTP, so updates still fit (DOUT flash mode) |
+| **1 MB** | ESP-01 / ESP-01S, Sonoff and other 1 MB modules | `liftcate-0.6.2-lite-1M.bin` | 64 KB | no HTTPS / `ai` / mDNS, no OTA (DOUT flash mode) |
 
 Not sure how much flash your board has? Run `python -m esptool --port COM3 flash_id` and look at "Detected flash size".
 
@@ -104,7 +104,7 @@ Not sure how much flash your board has? Run `python -m esptool --port COM3 flash
 
 ```bash
 pip install esptool
-python -m esptool --port COM3 write_flash 0x0 liftcate-0.6.1-nodemcu-4M.bin
+python -m esptool --port COM3 write_flash 0x0 liftcate-0.6.2-nodemcu-4M.bin
 ```
 
 Replace `COM3` with your serial port (`/dev/ttyUSB0` on Linux, `/dev/cu.usbserial-*` on macOS). If no port shows up, install the CH340 or CP2102 driver.
@@ -203,6 +203,8 @@ Open `http://<board>/edit` (or the **Editor** link in the terminal, or **edit** 
 ```
 
 `basic game.bas` runs a file (also `#!/bin/basic` scripts); `basic` alone is interactive with `LIST`, `RUN`, `NEW`, `SAVE "name"`, `LOAD "name"`, `FILES` and `BYE`. Statements: `PRINT`, `INPUT`, `LET`, `IF THEN ELSE`, `GOTO`, `GOSUB/RETURN`, `FOR/NEXT`, `WHILE/WEND`, `DIM`, `DATA/READ/RESTORE`, `SLEEP`, `RANDOMIZE`, `PINMODE`, `DWRITE`, `LED`, `SHELL`, plus string and math functions (`LEFT$`, `MID$`, `INSTR`, `STR$`, `SQR`, `RND`, `DREAD`, `AREAD`…).
+
+Since 0.6.2, `RUN` compiles the program to the same bytecode as Python and runs it on the Python VM, so a BASIC program is a normal job (Ctrl-C, `&`, `ps`, `kill` work) and loops run about 25% faster than the old interpreter (measured in the emulator). Errors still name the BASIC line: `?division by zero in line 25`.
 
 ### git lite
 
@@ -363,7 +365,7 @@ Turn features off in `lc_config.h` to save flash:
 | `lc_shell.*` | terminals, login, line editor, parsing and expansion |
 | `lc_job.*` | script interpreter (if/for/while, background jobs) |
 | `lc_lpy.*` | mini Python compiler and VM (asyncio, struct, shelve) |
-| `lc_basic.*` | BASIC interpreter |
+| `lc_basic.*` | BASIC: editor and compiler to the Python bytecode |
 | `lc_git.cpp` | git lite |
 | `lc_perm.*`, `lc_cmds_perm.cpp` | file permissions, groups, `chmod` / `chown` |
 | `lc_tar.cpp` | `tar`, `backup`, `restore` |
@@ -395,6 +397,7 @@ Ideas and pull requests are welcome. Please open an [issue](https://github.com/R
 
 ## Versions
 
+- **0.6.2**: BASIC compiles to the Python bytecode and runs on the same VM (first step of one bytecode for Python, BASIC and shell); about 25% faster
 - **0.6.1**: `devmem`, `memdump` and Python `machine.mem32` / `freq` / `ticks_cpu` for low-level access; `top` no longer crashes the board (it refreshes as a job instead of running the network inside itself); telnet, FTP and VNC are off by default (`service <name> enable`); more text moved from RAM to flash
 - **0.6.0 "canopy"**: web code editor, BASIC, git lite, Python `asyncio` / `struct` / `shelve` and `/lib` modules, `chmod` / `chown` / groups, `tar` / `backup` / `restore`, crash log and watchdog, live `top` and `meminfo`, `service enable/disable`
 - **0.5.1**: VNC no longer crashes the board when memory is short (needs about 15 KB free, otherwise the viewer shows why), uses 1.5 KB less RAM, skips huge clipboard pastes; CPU runs at 160 MHz (`cpufreq 80` to save power); Python dicts with many keys are about 20x faster

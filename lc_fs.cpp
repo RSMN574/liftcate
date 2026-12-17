@@ -269,6 +269,259 @@ def groupby(items, key=None):
 def count_to(start, stop, step=1):
     return list(range(start, stop, step))
 )PY"), force);
+  ensureFile("/lib/machine.py", F(R"PY(# machine: MicroPython-style Pin, Signal, PWM, ADC, I2C, SPI, RTC and mem32 on top of gpio
+import gpio
+def _p(p):
+    return p.id if hasattr(p, "id") else gpio.pin(p)
+class Pin:
+    IN = 0
+    OUT = 1
+    OPEN_DRAIN = 2
+    PULL_UP = 1
+    PULL_DOWN = 2
+    IRQ_RISING = 1
+    IRQ_FALLING = 2
+    def __init__(self, id, mode=-1, pull=None, value=None):
+        self.id = gpio.pin(id)
+        self.handler = None
+        self.seen = 0
+        self.init(mode, pull, value)
+    def init(self, mode=-1, pull=None, value=None):
+        if mode == 1:
+            gpio.mode(self.id, "out")
+        elif mode == 2:
+            gpio.mode(self.id, "opendrain")
+        elif pull == 1:
+            gpio.mode(self.id, "pullup")
+        elif mode == 0:
+            gpio.mode(self.id, "in")
+        if value is not None:
+            gpio.write(self.id, value)
+    def value(self, v=None):
+        if v is None:
+            return gpio.read(self.id)
+        gpio.write(self.id, v)
+    def __call__(self, v=None):
+        return self.value(v)
+    def on(self):
+        gpio.write(self.id, 1)
+    def off(self):
+        gpio.write(self.id, 0)
+    def high(self):
+        gpio.write(self.id, 1)
+    def low(self):
+        gpio.write(self.id, 0)
+    def toggle(self):
+        return gpio.toggle(self.id)
+    def irq(self, handler=None, trigger=3):
+        # an interrupt counts the edges; Python handlers run from poll_irq() (or machine.poll())
+        gpio.edge(self.id, "rising" if trigger == 1 else "falling" if trigger == 2 else "both")
+        self.handler = handler
+        self.seen = gpio.count(self.id)
+        if handler and self not in _irqs:
+            _irqs.append(self)
+        return self
+    def count(self, reset=False):
+        return gpio.count(self.id, reset)
+    def poll_irq(self):
+        n = gpio.count(self.id)
+        k = n - self.seen
+        self.seen = n
+        if k > 0 and self.handler:
+            self.handler(self)
+        return k
+    def __repr__(self):
+        return "Pin(" + str(self.id) + ")"
+_irqs = []
+def poll():
+    # run the handlers of pins that saw an edge since the last call; returns how many edges
+    t = 0
+    for p in _irqs:
+        t += p.poll_irq()
+    return t
+class Signal:
+    def __init__(self, pin, invert=False):
+        self.pin = pin if hasattr(pin, "id") else Pin(pin, Pin.OUT)
+        self.inv = 1 if invert else 0
+    def value(self, v=None):
+        if v is None:
+            return self.pin.value() ^ self.inv
+        self.pin.value((1 if v else 0) ^ self.inv)
+    def __call__(self, v=None):
+        return self.value(v)
+    def on(self):
+        self.value(1)
+    def off(self):
+        self.value(0)
+class PWM:
+    def __init__(self, pin, freq=1000, duty=None, duty_u16=None):
+        self.id = _p(pin)
+        self.f = freq
+        self.d = 512 if duty is None else duty
+        if duty_u16 is not None:
+            self.d = duty_u16 >> 6
+        gpio.pwm(self.id, self.d, self.f)
+    def freq(self, f=None):
+        if f is None:
+            return self.f
+        self.f = f
+        gpio.pwm(self.id, self.d, f)
+    def duty(self, d=None):
+        if d is None:
+            return self.d
+        self.d = d
+        gpio.pwm(self.id, d)
+    def duty_u16(self, d=None):
+        if d is None:
+            return self.d << 6
+        self.duty(d >> 6)
+    def deinit(self):
+        gpio.pwm(self.id, 0)
+        gpio.mode(self.id, "in")
+class ADC:
+    def __init__(self, id=0):
+        pass
+    def read(self):
+        return gpio.adc()
+    def read_u16(self):
+        return gpio.adc() * 64
+def _bytes(b):
+    if isinstance(b, str):
+        return [ord(c) for c in b]
+    if isinstance(b, int):
+        return [b]
+    return list(b)
+class I2C:
+    # the pins come from /etc/i2c.conf (sda=4 scl=5 by default)
+    def __init__(self, id=-1, scl=None, sda=None, freq=100000):
+        pass
+    def scan(self):
+        return gpio.i2c_scan()
+    def readfrom(self, addr, n):
+        return gpio.i2c_read(addr, n)
+    def writeto(self, addr, buf):
+        gpio.i2c_write(addr, _bytes(buf))
+        return len(_bytes(buf))
+    def readfrom_mem(self, addr, reg, n):
+        return gpio.i2c_read(addr, n, reg)
+    def writeto_mem(self, addr, reg, buf):
+        gpio.i2c_write(addr, [reg] + _bytes(buf))
+SoftI2C = I2C
+class SPI:
+    # HSPI: SCK 14 (D5), MISO 12 (D6), MOSI 13 (D7); drive your own CS Pin
+    def __init__(self, id=1, baudrate=1000000, polarity=0, phase=0):
+        self.init(baudrate, polarity, phase)
+    def init(self, baudrate=1000000, polarity=0, phase=0):
+        self.hz = baudrate
+        self.mode = polarity * 2 + phase
+    def write(self, buf):
+        gpio.spi(_bytes(buf), self.hz, self.mode, None)
+    def read(self, n, write=0):
+        return gpio.spi([write] * n, self.hz, self.mode, None)
+    def write_readinto(self, wbuf, rbuf):
+        r = gpio.spi(_bytes(wbuf), self.hz, self.mode, None)
+        for i in range(min(len(r), len(rbuf))):
+            rbuf[i] = r[i]
+    def readinto(self, rbuf, write=0):
+        self.write_readinto([write] * len(rbuf), rbuf)
+    def deinit(self):
+        pass
+SoftSPI = SPI
+class RTC:
+    # 64 numbered slots of RTC memory that survive reset and deep sleep
+    def memory(self, slot=0, value=None):
+        if value is None:
+            return gpio.rtc_mem(slot)
+        gpio.rtc_mem(slot, value)
+class _Mem:
+    def __init__(self, f):
+        self.f = f
+    def __getitem__(self, a):
+        return self.f(a)
+    def __setitem__(self, a, v):
+        self.f(a, v)
+    def __call__(self, a, v=None):
+        if v is None:
+            return self.f(a)
+        self.f(a, v)
+mem8 = _Mem(gpio.mem8)
+mem16 = _Mem(gpio.mem16)
+mem32 = _Mem(gpio.mem32)
+def freq(f=None):
+    if f is None:
+        return gpio.freq()
+    gpio.freq(f)
+def reset():
+    gpio.reset()
+def soft_reset():
+    gpio.reset()
+def unique_id():
+    return gpio.unique_id()
+def deepsleep(ms=0):
+    gpio.deepsleep(ms)
+def time_pulse_us(pin, level, timeout_us=1000000):
+    r = gpio.pulse_in(_p(pin), level, timeout_us)
+    return -1 if r < 0 else r
+def disable_irq():
+    return 0
+def enable_irq(state=0):
+    pass
+)PY"), force);
+#if LC_WITH_SENSORS
+  ensureFile("/lib/neopixel.py", F(R"PY(# neopixel: WS2812 strips, MicroPython style  np = NeoPixel(Pin(4), 8); np[0] = (255, 0, 0); np.write()
+import gpio
+class NeoPixel:
+    def __init__(self, pin, n, bpp=3):
+        self.pin = pin.id if hasattr(pin, "id") else gpio.pin(pin)
+        self.n = n
+        self.buf = [(0, 0, 0)] * n
+    def __len__(self):
+        return self.n
+    def __setitem__(self, i, v):
+        self.buf[i] = v
+    def __getitem__(self, i):
+        return self.buf[i]
+    def fill(self, v):
+        self.buf = [v] * self.n
+    def write(self):
+        gpio.neopixel(self.pin, self.buf)
+)PY"), force);
+  ensureFile("/lib/dht.py", F(R"PY(# dht: d = DHT22(Pin(4)); d.measure(); d.temperature(), d.humidity()
+import gpio
+class DHT11:
+    kind = 11
+    def __init__(self, pin):
+        self.pin = pin.id if hasattr(pin, "id") else gpio.pin(pin)
+        self.t = 0
+        self.h = 0
+    def measure(self):
+        r = gpio.dht(self.pin, self.kind)
+        self.t = r[0]
+        self.h = r[1]
+    def temperature(self):
+        return self.t
+    def humidity(self):
+        return self.h
+class DHT22(DHT11):
+    kind = 22
+)PY"), force);
+  ensureFile("/lib/ds18x20.py", F(R"PY(# ds18x20: every DS18B20 on one pin. s = DS18X20(Pin(5)); for rom in s.scan(): print(rom, s.read_temp(rom))
+import gpio
+class DS18X20:
+    def __init__(self, pin):
+        self.pin = pin.id if hasattr(pin, "id") else gpio.pin(pin)
+        self.last = {}
+    def scan(self):
+        self.convert_temp()
+        return list(self.last.keys())
+    def convert_temp(self):
+        self.last = {}
+        for r in gpio.ds18b20(self.pin):
+            self.last[r[0]] = r[1]
+    def read_temp(self, rom):
+        return self.last.get(rom)
+)PY"), force);
+#endif
 }
 
 bool fsInit() {

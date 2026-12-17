@@ -993,7 +993,7 @@ int cmd_head(ARGS); int cmd_tail(ARGS); int cmd_wc(ARGS); int cmd_grep(ARGS); in
 int cmd_sort(ARGS); int cmd_uniq(ARGS); int cmd_cut(ARGS); int cmd_tr(ARGS); int cmd_rev(ARGS);
 int cmd_tee(ARGS); int cmd_nl(ARGS); int cmd_basename(ARGS); int cmd_dirname(ARGS); int cmd_seq(ARGS);
 int cmd_printf(ARGS); int cmd_expr(ARGS); int cmd_test(ARGS); int cmd_which(ARGS); int cmd_md5sum(ARGS);
-int cmd_sha1sum(ARGS); int cmd_alias(ARGS); int cmd_unalias(ARGS); int cmd_lscpu(ARGS); int cmd_sha256sum(ARGS); int cmd_sed(ARGS); int cmd_tac(ARGS); int cmd_cmp(ARGS); int cmd_paste(ARGS); int cmd_shuf(ARGS); int cmd_realpath(ARGS); int cmd_mktemp(ARGS); int cmd_diff(ARGS); int cmd_xargs(ARGS); int cmd_yes(ARGS); int cmd_watch(ARGS); int cmd_chmod(ARGS); int cmd_chown(ARGS); int cmd_chgrp(ARGS); int cmd_groups(ARGS); int cmd_groupadd(ARGS); int cmd_groupdel(ARGS); int cmd_usermod(ARGS); int cmd_tar(ARGS); int cmd_backup(ARGS); int cmd_restore(ARGS); int cmd_crashlog(ARGS); int cmd_watchdog(ARGS); int cmd_devmem(ARGS); int cmd_memdump(ARGS);
+int cmd_sha1sum(ARGS); int cmd_alias(ARGS); int cmd_unalias(ARGS); int cmd_lscpu(ARGS); int cmd_sha256sum(ARGS); int cmd_sed(ARGS); int cmd_tac(ARGS); int cmd_cmp(ARGS); int cmd_paste(ARGS); int cmd_shuf(ARGS); int cmd_realpath(ARGS); int cmd_mktemp(ARGS); int cmd_diff(ARGS); int cmd_xargs(ARGS); int cmd_yes(ARGS); int cmd_watch(ARGS); int cmd_chmod(ARGS); int cmd_chown(ARGS); int cmd_chgrp(ARGS); int cmd_groups(ARGS); int cmd_groupadd(ARGS); int cmd_groupdel(ARGS); int cmd_usermod(ARGS); int cmd_tar(ARGS); int cmd_backup(ARGS); int cmd_restore(ARGS); int cmd_crashlog(ARGS); int cmd_watchdog(ARGS); int cmd_devmem(ARGS); int cmd_memdump(ARGS); int cmd_regs(ARGS); int cmd_flashread(ARGS); int cmd_dht(ARGS); int cmd_ds18b20(ARGS); int cmd_neopixel(ARGS); int cmd_spi(ARGS); int cmd_rtcmem(ARGS); int cmd_deepsleep(ARGS);
 int cmd_base64(ARGS); int cmd_cal(ARGS);
 // defined in lc_cmds_net.cpp
 int cmd_ifconfig(ARGS); int cmd_wifi(ARGS); int cmd_nslookup(ARGS); int cmd_ping(ARGS); int cmd_wget(ARGS);
@@ -1050,7 +1050,7 @@ const BuiltinCmd commands[] PROGMEM = {
   {"env", cmd_env}, {"printenv", cmd_env}, {"export", cmd_export}, {"unset", cmd_unset}, {"alias", cmd_alias}, {"unalias", cmd_unalias},
   {"history", cmd_history}, {"clear", cmd_clear}, {"sleep", cmd_sleep}, {"time", cmd_time}, {"watch", cmd_watch},
   {"sync", cmd_sync}, {"nproc", cmd_nproc}, {"lscpu", cmd_lscpu}, {"cpufreq", cmd_cpufreq}, {"logger", cmd_logger},
-  {"ps", cmd_ps}, {"top", cmd_top}, {"meminfo", cmd_meminfo}, {"crashlog", cmd_crashlog}, {"tar", cmd_tar}, {"chmod", cmd_chmod}, {"chown", cmd_chown}, {"chgrp", cmd_chgrp}, {"groups", cmd_groups}, {"groupadd", cmd_groupadd}, {"groupdel", cmd_groupdel}, {"usermod", cmd_usermod}, {"backup", cmd_backup}, {"restore", cmd_restore}, {"watchdog", cmd_watchdog}, {"devmem", cmd_devmem}, {"memdump", cmd_memdump}, {"kill", cmd_kill}, {"killall", cmd_killall}, {"pidof", cmd_pidof},
+  {"ps", cmd_ps}, {"top", cmd_top}, {"meminfo", cmd_meminfo}, {"crashlog", cmd_crashlog}, {"tar", cmd_tar}, {"chmod", cmd_chmod}, {"chown", cmd_chown}, {"chgrp", cmd_chgrp}, {"groups", cmd_groups}, {"groupadd", cmd_groupadd}, {"groupdel", cmd_groupdel}, {"usermod", cmd_usermod}, {"backup", cmd_backup}, {"restore", cmd_restore}, {"watchdog", cmd_watchdog}, {"devmem", cmd_devmem}, {"memdump", cmd_memdump}, {"regs", cmd_regs}, {"flashread", cmd_flashread}, {"rtcmem", cmd_rtcmem}, {"deepsleep", cmd_deepsleep}, {"kill", cmd_kill}, {"killall", cmd_killall}, {"pidof", cmd_pidof},
   {"jobs", cmd_jobs}, {"fg", cmd_fg}, {"bg", cmd_bg}, {"nohup", cmd_nohup}, {"service", cmd_service},
   {"crontab", cmd_crontab},
   {"whoami", cmd_whoami}, {"id", cmd_id}, {"who", cmd_who}, {"passwd", cmd_passwd}, {"useradd", cmd_useradd},
@@ -1062,7 +1062,10 @@ const BuiltinCmd commands[] PROGMEM = {
 #endif
   {"ai", cmd_ai}, {"apt", cmd_apt}, {"apt-get", cmd_apt}, {"git", cmd_git},
   {"gpio", cmd_gpio}, {"adc", cmd_adc}, {"led", cmd_led}, {"tone", cmd_tone}, {"servo", cmd_servo},
-  {"i2cdetect", cmd_i2cdetect}, {"i2cget", cmd_i2cget}, {"i2cset", cmd_i2cset},
+  {"i2cdetect", cmd_i2cdetect}, {"i2cget", cmd_i2cget}, {"i2cset", cmd_i2cset}, {"spi", cmd_spi},
+#if LC_WITH_SENSORS
+  {"dht", cmd_dht}, {"ds18b20", cmd_ds18b20}, {"neopixel", cmd_neopixel},
+#endif
   {"mkfs", cmd_mkfs}, {"reboot", cmd_reboot}, {"poweroff", cmd_poweroff}, {"liftfetch", cmd_liftfetch},
   {"apps", cmd_apps}, {"exit", cmd_exit}, {"logout", cmd_exit},
 };
@@ -1075,11 +1078,13 @@ static const char HELP[] PROGMEM =
   "shell      sh source read test [ expr true false which export unset env alias unalias\n"
   "           history clear sleep time watch exit logout\n"
   "processes  ps top kill killall pidof jobs fg bg wait nohup service crontab\n"
-  "system     uname hostname uptime free meminfo df mount dmesg crashlog watchdog date cal sync nproc lscpu cpufreq devmem memdump\n"
+  "system     uname hostname uptime free meminfo df mount dmesg crashlog watchdog date cal sync nproc lscpu cpufreq\n"
   "           logger reboot poweroff mkfs liftfetch\n"
+  "low level  devmem memdump regs flashread rtcmem deepsleep\n"
   "users      whoami id who passwd useradd userdel usermod groups groupadd groupdel su vncpasswd\n"
   "network    ifconfig wifi nslookup ping wget curl httpd ota mqtt ai\n"
-  "hardware   gpio [readall|mode|write|toggle|read|pwm] adc led tone servo i2cdetect i2cget i2cset\n"
+  "hardware   gpio [readall|mode|write|toggle|read|pwm|edge|count|wait|pulse|shiftout|shiftin] adc led\n"
+  "           tone servo i2cdetect i2cget i2cset spi dht ds18b20 neopixel\n"
   "packages   apt update | install | remove | list | search | show | upgrade\n"
   "           git clone owner/repo [dir] [-p path] | git pull | git status | git log\n"
   "programs   python <file.py>   basic [file.bas]   apps (C++ programs built into the firmware)\n"

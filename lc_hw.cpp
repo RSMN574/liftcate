@@ -7,8 +7,13 @@
 #if LC_WITH_SERVO && !defined(HOST_MOCK)
 #include <Servo.h>
 #endif
+#if LC_WITH_SPI && !defined(HOST_MOCK)
+#include <SPI.h>
+#endif
 
-static char modes[17];  // what liftcate last set each pin to (0 = untouched)
+static char modes[17];
+static volatile uint32_t rises[16], falls[16];  // edge counters (interrupt)
+static char edges[16];  // what liftcate last set each pin to (0 = untouched)
 static const uint8_t DPIN[] PROGMEM = {16, 5, 4, 0, 2, 14, 12, 13, 15};  // NodeMCU D0..D8
 
 bool hwPinOk(int pin) { return pin >= 0 && pin <= 16 && (pin < 6 || pin > 11); }
@@ -32,6 +37,10 @@ void hwMode(int pin, char m) {
 }
 void hwWrite(int pin, int v) {
   if (modes[pin] != 'O' && modes[pin] != 'D') hwMode(pin, 'O');
+#ifdef HOST_MOCK
+  // the emulator has no interrupts: count the edges liftcate itself makes
+  if (pin < 16 && edges[pin] && (digitalRead(pin) != 0) != (v != 0)) { if (v) rises[pin]++; else falls[pin]++; }
+#endif
   digitalWrite(pin, v ? HIGH : LOW);
 }
 int hwToggle(int pin) {
@@ -85,7 +94,7 @@ bool hwServo(int pin, int angle) {
 }
 
 void hwReadAll(Print& out) {
-  out.println(F(" GPIO  NodeMCU  mode     level"));
+  out.println(F(" GPIO  NodeMCU  mode     level   (+r/+f/+b: edge counter on)"));
   for (int pin = 0; pin <= 16; pin++) {
     if (!hwPinOk(pin)) continue;
     int d = -1;
@@ -93,7 +102,9 @@ void hwReadAll(Print& out) {
     char dn[4] = "  ";
     if (d >= 0) { dn[0] = 'D'; dn[1] = '0' + d; }
     PGM_P m;
-    switch (modes[pin]) {
+    char md = modes[pin];
+    if (!md || ((md == 'I' || md == 'U') && hwIsOut(pin)) || (md == 'O' && !hwIsOut(pin))) md = hwIsOut(pin) ? 'O' : 'I';
+    switch (md) {
       case 'I': m = PSTR("in"); break;
       case 'O': m = PSTR("out"); break;
       case 'U': m = PSTR("pullup"); break;
@@ -105,11 +116,293 @@ void hwReadAll(Print& out) {
     }
     char mb[10];
     strncpy_P(mb, m, sizeof mb);
+    char eg = hwEdgeOf(pin);
+    if (eg) { size_t l = strlen(mb); if (l < 7) { mb[l] = '+'; mb[l + 1] = eg == 'R' ? 'r' : eg == 'F' ? 'f' : 'b'; mb[l + 2] = 0; } }
     out.printf_P(PSTR("%5d  %-7s  %-9s%d%s\n"), pin, dn, mb, digitalRead(pin),
                  pin == LED_BUILTIN ? " (LED, on when 0)" : pin == 0 ? " (FLASH button)" : pin == 15 ? " (boot: keep low)"
                  : pin == 1 ? " (TX)" : pin == 3 ? " (RX)" : "");
   }
   out.println(F("    A0  A0       adc      ") + String(analogRead(A0)));
+}
+
+bool hwIsOut(int pin) {
+#ifdef HOST_MOCK
+  return modes[pin] == 'O' || modes[pin] == 'D' || modes[pin] == 'P' || modes[pin] == 'T' || modes[pin] == 'S';
+#else
+  return pin == 16 ? (GP16E & 1) : ((GPE >> pin) & 1);
+#endif
+}
+
+// ---------------- edge counters
+#ifndef HOST_MOCK
+static void IRAM_ATTR edgeIsr(void* arg) {
+  int pin = (int)(intptr_t)arg;
+  if (GPI & (1u << pin)) rises[pin]++;
+  else falls[pin]++;
+}
+#endif
+bool hwEdge(int pin, char e) {
+  if (pin < 0 || pin > 15) return false;
+#ifndef HOST_MOCK
+  if (e == 'N') detachInterrupt(pin);
+  else if (!edges[pin]) attachInterruptArg(pin, edgeIsr, (void*)(intptr_t)pin, CHANGE);
+#endif
+  edges[pin] = e == 'N' ? 0 : e;
+  return true;
+}
+char hwEdgeOf(int pin) { return pin >= 0 && pin < 16 ? edges[pin] : 0; }
+uint32_t hwCount(int pin, char e) {
+  if (pin < 0 || pin > 15) return 0;
+  if (!e) e = edges[pin];
+  return e == 'R' ? rises[pin] : e == 'F' ? falls[pin] : rises[pin] + falls[pin];
+}
+void hwCountReset(int pin) {
+  if (pin >= 0 && pin < 16) { rises[pin] = 0; falls[pin] = 0; }
+}
+
+long hwPulse(int pin, int level, uint32_t timeoutUs) {
+#ifdef HOST_MOCK
+  (void)pin; (void)level; (void)timeoutUs;
+  return -1;
+#else
+  unsigned long v = pulseIn(pin, level ? HIGH : LOW, timeoutUs);
+  return v ? (long)v : -1;
+#endif
+}
+
+uint32_t hwShift(int data, int clk, uint32_t v, int bits, bool lsb, bool in) {
+  if (modes[clk] != 'O') hwMode(clk, 'O');
+  if (in) { if (modes[data] != 'I' && modes[data] != 'U') hwMode(data, 'I'); }
+  else if (modes[data] != 'O') hwMode(data, 'O');
+  uint32_t r = 0;
+  for (int i = 0; i < bits; i++) {
+    int b = lsb ? i : bits - 1 - i;
+    if (in) {
+      digitalWrite(clk, HIGH);
+      if (digitalRead(data)) r |= 1u << b;
+      digitalWrite(clk, LOW);
+    } else {
+      digitalWrite(data, (v >> b) & 1);
+      digitalWrite(clk, HIGH);
+      digitalWrite(clk, LOW);
+    }
+  }
+  return in ? r : v;
+}
+
+// ---------------- sensors and LEDs
+#if LC_WITH_SENSORS && !defined(HOST_MOCK)
+// the line is open drain: output register low, then switch the driver on (pull low) or off (released)
+#define OW_LOW(m) (GPES = (m))
+#define OW_REL(m) (GPEC = (m))
+#define OW_IN(m) ((GPI & (m)) != 0)
+static uint32_t owPrep(int pin) {
+  pinMode(pin, INPUT_PULLUP);
+  GPOC = 1u << pin;
+  return 1u << pin;
+}
+// how long the line stays at lvl, in us; -1 if longer than maxUs
+static int32_t IRAM_ATTR lineFor(uint32_t m, bool lvl, uint32_t maxUs) {
+  uint32_t t0 = micros();
+  while (OW_IN(m) == lvl)
+    if (micros() - t0 > maxUs) return -1;
+  return micros() - t0;
+}
+
+static uint32_t dhtAt[2];
+static float dhtT[2], dhtH[2];
+static int8_t dhtPin[2] = {-1, -1};
+int hwDht(int pin, int type, float* t, float* h) {
+  if (pin > 15) return -1;
+  int slot = dhtPin[0] == pin ? 0 : dhtPin[1] == pin ? 1 : (dhtAt[0] <= dhtAt[1] ? 0 : 1);
+  if (dhtPin[slot] == pin && millis() - dhtAt[slot] < 2000) { *t = dhtT[slot]; *h = dhtH[slot]; return 0; }  // sensor needs 2 s
+  uint32_t m = owPrep(pin);
+  uint8_t d[5] = {0};
+  OW_LOW(m);
+  delay(type == 11 ? 20 : 2);
+  uint32_t ps = xt_rsil(15);
+  OW_REL(m);
+  bool ok = lineFor(m, true, 100) >= 0 && lineFor(m, false, 100) >= 0 && lineFor(m, true, 100) >= 0;
+  for (int i = 0; ok && i < 40; i++) {
+    int32_t hi;
+    if (lineFor(m, false, 100) < 0 || (hi = lineFor(m, true, 100)) < 0) ok = false;
+    else if (hi > 40) d[i / 8] |= 0x80 >> (i % 8);
+  }
+  xt_wsr_ps(ps);
+  if (!ok) return -1;
+  if ((uint8_t)(d[0] + d[1] + d[2] + d[3]) != d[4]) return -2;
+  if (type == 11) { *h = d[0] + d[1] / 10.0f; *t = (d[2] & 0x7F) + d[3] / 10.0f; if (d[2] & 0x80) *t = -*t; }
+  else { *h = (d[0] << 8 | d[1]) / 10.0f; *t = ((d[2] & 0x7F) << 8 | d[3]) / 10.0f; if (d[2] & 0x80) *t = -*t; }
+  dhtPin[slot] = pin; dhtAt[slot] = millis(); dhtT[slot] = *t; dhtH[slot] = *h;
+  return 0;
+}
+
+// 1-Wire (standard timings)
+static bool owReset(uint32_t m) {
+  OW_LOW(m);
+  delayMicroseconds(480);
+  uint32_t ps = xt_rsil(15);
+  OW_REL(m);
+  delayMicroseconds(70);
+  bool present = !OW_IN(m);
+  xt_wsr_ps(ps);
+  delayMicroseconds(410);
+  return present;
+}
+static void owBit(uint32_t m, int b) {
+  uint32_t ps = xt_rsil(15);
+  OW_LOW(m);
+  delayMicroseconds(b ? 6 : 60);
+  OW_REL(m);
+  xt_wsr_ps(ps);
+  delayMicroseconds(b ? 64 : 10);
+}
+static int owRead(uint32_t m) {
+  uint32_t ps = xt_rsil(15);
+  OW_LOW(m);
+  delayMicroseconds(3);
+  OW_REL(m);
+  delayMicroseconds(10);
+  int b = OW_IN(m);
+  xt_wsr_ps(ps);
+  delayMicroseconds(53);
+  return b;
+}
+static void owWrite(uint32_t m, uint8_t v) { for (int i = 0; i < 8; i++) owBit(m, (v >> i) & 1); }
+static uint8_t owByte(uint32_t m) { uint8_t v = 0; for (int i = 0; i < 8; i++) v |= owRead(m) << i; return v; }
+static uint8_t crc8(const uint8_t* p, int n) {
+  uint8_t c = 0;
+  while (n--) {
+    uint8_t b = *p++;
+    for (int i = 0; i < 8; i++) { uint8_t mix = (c ^ b) & 1; c >>= 1; if (mix) c ^= 0x8C; b >>= 1; }
+  }
+  return c;
+}
+int hwDs18b20(int pin, uint8_t (*rom)[8], float* temp, int max) {
+  if (pin > 15) return -1;
+  uint32_t m = owPrep(pin);
+  // ROM search: find every device on the wire
+  int n = 0, last = 0;
+  uint8_t r[8] = {0};
+  do {
+    if (!owReset(m)) break;
+    owWrite(m, 0xF0);
+    int zero = 0;
+    bool bad = false;
+    for (int b = 1; b <= 64; b++) {
+      int id = owRead(m), cmp = owRead(m), dir;
+      if (id && cmp) { bad = true; break; }
+      if (id != cmp) dir = id;
+      else {
+        dir = b < last ? (r[(b - 1) / 8] >> ((b - 1) % 8)) & 1 : b == last;
+        if (!dir) zero = b;
+      }
+      if (dir) r[(b - 1) / 8] |= 1 << ((b - 1) % 8); else r[(b - 1) / 8] &= ~(1 << ((b - 1) % 8));
+      owBit(m, dir);
+    }
+    if (bad) break;
+    last = zero;
+    if (crc8(r, 7) == r[7]) memcpy(rom[n++], r, 8);
+  } while (last && n < max);
+  if (!n) return -1;
+  // every sensor converts at once (up to 750 ms at 12 bits); a finished sensor reads back 1
+  owReset(m);
+  owWrite(m, 0xCC);
+  owWrite(m, 0x44);
+  uint32_t t0 = millis();
+  while (!owRead(m) && millis() - t0 < 800) delay(10);
+  for (int i = 0; i < n; i++) {
+    uint8_t sp[9];
+    owReset(m);
+    owWrite(m, 0x55);
+    for (int k = 0; k < 8; k++) owWrite(m, rom[i][k]);
+    owWrite(m, 0xBE);
+    for (int k = 0; k < 9; k++) sp[k] = owByte(m);
+    int16_t raw = sp[1] << 8 | sp[0];
+    if (crc8(sp, 8) != sp[8]) temp[i] = NAN;
+    else temp[i] = rom[i][0] == 0x10 ? raw / 2.0f : raw / 16.0f;  // DS18S20 has half-degree steps
+  }
+  return n;
+}
+
+// WS2812: 0 bit = 0.4 us high, 1 bit = 0.8 us high, 1.25 us per bit, timed with the CPU cycle counter
+static void IRAM_ATTR wsSend(uint32_t m, const uint8_t* p, int n, uint32_t t0, uint32_t t1, uint32_t per) {
+  uint32_t start = esp_get_cycle_count(), c;
+  uint32_t ps = xt_rsil(15);
+  for (int i = 0; i < n; i++) {
+    uint8_t v = p[i];
+    for (int b = 0; b < 8; b++, v <<= 1) {
+      uint32_t t = (v & 0x80) ? t1 : t0;
+      while (((c = esp_get_cycle_count()) - start) < per);
+      GPOS = m;
+      start = c;
+      while ((esp_get_cycle_count() - start) < t);
+      GPOC = m;
+    }
+  }
+  while ((esp_get_cycle_count() - start) < per);
+  xt_wsr_ps(ps);
+}
+bool hwNeopixel(int pin, const uint8_t* grb, int n) {
+  if (pin > 15 || n < 1 || n > 256) return false;
+  if (modes[pin] != 'O') hwMode(pin, 'O');
+  digitalWrite(pin, LOW);
+  uint32_t f = ESP.getCpuFreqMHz();
+  wsSend(1u << pin, grb, n * 3, f * 4 / 10, f * 8 / 10, f * 125 / 100);
+  delayMicroseconds(60);  // latch
+  return true;
+}
+#else
+int hwDht(int, int, float*, float*) { return -1; }
+int hwDs18b20(int, uint8_t (*)[8], float*, int) { return -1; }
+bool hwNeopixel(int pin, const uint8_t*, int n) { if (pin > 15 || n < 1 || n > 256) return false; modes[pin] = 'O'; return true; }
+#endif
+
+#if LC_WITH_SPI && !defined(HOST_MOCK)
+bool hwSpi(uint8_t* buf, int n, uint32_t hz, int mode, int cs) {
+  static bool up = false;
+  if (!up) { SPI.begin(); up = true; }
+  if (cs >= 0) { hwWrite(cs, 1); hwWrite(cs, 0); }
+  SPI.beginTransaction(SPISettings(hz, MSBFIRST, mode == 1 ? SPI_MODE1 : mode == 2 ? SPI_MODE2 : mode == 3 ? SPI_MODE3 : SPI_MODE0));
+  SPI.transfer(buf, n);
+  SPI.endTransaction();
+  if (cs >= 0) hwWrite(cs, 1);
+  return true;
+}
+#else
+bool hwSpi(uint8_t* buf, int n, uint32_t, int, int) { memset(buf, 0, n); return LC_WITH_SPI; }
+#endif
+
+// ---------------- low level
+// RTC user memory: words 0-31 hold the OTA boot command, 96-127 the crash record (lc_wdog.cpp);
+// slots 0-63 here are words 32-95
+#ifdef HOST_MOCK
+static uint32_t rtcMock[64];
+#endif
+bool hwRtcMem(int slot, uint32_t* v, int n, bool write) {
+  if (slot < 0 || n < 1 || slot + n > 64) return false;
+#ifdef HOST_MOCK
+  if (write) memcpy(rtcMock + slot, v, n * 4); else memcpy(v, rtcMock + slot, n * 4);
+  return true;
+#else
+  return write ? ESP.rtcUserMemoryWrite(32 + slot, v, n * 4) : ESP.rtcUserMemoryRead(32 + slot, v, n * 4);
+#endif
+}
+bool hwFlashRead(uint32_t addr, uint8_t* buf, int n) {
+#ifdef HOST_MOCK
+  (void)addr;
+  memset(buf, 0xFF, n);  // the emulator has no flash chip behind it
+  return true;
+#else
+  return ESP.flashRead(addr, buf, n);
+#endif
+}
+void hwDeepSleep(uint32_t ms) {
+#ifdef HOST_MOCK
+  (void)ms;
+#else
+  ESP.deepSleep((uint64_t)ms * 1000);
+#endif
 }
 
 // ---------------- I2C
@@ -167,6 +460,30 @@ static int pinArg(Print& out, const char* cmd, const String& s) {
   return p;
 }
 
+// rising/falling/both/none/high/low -> R F B N H L, 0 if unknown
+char edgeArg(const String& a) {
+  return a == F("rising") ? 'R' : a == F("falling") ? 'F' : a == F("both") ? 'B' : a == F("none") ? 'N'
+       : a == F("high") || a == F("1") ? 'H' : a == F("low") || a == F("0") ? 'L' : 0;
+}
+// true when what `gpio wait` waits for has happened since base was taken
+bool hwWaitDone(int pin, char e, uint32_t base) {
+  if (e == 'H' || e == 'L') return digitalRead(pin) == (e == 'H');
+  return hwCount(pin, e) != base;
+}
+uint32_t hwWaitStart(int pin, char e) {
+  if (e != 'H' && e != 'L' && !hwEdgeOf(pin)) hwEdge(pin, 'B');  // counts both; we compare the edge we want
+  return e == 'H' || e == 'L' ? 0 : hwCount(pin, e);
+}
+int hwWaitSync(int pin, char e, uint32_t ms) {
+  if (e != 'H' && e != 'L' && pin > 15) return 2;
+  uint32_t base = hwWaitStart(pin, e), t0 = millis();
+  while (!hwWaitDone(pin, e, base)) {
+    if (millis() - t0 >= ms) return 1;
+    delay(1);
+  }
+  return 0;
+}
+
 int cmd_gpio(ARGS) {
   if (argc < 2 || argv[1] == F("readall")) { hwReadAll(out); return 0; }
   const String& c = argv[1];
@@ -175,6 +492,11 @@ int cmd_gpio(ARGS) {
                   "       gpio mode <pin> in|out|pullup|opendrain\n"
                   "       gpio write <pin> 0|1  |  gpio toggle <pin>  |  gpio read <pin>\n"
                   "       gpio pwm <pin> <0-1023> [freq Hz]\n"
+                  "       gpio edge <pin> rising|falling|both|none    count edges in the background\n"
+                  "       gpio count <pin> [-r]                       edges so far (-r: then reset)\n"
+                  "       gpio wait <pin> rising|falling|both|high|low [timeout s]   exit 1 on timeout\n"
+                  "       gpio pulse <pin> 0|1 [timeout ms]           length of one pulse in us\n"
+                  "       gpio shiftout <data> <clk> <value> [bits] [lsb]  |  gpio shiftin <data> <clk> [bits] [lsb]\n"
                   "pins: 0-5, 12-16, NodeMCU names D0-D8, or LED\n"
                   "NodeMCU: D0=16 D1=5 D2=4 D3=0 D4=2(LED) D5=14 D6=12 D7=13 D8=15"));
     return 1;
@@ -191,7 +513,35 @@ int cmd_gpio(ARGS) {
     out.println(v);
     return v ? 0 : 1;
   } else if (c == F("pwm") && argc > 3) hwPwm(pin, argv[3].toInt(), argc > 4 ? argv[4].toInt() : 0);
-  else { out.println(F("gpio: bad arguments (gpio help)")); return 1; }
+  else if (c == F("edge") && argc > 3) {
+    char e = edgeArg(argv[3]);
+    if (!e || e == 'H' || e == 'L') { out.println(F("gpio: edge is rising, falling, both or none")); return 1; }
+    if (!hwEdge(pin, e)) { out.println(F("gpio: GPIO16 (D0) has no interrupts")); return 1; }
+  } else if (c == F("count")) {
+    if (!hwEdgeOf(pin)) { out.println(F("gpio: no edge counter on this pin (gpio edge <pin> rising|falling|both)")); return 1; }
+    out.println(hwCount(pin, 0));
+    if (hasFlag(argc, argv, "-r")) hwCountReset(pin);
+  } else if (c == F("wait") && argc > 3) {
+    // a job step waits without blocking (lc_job.cpp); this runs inside $(...) or a pipe
+    char e = edgeArg(argv[3]);
+    if (!e || e == 'N') { out.println(F("gpio: wait for rising, falling, both, high or low")); return 1; }
+    uint32_t ms = argc > 4 ? (uint32_t)(argv[4].toFloat() * 1000) : 10000;
+    return hwWaitSync(pin, e, ms > 10000 ? 10000 : ms);
+  } else if (c == F("pulse") && argc > 3) {
+    uint32_t ms = argc > 4 ? argv[4].toInt() : 1000;
+    long us = hwPulse(pin, argv[3].toInt(), (ms > 3000 ? 3000 : ms) * 1000);
+    if (us < 0) { out.println(F("timeout")); return 1; }
+    out.println(us);
+  } else if ((c == F("shiftout") && argc > 4) || (c == F("shiftin") && argc > 3)) {
+    bool in = c == F("shiftin");
+    int clk = pinArg(out, "gpio", argv[3]);
+    if (clk < 0) return 1;
+    int k = in ? 4 : 5;
+    int bits = argc > k && isdigit(argv[k][0]) ? constrain(argv[k].toInt(), 1, 32) : 8;
+    bool lsb = argv[argc - 1] == F("lsb");
+    uint32_t v = hwShift(pin, clk, in ? 0 : strtoul(argv[4].c_str(), nullptr, 0), bits, lsb, in);
+    if (in) out.println(v);
+  } else { out.println(F("gpio: bad arguments (gpio help)")); return 1; }
   return 0;
 }
 
@@ -284,5 +634,132 @@ int cmd_i2cset(ARGS) {
   uint8_t b[8];
   for (int i = 1; i < n; i++) b[i - 1] = num(a[i]);
   if (!hwI2cWrite(num(a[0]), b, n - 1)) { out.println(F("Error: Write failed")); return 1; }
+  return 0;
+}
+
+#if LC_WITH_SENSORS
+static bool parseColor(String t, uint8_t* grb) {
+  // r,g,b or #rrggbb
+  uint32_t v;
+  if (t.startsWith("#") && t.length() == 7) v = strtoul(t.c_str() + 1, nullptr, 16);
+  else {
+    int a = t.indexOf(','), b = t.indexOf(',', a + 1);
+    if (a < 0 || b < 0) return false;
+    v = constrain(t.toInt(), 0, 255) << 16 | constrain(t.substring(a + 1).toInt(), 0, 255) << 8 | constrain(t.substring(b + 1).toInt(), 0, 255);
+  }
+  grb[0] = v >> 8; grb[1] = v >> 16; grb[2] = v;
+  return true;
+}
+
+int cmd_neopixel(ARGS) {
+  if (argc < 3) {
+    out.println(F("usage: neopixel <pin> <r,g,b|#rrggbb|off>...   one color per LED\n"
+                  "       neopixel <pin> -n <count> <color>        the same color on count LEDs\n"
+                  "WS2812/SK6812 strips on GPIO 0-15 (5 V strips: a level shifter helps)"));
+    return 1;
+  }
+  int pin = pinArg(out, "neopixel", argv[1]);
+  if (pin < 0) return 1;
+  int fill = 0, first = 2;
+  if (argv[2] == F("-n") && argc > 4) { fill = constrain(argv[3].toInt(), 1, 256); first = 4; }
+  int n = fill ? fill : argc - first;
+  uint8_t* buf = (uint8_t*)malloc(n * 3);
+  if (!buf) { out.println(F("neopixel: out of memory")); return 1; }
+  for (int i = 0; i < n; i++) {
+    const String& t = argv[fill ? first : first + i];
+    if (t == F("off")) memset(buf + i * 3, 0, 3);
+    else if (!parseColor(t, buf + i * 3)) { free(buf); out.print(F("neopixel: bad color ")); out.println(t); return 1; }
+  }
+  bool ok = hwNeopixel(pin, buf, n);
+  free(buf);
+  if (!ok) { out.println(F("neopixel: use GPIO 0-15 and 1-256 LEDs")); return 1; }
+  return 0;
+}
+
+int cmd_dht(ARGS) {
+  if (argc < 2) { out.println(F("usage: dht <pin> [11|22]   DHT11 or DHT22/AM2302 (default 22)")); return 1; }
+  int pin = pinArg(out, "dht", argv[1]);
+  if (pin < 0) return 1;
+  float t, h;
+  int r = hwDht(pin, argc > 2 && argv[2] == F("11") ? 11 : 22, &t, &h);
+  if (r == -2) { out.println(F("dht: checksum error, try again")); return 1; }
+  if (r < 0) { out.println(F("dht: no answer (check wiring, a 10k pull-up and the type)")); return 1; }
+  out.printf_P(PSTR("temperature %.1f C  humidity %.1f %%\n"), t, h);
+  return 0;
+}
+
+int cmd_ds18b20(ARGS) {
+  if (argc < 2) { out.println(F("usage: ds18b20 <pin>   every DS18B20/DS18S20 on that 1-Wire pin (4.7k pull-up)")); return 1; }
+  int pin = pinArg(out, "ds18b20", argv[1]);
+  if (pin < 0) return 1;
+  uint8_t rom[8][8];
+  float t[8];
+  int n = hwDs18b20(pin, rom, t, 8);
+  if (n < 0) { out.println(F("ds18b20: no sensor found (check wiring and the 4.7k pull-up)")); return 1; }
+  for (int i = 0; i < n; i++) {
+    // Linux w1 style name: family-serial
+    out.printf_P(PSTR("%02x-%02x%02x%02x%02x%02x%02x  "), rom[i][0], rom[i][6], rom[i][5], rom[i][4], rom[i][3], rom[i][2], rom[i][1]);
+    if (isnan(t[i])) out.println(F("CRC error"));
+    else out.printf_P(PSTR("%.2f C\n"), t[i]);
+  }
+  return 0;
+}
+
+#endif
+
+int cmd_spi(ARGS) {
+  int cs = 15, mode = 0;
+  uint32_t hz = 1000000;
+  uint8_t buf[64];
+  int n = 0;
+  for (int i = 1; i < argc; i++) {
+    if (argv[i] == F("-c") && i + 1 < argc) { cs = argv[i + 1] == F("none") ? -1 : hwPin(argv[i + 1]); i++; if (cs < -1) cs = -1; }
+    else if (argv[i] == F("-f") && i + 1 < argc) hz = strtoul(argv[++i].c_str(), nullptr, 0);
+    else if (argv[i] == F("-m") && i + 1 < argc) mode = argv[++i].toInt() & 3;
+    else if (n < 64) buf[n++] = strtoul(argv[i].c_str(), nullptr, 0);
+  }
+  if (!n) {
+    out.println(F("usage: spi [-c CS|none] [-f HZ] [-m 0-3] BYTE...   prints the bytes read back\n"
+                  "HSPI pins: SCK 14 (D5), MISO 12 (D6), MOSI 13 (D7), CS 15 (D8) by default"));
+    return 1;
+  }
+  if (!hwSpi(buf, n, hz, mode, cs)) { out.println(F("spi: not in this build")); return 1; }
+  for (int i = 0; i < n; i++) out.printf_P(PSTR("%02x%c"), buf[i], i + 1 < n ? ' ' : '\n');
+  return 0;
+}
+
+int cmd_rtcmem(ARGS) {
+  if (argc < 3) {
+    out.println(F("usage: rtcmem read <slot> [count]  |  rtcmem write <slot> <value>...\n"
+                  "64 slots (0-63) of 32 bits that survive reset and deep sleep, not power off"));
+    return 1;
+  }
+  int slot = argv[2].toInt();
+  if (argv[1] == F("write")) {
+    uint32_t v[64];
+    int n = 0;
+    for (int i = 3; i < argc && n < 64; i++) v[n++] = strtoul(argv[i].c_str(), nullptr, 0);
+    if (!n || !hwRtcMem(slot, v, n, true)) { out.println(F("rtcmem: slots are 0-63")); return 1; }
+    return 0;
+  }
+  int n = argc > 3 ? argv[3].toInt() : 1;
+  uint32_t v[64];
+  if (!hwRtcMem(slot, v, n, false)) { out.println(F("rtcmem: slots are 0-63")); return 1; }
+  for (int i = 0; i < n; i++) out.printf_P(PSTR("%2d: %u (0x%08x)\n"), slot + i, (unsigned)v[i], (unsigned)v[i]);
+  return 0;
+}
+
+int cmd_deepsleep(ARGS) {
+  if (argc < 2) {
+    out.println(F("usage: deepsleep <seconds>   (0 = until reset)\n"
+                  "to wake up by itself, GPIO16 (D0) must be wired to RST; the board then boots again"));
+    return 1;
+  }
+  if (!needRoot(s, out, "deepsleep")) return 1;
+  float sec = argv[1].toFloat();
+  out.printf_P(PSTR("deep sleep for %.1f s (wire D0 to RST to wake up)...\n"), sec);
+  out.flush();
+  delay(100);
+  hwDeepSleep((uint32_t)(sec * 1000));
   return 0;
 }

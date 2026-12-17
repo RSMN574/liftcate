@@ -2,6 +2,7 @@
 // statements; the scheduler executes a few of them per time slice, so many
 // scripts (and the terminals) run at the same time.
 #include "lc_job.h"
+#include "lc_hw.h"
 #include "lc_basic.h"
 #include "lc_fs.h"
 #include "lc_lpy.h"
@@ -300,9 +301,22 @@ static bool stepStmt(Job& j, Proc* p) {
   if (simple) {
     // top / watch / led blink: one round per step, then sleep like `sleep` does. Waiting inside
     // the command would run the network and other sessions nested on this stack (crashed boards)
-    if (!j.rep && !j.sync && p && (w == "top" || w == "watch" || w == "led")) {
+    if (!j.rep && !j.sync && p && (w == "top" || w == "watch" || w == "led" || w == "gpio")) {
       String a = expandWord(*j.ctx, rest), t;
-      if (w == "top") {
+      if (w == "gpio") {
+        // gpio wait PIN EDGE [timeout s]: check every 5 ms; the edge counter catches short pulses
+        if (firstWord(a, &a) == F("wait")) {
+          int pin = hwPin(firstWord(a, &a));
+          char e = edgeArg(firstWord(a, &a));
+          float sec = a.length() ? a.toFloat() : 0;
+          if (pin >= 0 && e && e != 'N' && (pin < 16 || e == 'H' || e == 'L')) {
+            j.rep = 'G'; j.repLeft = 0; j.repPin = pin; j.repEdge = e; j.repMs = 5;
+            j.repBase = hwWaitStart(pin, e);
+            j.repEnd = sec > 0 ? millis() + (uint32_t)(sec * 1000) : 0;
+            if (!j.repEnd && sec > 0) j.repEnd = 1;
+          }
+        }
+      } else if (w == "top") {
         int count = 0;
         float sec = 2;
         bool ok = true;
@@ -329,12 +343,15 @@ static bool stepStmt(Job& j, Proc* p) {
         if (n > 0) { j.rep = 'L'; j.repLeft = n * 2; j.repMs = 200; pinMode(LED_BUILTIN, OUTPUT); }
       }
     }
-    if (j.rep && (w == "top" || w == "watch" || w == "led")) {
+    if (j.rep && (w == "top" || w == "watch" || w == "led" || w == "gpio")) {
       if (p->killed) {
         if (j.rep == 'L') digitalWrite(LED_BUILTIN, HIGH);
         j.rep = 0; j.repCmd = String(); j.lastRc = 130; return true;
       }
-      if (j.rep == 'T') { out.print(F("\x1b[2J\x1b[H")); topScreen(out); }
+      if (j.rep == 'G') {
+        bool done = hwWaitDone(j.repPin, j.repEdge, j.repBase);
+        if (done || (j.repEnd && (int32_t)(millis() - j.repEnd) >= 0)) { j.rep = 0; j.lastRc = done ? 0 : 1; envSet("?", String(j.lastRc)); return true; }
+      } else if (j.rep == 'T') { out.print(F("\x1b[2J\x1b[H")); topScreen(out); }
       else if (j.rep == 'W') {
         out.print(F("\x1b[2J\x1b[H"));
         out.printf_P(PSTR("Every %.1fs: %s\n\n"), j.repMs / 1000.0f, j.repCmd.c_str());

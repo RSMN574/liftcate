@@ -36,7 +36,7 @@ jobs:
           }
           build nodemcu-4M   esp8266:esp8266:nodemcuv2:eesz=4M2M,ip=lm2n,xtal=160 ""
           build d1minipro-16M esp8266:esp8266:d1_mini_pro:eesz=16M14M,ip=lm2n,xtal=160 ""
-          build generic-2M   esp8266:esp8266:generic:eesz=2M256,FlashMode=dout,ip=lm2n,xtal=160 "-DLC_WITH_VNC=0 -DLC_WITH_FTPD=0 -DLC_WITH_MDNS=0 -DLC_WITH_OTA=0"  # must stay under 896 KB for OTA
+          build generic-2M   esp8266:esp8266:generic:eesz=2M256,FlashMode=dout,ip=lm2n,xtal=160 "-DLC_WITH_VNC=0 -DLC_WITH_FTPD=0 -DLC_WITH_MDNS=0 -DLC_WITH_OTA=0 -DLC_WITH_SSHD=0 -DLC_WITH_SPI=0"  # must stay under 896 KB for OTA
           build lite-1M      esp8266:esp8266:generic:eesz=1M64,FlashMode=dout,ip=lm2n,xtal=160 "-DLC_WITH_TLS=0 -DLC_WITH_MDNS=0"
 
       - name: Sizes

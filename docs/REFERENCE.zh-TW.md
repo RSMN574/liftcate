@@ -224,7 +224,9 @@ sed 's/([a-z]+) ([0-9]+)/\2=\1/'  # 群組用 ( )，同 sed -E
 | `lscpu`、`nproc`、`cpufreq` | CPU 資訊；`cpufreq [80\|160]`（存在 /etc/cpu.conf） |
 | `dmesg`、`logger` | 系統紀錄；`logger 文字` 加一筆 |
 | `crashlog`、`watchdog` | 最近的當機紀錄；`watchdog [lowmem 位元組]` |
-| `devmem`、`memdump` | `devmem 位址 [8\|16\|32 [值]]`、`memdump 位址 [長度]`（root） |
+| `devmem`、`memdump` | `devmem 位址\|名稱 [8\|16\|32 [值]]`、`memdump 位址 [長度]`（root） |
+| `regs`、`flashread` | `regs [名稱...]`、`flashread 偏移 [長度]`（root），見[底層](#底層) |
+| `rtcmem`、`deepsleep` | `rtcmem read 格 [數量]`、`rtcmem write 格 值...`、`deepsleep 秒`（root） |
 | `sync`、`reboot`、`poweroff` | |
 | `liftfetch` | 系統摘要和 logo |
 | `apps` | 編進韌體的 C++ 程式 |
@@ -294,7 +296,55 @@ servo D8 90                # 伺服馬達角度 0-180（最多 4 個）；servo 
 i2cdetect -y 1             # 掃描 I2C，和 i2c-tools 一樣
 i2cget -y 1 0x48 0x00      # 讀暫存器（加 w 讀 16 位元）
 i2cset -y 1 0x3c 0x00 0xaf # 寫暫存器（可接多個值）
-devmem 0x60000318          # 直接讀寫暫存器（root），見 README
+spi -c D8 0x9f 0 0 0       # HSPI 傳輸，印出讀回的位元組（-f 頻率、-m 0-3、-c none 不控制 CS）
+```
+
+邊緣、脈衝與移位暫存器：
+
+```sh
+gpio edge D3 falling       # 用中斷計數下降緣（rising | falling | both | none；D0 不行）
+gpio count D3              # 到目前的次數；gpio count D3 -r 印出後歸零
+gpio wait D3 falling 10    # 最多等 10 秒（也可等 high | low）；逾時結束碼 1
+gpio pulse D5 1 500        # 下一個高電位脈衝多長（微秒，逾時 500 毫秒），例如 HC-SR04 的 echo
+gpio shiftout D7 D5 0xA5   # data clock 值 [位元數 1-32] [lsb]，例如 74HC595
+gpio shiftin D6 D5 8       # data clock [位元數] [lsb]，例如 74HC165
+```
+
+`gpio readall` 從 GPIO 暫存器讀實際方向，所以 Python、BASIC、Arduino 程式或 `devmem` 設的腳位也會正確顯示；模式後面的 `+r`、`+f`、`+b` 代表邊緣計數器開著。腳本裡的 `gpio wait` 像 `sleep` 一樣讓其他工作繼續跑；在 `$(...)` 或管線裡最多等 10 秒。
+
+感測器與燈條（`LC_WITH_SENSORS`，所有版本都有）：
+
+```sh
+dht D2 22                  # DHT22/AM2302（DHT11 用 11）：temperature 23.4 C  humidity 51.0 %
+ds18b20 D2                 # 這支 1-Wire 腳上的每顆 DS18B20：28-0316a2794bff  23.56 C
+neopixel D2 255,0,0 #00ff00 off   # WS2812 燈條，每顆 LED 一個顏色
+neopixel D2 -n 30 0,0,40   # 30 顆都用同一個顏色
+```
+
+DHT 需要 10k、DS18B20 需要 4.7k 上拉電阻到 3.3 V。`neopixel` 可用 GPIO 0-15（D0 不行），最多 256 顆；5 V 燈條的資料線通常要加電位轉換。
+
+### 底層
+
+```sh
+devmem 0x60000318          # 讀暫存器或 RAM（root）；devmem 位址 8|16|32 值 是寫入
+devmem GPIO_IN             # 也可以用暫存器名稱
+regs                       # 所有具名暫存器與目前的值（regs GPIO 只列 GPIO 相關）
+memdump 0x3FFE8000 64      # RAM、IRAM 或對映 flash 的十六進位傾印
+flashread 0 64             # 依偏移直接讀 flash 晶片（root），最多 4096 位元組
+rtcmem write 0 123         # 64 格 RTC 記憶體（0-63），重開與深度睡眠後還在
+rtcmem read 0 4
+deepsleep 60               # 深度睡眠 60 秒（root）；D0 接 RST 才會醒來並重新開機
+cpufreq 160                # 80 或 160 MHz
+```
+
+暫存器名稱：`GPIO_OUT`、`GPIO_OUT_W1TS`、`GPIO_OUT_W1TC`、`GPIO_ENABLE`（與 `_W1TS`、`_W1TC`）、`GPIO_IN`、`GPIO_STATUS`、`GPIO_STATUS_W1TC`、`GP16_OUT`、`GP16_ENABLE`、`GP16_IN`、`IOMUX_GPIO0`...`IOMUX_GPIO15`、`TIMER1_LOAD/COUNT/CTRL`、`TIMER2_LOAD/COUNT/CTRL`、`UART0_CLKDIV/STATUS/CONF0`、`UART1_CLKDIV/STATUS/CONF0`、`RTC_USER_MEM`。只能讀 RAM、IRAM、對映的 flash 與周邊暫存器，打錯位址也不會讓板子當機；寫入只限 RAM 與暫存器。
+
+直接用暫存器開關 D1 的 LED：
+
+```sh
+devmem GPIO_ENABLE_W1TS 32 0x20   # 第 5 位元 = GPIO5 設為輸出
+devmem GPIO_OUT_W1TS 32 0x20      # 高電位
+devmem GPIO_OUT_W1TC 32 0x20      # 低電位
 ```
 
 i2c 指令裡的匯流排編號可省略（只有一條）。I2C 預設 SDA=GPIO4（D2）、SCL=GPIO5（D1），可在 `/etc/i2c.conf` 寫 `sda=D3`、`scl=D4` 修改（第一次用到時讀取，改完請重開機）。
@@ -306,7 +356,7 @@ gpio mode D3 pullup
 while gpio read D3 > /dev/null; do gpio toggle D1 > /dev/null; sleep 0.5; done
 ```
 
-### Python：`gpio`（也可以 `import machine`）
+### Python：`gpio`
 
 | 函式 | 意思 |
 |---|---|
@@ -322,6 +372,17 @@ while gpio read D3 > /dev/null; do gpio toggle D1 > /dev/null; sleep 0.5; done
 | `gpio.i2c_scan()` | 有回應的位址清單 |
 | `gpio.i2c_read(addr, n[, reg])` | 讀 `n` 個位元組成 list（有給 `reg` 會先寫入暫存器編號） |
 | `gpio.i2c_write(addr, data)` | `data` 可以是位元組 list、數字或字串 |
+| `gpio.edge(pin, e)`、`gpio.count(pin[, reset])` | 邊緣計數器：`"rising"`、`"falling"`、`"both"`、`"none"` |
+| `gpio.pulse_in(pin, level[, timeout_us])` | 脈衝長度（微秒），逾時回傳 -1（最多 1 秒） |
+| `gpio.shift_out(data, clk, value[, bits, lsb])`、`gpio.shift_in(data, clk[, bits, lsb])` | 移位暫存器 |
+| `gpio.is_output(pin)` | 從暫存器讀到的實際方向 |
+| `gpio.dht(pin[, 11\|22])` | `(溫度, 濕度)` |
+| `gpio.ds18b20(pin)` | 這支腳上每顆感測器的 `[(id, 溫度), ...]` |
+| `gpio.neopixel(pin, colors)` | `colors` 是 `(r, g, b)` 的 list |
+| `gpio.spi(data[, hz, mode, cs])` | 全雙工傳輸，回傳讀到的位元組；`cs` 給 `None` 表示自己控制 CS（預設 15） |
+| `gpio.rtc_mem(slot[, v])` | RTC 記憶體 0-63 格 |
+| `gpio.flash_read(offset, n)` | 讀 flash 晶片的位元組（root） |
+| `gpio.deepsleep(ms)` | 深度睡眠（root）；醒來後重新開機 |
 | `gpio.mem8/mem16/mem32(addr[, v])` | 暫存器讀寫（root） |
 | `gpio.freq([hz])`、`gpio.ticks_cpu()`、`gpio.unique_id()`、`gpio.flash_id()`、`gpio.reset()` | 系統 |
 | 常數 | `gpio.OUT`、`gpio.IN`、`gpio.PULLUP`、`gpio.HIGH`、`gpio.LOW`、`gpio.LED` |
@@ -337,9 +398,36 @@ hi, lo = gpio.i2c_read(0x23, 2)
 print("lux", (hi << 8 | lo) / 1.2)
 ```
 
+### Python：相容 MicroPython 的 `machine`、`neopixel`、`dht`、`ds18x20`
+
+`/lib/machine.py` 等模組在 `gpio` 之上提供 MicroPython 常用的類別，大部分 ESP8266 的 MicroPython 範例可以直接跑：
+
+```python
+from machine import Pin, PWM, ADC, I2C, SPI, Signal, RTC
+import machine, neopixel, dht, time
+
+led = Pin(2, Pin.OUT, value=1)
+led.off(); led(1); led.toggle()
+btn = Pin(0, Pin.IN, Pin.PULL_UP)
+btn.irq(handler=lambda p: print("pressed"), trigger=Pin.IRQ_FALLING)
+PWM(Pin(14), freq=1000, duty=512)
+print(ADC(0).read(), I2C(scl=Pin(5), sda=Pin(4)).scan())
+spi = SPI(1, baudrate=1000000); cs = Pin(15, Pin.OUT, value=1)
+cs(0); spi.write([0x9f]); print(spi.read(3)); cs(1)
+np = neopixel.NeoPixel(Pin(4), 8); np.fill((0, 0, 30)); np[0] = (255, 0, 0); np.write()
+d = dht.DHT22(Pin(5)); d.measure(); print(d.temperature(), d.humidity())
+print(hex(machine.mem32[0x60000318]))   # GPIO_IN
+RTC().memory(0, 42)
+while True:
+    machine.poll()        # 執行有邊緣發生的腳位的 irq handler
+    time.sleep_ms(20)
+```
+
+和 MicroPython 的差別：中斷在背景計數邊緣，Python 的 handler 要在呼叫 `machine.poll()` 或 `pin.poll_irq()` 時才執行；`pin.count()` 是邊緣次數。I2C 腳位由 `/etc/i2c.conf` 決定。位元組資料用整數 list。`machine.unique_id()` 是十六進位字串。以前 `machine` 是 `gpio` 的別名，那些函式請改用 `gpio`。
+
 ### BASIC
 
-`PINMODE p, m`（0 輸入、1 輸出、2 上拉）、`DWRITE p, v`、`DREAD(p)`、`AREAD`、`LED v`、`PWM p, duty[, hz]`、`TONE p, hz[, ms]`、`SERVO p, 角度`。BASIC 用 GPIO 編號（D1 是 5）。
+`PINMODE p, m`（0 輸入、1 輸出、2 上拉）、`DWRITE p, v`、`DREAD(p)`、`AREAD`、`LED v`、`PWM p, duty[, hz]`、`TONE p, hz[, ms]`、`SERVO p, 角度`、`EDGE p, k`（0 關、1 上升、2 下降、3 兩者）、`COUNT(p[, reset])`、`PULSE(p, level[, timeout_us])`、`SHIFTOUT data, clk, value[, bits, lsb]`、`SHIFTIN(data, clk[, bits, lsb])`、`NEOPIXEL p, r, g, b[, 顆數]`、`PEEK(位址)`、`POKE 位址, v`（root）、`RTCMEM slot, v`、`RTCMEM(slot)`、`DEEPSLEEP ms`。BASIC 用 GPIO 編號（D1 是 5）。
 
 ---
 
@@ -382,7 +470,8 @@ print("lux", (hi << 8 | lo) / 1.2)
 | `asyncio` | `run sleep sleep_ms create_task gather wait_for Event Queue current_task` |
 | `shelve` | `open(路徑)`：存在 flash 上的 dict |
 | `gc` | `mem_free collect` |
-| `gpio`／`machine` | 見 [GPIO](#pythongpio也可以-import-machine) |
+| `gpio` | 見 [GPIO](#pythongpio) |
+| `machine`、`neopixel`、`dht`、`ds18x20` | 相容 MicroPython 的硬體類別，見 [GPIO](#python相容-micropython-的-machineneopixeldhtds18x20) |
 | `/lib` | `heapq`、`bisect`、`functools`（`reduce partial lru_cache`）、`itertools` |
 
 ---
@@ -417,12 +506,12 @@ print("lux", (hi << 8 | lo) / 1.2)
 | `END`、`STOP` | 結束程式 |
 | `REM 文字` 或 `' 文字` | 註解 |
 | `CLS`、`SLEEP 秒`、`PAUSE 毫秒`、`RANDOMIZE [種子]` | 畫面與時間 |
-| `PINMODE p,m` `DWRITE p,v` `LED v` `PWM p,d[,hz]` `TONE p,hz[,ms]` `SERVO p,a` | 硬體 |
+| `PINMODE p,m` `DWRITE p,v` `LED v` `PWM p,d[,hz]` `TONE p,hz[,ms]` `SERVO p,a` `EDGE p,k` `SHIFTOUT d,c,v` `NEOPIXEL p,r,g,b[,n]` `POKE a,v` `RTCMEM s,v` `DEEPSLEEP ms` | 硬體 |
 | `SHELL "指令"` 或 `SYSTEM "指令"` | 執行 shell 指令；只打 `SYSTEM` 離開 BASIC |
 
 ### 函式
 
-`ABS INT FIX SGN SQR SIN COS TAN ATN EXP LOG RND MIN MAX`（數學；`RND(6)` 是 1-6，`RND` 是 0-1）、`LEN VAL ASC CHR$ STR$ LEFT$ RIGHT$ MID$ INSTR UCASE$ LCASE$ STRING$ SPACE$`（字串）、`TIMER TIME$ DATE$`（時間）、`DREAD(p) AREAD`（腳位）。
+`ABS INT FIX SGN SQR SIN COS TAN ATN EXP LOG RND MIN MAX`（數學；`RND(6)` 是 1-6，`RND` 是 0-1）、`LEN VAL ASC CHR$ STR$ LEFT$ RIGHT$ MID$ INSTR UCASE$ LCASE$ STRING$ SPACE$`（字串）、`TIMER TIME$ DATE$`（時間）、`DREAD(p) AREAD COUNT(p) PULSE(p,l) SHIFTIN(d,c) PEEK(a) RTCMEM(s)`（腳位與記憶體；不加括號的 `COUNT` 仍是一般變數）。
 
 錯誤訊息會標出 BASIC 行號：`?division by zero in line 25`。
 

@@ -170,7 +170,7 @@ struct Tr {
     if (n < mn || n > mx) fail(F("wrong number of arguments"));
     return j;
   }
-  struct FnMap { char b[8]; char py[11]; uint8_t mn, mx; };
+  struct FnMap { char b[8]; char py[14]; uint8_t mn, mx; };
   bool call(const String& f, String& out) {
     static const FnMap map[] PROGMEM = {
       {"ABS", "abs", 1, 1}, {"INT", "math.floor", 1, 1}, {"FIX", "int", 1, 1}, {"SGN", "_b.sgn", 1, 1},
@@ -179,7 +179,9 @@ struct Tr {
       {"MIN", "min", 2, 2}, {"MAX", "max", 2, 2}, {"LEN", "len", 1, 1}, {"VAL", "_b.val", 1, 1},
       {"ASC", "_b.asc", 1, 1}, {"CHR$", "_b.chr", 1, 1}, {"STR$", "_b.s", 1, 1}, {"LEFT$", "_b.left", 2, 2},
       {"RIGHT$", "_b.right", 2, 2}, {"MID$", "_b.mid", 2, 3}, {"INSTR", "_b.instr", 2, 3},
-      {"STRING$", "_b.strs", 2, 2}, {"DREAD", "gpio.read", 1, 1}, {"AREAD", "gpio.adc", 0, 0}};
+      {"STRING$", "_b.strs", 2, 2}, {"DREAD", "gpio.read", 1, 1}, {"AREAD", "gpio.adc", 0, 0},
+      {"PULSE", "gpio.pulse_in", 2, 3}, {"COUNT", "gpio.count", 1, 2}, {"SHIFTIN", "gpio.shift_in", 2, 4},
+      {"PEEK", "gpio.mem8", 1, 1}, {"RTCMEM", "gpio.rtc_mem", 1, 1}};
     String a[3];
     const char* s = f.c_str();
     // no parentheses
@@ -194,6 +196,7 @@ struct Tr {
       FnMap m;
       memcpy_P(&m, &e, sizeof m);
       if (strcmp(s, m.b)) continue;
+      if (m.py[0] == 'g' && (sp(), *p != '(')) return false;  // COUNT, PEEK... without ( stay variables
       String j = args(m.mn, m.mx, a);
       out = String(m.py) + '(' + j + ')';
       return true;
@@ -508,6 +511,23 @@ struct Tr {
     if (kwP(PSTR("PWM"))) return hw(PSTR("pwm"), 2, 3);
     if (kwP(PSTR("TONE"))) return hw(PSTR("tone"), 2, 3);
     if (kwP(PSTR("SERVO"))) return hw(PSTR("servo"), 2, 2);
+    if (kwP(PSTR("SHIFTOUT"))) return hw(PSTR("shift_out"), 3, 5);
+    if (kwP(PSTR("POKE"))) return hw(PSTR("mem8"), 2, 2);
+    if (kwP(PSTR("RTCMEM"))) return hw(PSTR("rtc_mem"), 2, 2);
+    if (kwP(PSTR("DEEPSLEEP"))) return hw(PSTR("deepsleep"), 1, 1);
+    if (kwP(PSTR("EDGE"))) {  // EDGE pin, 0 none | 1 rising | 2 falling | 3 both
+      String a = expr();
+      if (!sym(',')) { fail(F("EDGE pin, 0-3")); return String(); }
+      return J(PSTR("gpio.edge(int(#), ('none', 'rising', 'falling', 'both')[int(#) & 3]); "), a, expr());
+    }
+    if (kwP(PSTR("NEOPIXEL"))) {  // NEOPIXEL pin, r, g, b [, count]
+      String a[5];
+      int n = 0;
+      do a[n++] = expr(); while (n < 5 && !err.length() && sym(','));
+      if (n < 4) { fail(F("NEOPIXEL pin, r, g, b [, count]")); return String(); }
+      String t = J(PSTR("(int(#), int(#), int(#))"), a[1], a[2], a[3]);
+      return J(PSTR("gpio.neopixel(int(#), [#] * #); "), a[0], t, n > 4 ? J(PSTR("int(#)"), a[4]) : String('1'));
+    }
     if (kwP(PSTR("LED"))) return J(PSTR("gpio.led(#); "), expr());
     const char* st = p;
     if (kwP(PSTR("SYSTEM")) && atEnd()) return F("_b.bye(); ");

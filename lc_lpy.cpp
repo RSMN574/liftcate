@@ -123,7 +123,10 @@ static DictObj* newDict(Value& out) { DictObj* d = new DictObj(); out = mkObj(T_
   X(F_gmode, "gpio.mode") X(F_gwrite, "gpio.write") X(F_gread, "gpio.read") X(F_gadc, "gpio.adc") \
   X(F_gpwm, "gpio.pwm") X(F_gled, "gpio.led") X(F_gtoggle, "gpio.toggle") X(F_gtone, "gpio.tone") \
   X(F_gservo, "gpio.servo") X(F_gpin, "gpio.pin") X(F_gi2cscan, "gpio.i2c_scan") X(F_gi2cread, "gpio.i2c_read") \
-  X(F_gi2cwrite, "gpio.i2c_write") \
+  X(F_gi2cwrite, "gpio.i2c_write") X(F_gedge, "gpio.edge") X(F_gcount, "gpio.count") X(F_gpulse, "gpio.pulse_in") \
+  X(F_gshout, "gpio.shift_out") X(F_gshin, "gpio.shift_in") X(F_gdht, "gpio.dht") X(F_gds, "gpio.ds18b20") \
+  X(F_gneo, "gpio.neopixel") X(F_gspi, "gpio.spi") X(F_grtc, "gpio.rtc_mem") X(F_gfread, "gpio.flash_read") \
+  X(F_gsleep, "gpio.deepsleep") X(F_gisout, "gpio.is_output") \
   X(F_gmem8, "gpio.mem8") X(F_gmem16, "gpio.mem16") X(F_gmem32, "gpio.mem32") X(F_gfreq, "gpio.freq") \
   X(F_greset, "gpio.reset") X(F_guid, "gpio.unique_id") X(F_gticks, "gpio.ticks_cpu") X(F_gflashid, "gpio.flash_id") \
   X(F_isinstance, "isinstance") X(F_hasattr, "hasattr") X(F_getattr, "getattr") X(F_setattr, "setattr") \
@@ -2176,13 +2179,15 @@ struct Comp {
   // import of a builtin module, or compiles /lib/<name>.py or <dir>/<name>.py into the program
   void importModule(uint16_t m) {
     String name = vm.names[m];
-    if (moduleByName(name.c_str()) >= 0) { e8(O_IMPORT); e16(m); return; }
+    // a real built-in module wins; a MicroPython alias (machine -> gpio) only when there is no /lib file
+    bool alias = moduleByName(name.c_str()) >= 0;
+    if (alias && tblFind(T_MODS, name.c_str()) >= 0) { e8(O_IMPORT); e16(m); return; }
     String rel = name;
     rel.replace(".", "/");
     String path;
     if (gLpyDir.length() && LittleFS.exists(fsJoin(gLpyDir, rel + ".py"))) path = fsJoin(gLpyDir, rel + ".py");
     else if (LittleFS.exists("/lib/" + rel + ".py")) path = "/lib/" + rel + ".py";
-    if (!path.length()) { e8(O_IMPORT); e16(m); return; }  // fails at run time with ImportError
+    if (!path.length()) { e8(O_IMPORT); e16(m); return; }  // alias, or fails at run time with ImportError
     bool done = false;
     for (auto x : included) if (x == m) done = true;
     if (!done) {
@@ -3954,6 +3959,124 @@ static void callBuiltin(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Va
       if (!hwI2cWrite(asI(a[0]), b, k)) lfail(vm, F("OSError"), F("I2C write failed (no device?)"));
       return;
     }
+    case F_gedge: {  // edge(pin, "rising"|"falling"|"both"|"none") starts counting in the background
+      NEED(2);
+      int p = gpin(vm, a[0]);
+      if (p < 0) return;
+      char e = edgeArg(toStr(a[1]));
+      if (!e || e == 'H' || e == 'L' || !hwEdge(p, e)) lfail(vm, F("ValueError"), F("edge is rising, falling, both or none (pins 0-15)"));
+      return;
+    }
+    case F_gcount: {  // count(pin[, reset])
+      NEED(1);
+      int p = gpin(vm, a[0]);
+      if (p < 0) return;
+      r = mkInt((int32_t)hwCount(p, 0));
+      if (n > 1 && truthy(a[1])) hwCountReset(p);
+      return;
+    }
+    case F_gpulse: {  // pulse_in(pin, level[, timeout_us]) -> us, or -1 (at most 1 s)
+      NEED(2);
+      int p = gpin(vm, a[0]);
+      if (p < 0) return;
+      uint32_t to = n > 2 ? (uint32_t)asI(a[2]) : 1000000;
+      r = mkInt(hwPulse(p, truthy(a[1]), to > 1000000 ? 1000000 : to));
+      return;
+    }
+    case F_gshout: case F_gshin: {  // shift_out(data, clk, value[, bits, lsb]) / shift_in(data, clk[, bits, lsb])
+      bool in = id == F_gshin;
+      NEED(in ? 2 : 3);
+      int d = gpin(vm, a[0]), c = d < 0 ? -1 : gpin(vm, a[1]);
+      if (c < 0) return;
+      int k = in ? 2 : 3;
+      int bits = n > k ? constrain(asI(a[k]), 1, 32) : 8;
+      bool lsb = n > k + 1 && truthy(a[k + 1]);
+      uint32_t v = hwShift(d, c, in ? 0 : (uint32_t)asI(a[2]), bits, lsb, in);
+      if (in) r = mkInt((int32_t)v);
+      return;
+    }
+    case F_gdht: {  // dht(pin[, 11|22]) -> (temperature, humidity)
+      NEED(1);
+      int p = gpin(vm, a[0]);
+      if (p < 0) return;
+      float t, h;
+      int e = hwDht(p, n > 1 && asI(a[1]) == 11 ? 11 : 22, &t, &h);
+      if (e < 0) { lfail(vm, F("OSError"), e == -2 ? F("DHT checksum error") : F("DHT sensor did not answer")); return; }
+      ListObj* l = newList(r, true);
+      l->v.push_back(mkFloat(t));
+      l->v.push_back(mkFloat(h));
+      return;
+    }
+    case F_gds: {  // ds18b20(pin) -> [(id, temperature), ...]
+      NEED(1);
+      int p = gpin(vm, a[0]);
+      if (p < 0) return;
+      uint8_t rom[8][8];
+      float t[8];
+      int k = hwDs18b20(p, rom, t, 8);
+      ListObj* l = newList(r);
+      for (int i = 0; i < k; i++) {
+        char b[20];
+        snprintf_P(b, sizeof b, PSTR("%02x-%02x%02x%02x%02x%02x%02x"), rom[i][0], rom[i][6], rom[i][5], rom[i][4], rom[i][3], rom[i][2], rom[i][1]);
+        Value tv;
+        ListObj* e = newList(tv, true);
+        e->v.push_back(mkStr(String(b)));
+        e->v.push_back(isnan(t[i]) ? Value() : mkFloat(t[i]));
+        l->v.push_back(tv);
+      }
+      return;
+    }
+    case F_gneo: {  // neopixel(pin, [(r, g, b), ...]) or a flat list r, g, b, r, g, b...
+      NEED(2);
+      int p = gpin(vm, a[0]);
+      if (p < 0) return;
+      if (a[1].t != T_LIST) { lfail(vm, F("TypeError"), F("neopixel wants a list of (r, g, b)")); return; }
+      std::vector<uint8_t> rgb;
+      for (auto& x : LST(a[1])->v) {
+        if (x.t == T_LIST) for (auto& y : LST(x)->v) rgb.push_back(constrain(asI(y), 0, 255));
+        else rgb.push_back(constrain(asI(x), 0, 255));
+      }
+      int k = rgb.size() / 3;
+      for (int i = 0; i < k; i++) std::swap(rgb[i * 3], rgb[i * 3 + 1]);  // R,G,B -> G,R,B
+      if (!hwNeopixel(p, rgb.data(), k)) lfail(vm, F("ValueError"), F("neopixel: GPIO 0-15 and 1-256 LEDs"));
+      return;
+    }
+    case F_gspi: {  // spi([bytes][, hz, mode, cs]) -> bytes read
+      NEED(1);
+      uint8_t b[256];
+      int k = 0;
+      if (a[0].t == T_LIST) for (auto& x : LST(a[0])->v) { if (k < 256) b[k++] = asI(x); }
+      else if (isNum(a[0])) b[k++] = asI(a[0]);
+      else { String t = toStr(a[0]); for (unsigned i = 0; i < t.length() && k < 256; i++) b[k++] = t[i]; }
+      int cs = n > 3 ? (a[3].t == T_NONE ? -1 : gpin(vm, a[3])) : 15;
+      if (n > 3 && a[3].t != T_NONE && cs < 0) return;
+      if (!hwSpi(b, k, n > 1 ? asI(a[1]) : 1000000, n > 2 ? asI(a[2]) : 0, cs)) { lfail(vm, F("OSError"), F("SPI is not in this build")); return; }
+      ListObj* l = newList(r);
+      for (int i = 0; i < k; i++) l->v.push_back(mkInt(b[i]));
+      return;
+    }
+    case F_grtc: {  // rtc_mem(slot) reads, rtc_mem(slot, value) writes (64 slots)
+      NEED(1);
+      uint32_t v = n > 1 ? (uint32_t)asI(a[1]) : 0;
+      if (!hwRtcMem(asI(a[0]), &v, 1, n > 1)) { lfail(vm, F("IndexError"), F("RTC slots are 0-63")); return; }
+      if (n < 2) r = mkInt((int32_t)v);
+      return;
+    }
+    case F_gfread: {  // flash_read(offset, n) -> list of bytes (root)
+      NEED(2);
+      if (vm.ctx->user != "root") { lfail(vm, F("PermissionError"), F("flash access needs root")); return; }
+      int k = constrain(asI(a[1]), 1, 256);
+      uint8_t b[256];
+      if (!hwFlashRead((uint32_t)asI(a[0]), b, k)) { lfail(vm, F("OSError"), F("flash read failed")); return; }
+      ListObj* l = newList(r);
+      for (int i = 0; i < k; i++) l->v.push_back(mkInt(b[i]));
+      return;
+    }
+    case F_gsleep:  // deepsleep(ms) (root): the board resets when it wakes up (wire D0 to RST)
+      if (vm.ctx->user != "root") { lfail(vm, F("PermissionError"), F("deep sleep needs root")); return; }
+      hwDeepSleep(n ? (uint32_t)asI(a[0]) : 0);
+      return;
+    case F_gisout: { NEED(1); int p = gpin(vm, a[0]); if (p >= 0) r = mkBool(hwIsOut(p)); return; }
     case F_gmem8: case F_gmem16: case F_gmem32: {
       // machine.mem32(addr) reads, machine.mem32(addr, value) writes (root only, see lc_mem.cpp)
       NEED(1);

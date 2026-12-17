@@ -37,8 +37,11 @@ struct Job {
   bool readWait = false;
   bool childWait = false;  // paused for a child (script, function): take its exit code
   // repeating commands (top, watch, led blink) run as job steps so they never block the scheduler
-  char rep = 0;            // 'T' top, 'W' watch, 'L' led blink
+  char rep = 0;            // 'T' top, 'W' watch, 'L' led blink, 'G' gpio wait
   uint16_t repLeft = 0, repMs = 2000;
+  uint32_t repBase = 0, repEnd = 0;  // gpio wait: starting edge count, deadline
+  uint8_t repPin = 0;
+  char repEdge = 0;
   String repCmd;
   // output
   JobOut jout;

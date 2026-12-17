@@ -36,6 +36,12 @@
 #ifndef LC_WITH_SERVO
 #define LC_WITH_SERVO 1   // servo command and gpio.servo (~ +2 KB)
 #endif
+#ifndef LC_WITH_SENSORS
+#define LC_WITH_SENSORS 1 // dht, ds18b20, neopixel commands and Python drivers
+#endif
+#ifndef LC_WITH_SPI
+#define LC_WITH_SPI   1   // spi command and gpio.spi (HSPI: SCK 14, MISO 12, MOSI 13)
+#endif
 #ifndef LC_WITH_WGET
 #define LC_WITH_WGET  1   // wget / curl over http       (~ +20 KB)
 #endif

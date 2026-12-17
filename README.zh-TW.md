@@ -32,7 +32,8 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 - **OTA 無線更新**：`ota github` 一個指令就從 GitHub 更新到最新版
 - **MQTT**：接 Home Assistant、Node-RED 等智慧家庭系統
 - **150 多個 Linux 指令**：`grep` 正規表示式、`sed`、shell 函式與 `alias` 等
-- **GPIO 與硬體**：`gpio readall` 腳位表、PWM、蜂鳴器 `tone`、伺服馬達 `servo`、I2C（`i2cdetect`／`i2cget`／`i2cset`）
+- **GPIO 與硬體**：`gpio readall` 讀真實暫存器、PWM、邊緣計數與 `gpio wait`、脈衝量測、移位暫存器、蜂鳴器 `tone`、伺服馬達 `servo`、I2C、SPI、DHT11/22、DS18B20、WS2812 NeoPixel；Python 有相容 MicroPython 的 `machine.Pin` 等類別
+- **底層**：`devmem`（可用暫存器名稱）、`regs`、`memdump`、`flashread`、RTC 記憶體、深度睡眠、`cpufreq`
 - 1、2、4、16 MB flash 各有對應的韌體
 
 > 📖 **完整語法參考**：shell 語法、所有指令與選項、GPIO、Python、BASIC 都在 [docs/REFERENCE.zh-TW.md](docs/REFERENCE.zh-TW.md)（[English](docs/REFERENCE.md)）。
@@ -85,6 +86,16 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 
 ---
 
+## 0.8.0 "pulse"：更完整的 GPIO 與底層操作
+
+- **GPIO**：`gpio readall` 從暫存器讀實際方向；`gpio edge 腳 rising|falling|both` 用中斷在背景計數、`gpio count`；`gpio wait 腳 falling 10` 等邊緣或電位時不會卡住其他工作；`gpio pulse` 量脈衝長度（超音波感測器）；`gpio shiftout`／`shiftin`（74HC595／74HC165）。
+- **感測器與燈條**：`dht D2 22`（DHT11/22）、`ds18b20 D2`（同一支腳上的多顆 DS18B20）、`neopixel D2 -n 8 0,0,40`（WS2812）、`spi`（HSPI 傳輸）。
+- **底層**：`devmem GPIO_IN` 可用暫存器名稱、`regs` 列出所有具名暫存器、`flashread` 直接讀 flash 晶片、`rtcmem` 讀寫 64 格重開後仍保留的 RTC 記憶體、`deepsleep 秒`（D0 接 RST 會自動醒來）。
+- **Python**：新的 `gpio.edge/count/pulse_in/shift_out/shift_in/dht/ds18b20/neopixel/spi/rtc_mem/flash_read/deepsleep/is_output`；`/lib/machine.py` 提供相容 MicroPython 的 `Pin`、`Signal`、`PWM`、`ADC`、`I2C`、`SPI`、`RTC`、`mem32[...]`，還有 `neopixel`、`dht`、`ds18x20` 模組，大部分 ESP8266 MicroPython 範例可以直接跑。
+- **BASIC**：`EDGE`、`COUNT()`、`PULSE()`、`SHIFTOUT`、`SHIFTIN()`、`NEOPIXEL`、`PEEK()`、`POKE`、`RTCMEM`、`DEEPSLEEP`。
+- 2 MB 版為了繼續能 OTA，這版再拿掉 SSH 和 SPI（還有網頁終端機與 Telnet）。
+- DHT、DS18B20、NeoPixel、SPI 與深度睡眠還沒在實體板子上測過，有問題請回報。
+
 ## 0.7.0 "bloom"：更多 Linux 指令與 GPIO
 
 - **新指令**：`sed`（`s///g`、`-n`、`-i`、位址與範圍、`p d q = a i c y`）、`grep` 改用正規表示式（加 `-o -w -l -F`、多個檔案）、`tac`、`cmp`、`paste`、`shuf`、`sha256sum`、`realpath`、`mktemp`、`lscpu`；`printf` 支援 `\n \t`。
@@ -106,7 +117,7 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 - Telnet、FTP、VNC 預設不開，省記憶體；要用時 `service 名稱 enable`。
 - 更多文字從 RAM 搬到 flash，常駐記憶體比 0.6.0 少約 1.1 KB。
 - **底層操作（root）**：`devmem 位址 [8|16|32 [值]]` 讀寫暫存器或記憶體，`memdump 位址 [長度]` 看十六進位內容。例如 `devmem 0x60000318` 讀所有腳位，`devmem 0x60000310 32 4` 再 `devmem 0x60000308 32 4` 點亮 GPIO2 的藍色 LED。
-- Python `import machine`：`machine.mem32(位址)` 讀、`machine.mem32(位址, 值)` 寫（也有 mem8、mem16），`machine.freq()`、`machine.ticks_cpu()`（CPU 週期數）、`machine.unique_id()`、`machine.flash_id()`、`machine.reset()`。
+- Python：`machine.mem32[位址]` 讀、`machine.mem32[位址] = 值` 寫（也有 mem8、mem16，`gpio.mem32(位址[, 值])` 也可以），`machine.freq()`、`machine.unique_id()`、`machine.reset()`、`machine.deepsleep(ms)`、`gpio.ticks_cpu()`（CPU 週期數）、`gpio.flash_id()`、`gpio.flash_read(偏移, n)`。
 - ESP8266 沒有記憶體保護，讀錯位址會直接重開機，所以只開放 RAM、周邊暫存器、DPORT、IRAM 和 flash（後兩者唯讀）。寫 RAM 仍可能讓系統當掉，建議只寫暫存器。
 
 ## 0.6.0 "canopy" 新功能
@@ -176,10 +187,10 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 
 | Flash | 板子 | 韌體檔 | 檔案系統 | 內容 |
 |---|---|---|---|---|
-| **4 MB** | NodeMCU、Wemos D1 mini、大部分 ESP-12E/F | `firmware/liftcate-0.7.0-nodemcu-4M.bin` | 2 MB | 全部功能 |
-| **16 MB** | Wemos D1 mini Pro | `firmware/liftcate-0.7.0-d1minipro-16M.bin` | 14 MB | 全部功能 |
-| **2 MB** | ESP-WROOM-02、部分 ESP-12 模組 | `firmware/liftcate-0.7.0-generic-2M.bin` | 256 KB | 沒有 VNC、FTP、mDNS（`.local` 名稱）和 Arduino IDE 網路上傳，`ota github` 更新才放得下（DOUT 模式） |
-| **1 MB** | ESP-01 / ESP-01S、Sonoff 等 | `firmware/liftcate-0.7.0-lite-1M.bin` | 64 KB | 沒有 HTTPS／`ai`／mDNS（DOUT 模式） |
+| **4 MB** | NodeMCU、Wemos D1 mini、大部分 ESP-12E/F | `firmware/liftcate-0.8.0-nodemcu-4M.bin` | 2 MB | 全部功能 |
+| **16 MB** | Wemos D1 mini Pro | `firmware/liftcate-0.8.0-d1minipro-16M.bin` | 14 MB | 全部功能 |
+| **2 MB** | ESP-WROOM-02、部分 ESP-12 模組 | `firmware/liftcate-0.8.0-generic-2M.bin` | 256 KB | 沒有 VNC、FTP、SSH、SPI、mDNS（`.local` 名稱）和 Arduino IDE 網路上傳，`ota github` 更新才放得下（DOUT 模式） |
+| **1 MB** | ESP-01 / ESP-01S、Sonoff 等 | `firmware/liftcate-0.8.0-lite-1M.bin` | 64 KB | 沒有 HTTPS／`ai`／mDNS（DOUT 模式） |
 
 - 不知道板子的 flash 多大？執行 `python -m esptool --port COM3 flash_id`，看 "Detected flash size"。
 - 1 MB 精簡版因為空間不夠放兩份韌體，**不能用 OTA 更新**，只能接線燒錄。
@@ -190,7 +201,7 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 
 ```powershell
 pip install esptool
-python -m esptool --port COM3 write_flash 0x0 firmware\liftcate-0.7.0-nodemcu-4M.bin
+python -m esptool --port COM3 write_flash 0x0 firmware\liftcate-0.8.0-nodemcu-4M.bin
 ```
 
 - `COM3` 換成你的序列埠，可以在「裝置管理員 → 連接埠 (COM 和 LPT)」查到。找不到的話，先裝 CH340 或 CP2102 驅動。
@@ -206,7 +217,7 @@ python -m esptool --port COM3 write_flash 0x0 firmware\liftcate-0.7.0-nodemcu-4M
 4. 選擇開發板與設定：
    - 4 MB 板子：開發板選 **NodeMCU 1.0**，Flash Size 選 **4MB (FS:2MB OTA:~1019KB)**，lwIP Variant 選 **v2 Lower Memory (no features)**。
    - 16 MB 板子：開發板選 **LOLIN(WEMOS) D1 mini Pro**，Flash Size 選 **16MB (FS:14MB OTA:~1019KB)**。
-   - 2 MB 板子：開發板選 **Generic ESP8266 Module**，Flash Mode 選 **DOUT**，Flash Size 選 **2MB (FS:256KB OTA:~896KB)**，並在 `lc_config.h` 把 `LC_WITH_VNC`、`LC_WITH_FTPD`、`LC_WITH_MDNS`、`LC_WITH_OTA` 改成 0，韌體才小於 896 KB、之後能 OTA 更新。
+   - 2 MB 板子：開發板選 **Generic ESP8266 Module**，Flash Mode 選 **DOUT**，Flash Size 選 **2MB (FS:256KB OTA:~896KB)**，並在 `lc_config.h` 把 `LC_WITH_VNC`、`LC_WITH_FTPD`、`LC_WITH_MDNS`、`LC_WITH_OTA`、`LC_WITH_SSHD`、`LC_WITH_SPI` 改成 0，韌體才小於 896 KB、之後能 OTA 更新。
    - 1 MB 板子（ESP-01）：開發板選 **Generic ESP8266 Module**，Flash Size 選 **1MB (FS:64KB OTA:~470KB)**，並把 `lc_config.h` 裡的 `LC_WITH_TLS` 和 `LC_WITH_MDNS` 改成 0。
 5. 上傳。
 
@@ -507,6 +518,10 @@ ai config                        # 查看目前設定
 | `LC_WITH_FTPD` | FTP | 8 KB |
 | `LC_WITH_MDNS` | mDNS | 25 KB |
 | `LC_WITH_OTA` | Arduino OTA | 15 KB |
+| `LC_WITH_I2C` | I2C 指令與 Python I2C | 4 KB |
+| `LC_WITH_SERVO` | `servo` | 2 KB |
+| `LC_WITH_SENSORS` | `dht`、`ds18b20`、`neopixel` 與 Python 模組 | 6 KB |
+| `LC_WITH_SPI` | `spi` 與 `gpio.spi` | 4 KB |
 
 0.2.0 也改用 lwIP 的低記憶體版本，又省了約 10 KB。
 
@@ -543,12 +558,12 @@ ai config                        # 查看目前設定
 | `lc_job.*` | 腳本直譯器（if/for/while、背景工作） |
 | `lc_lpy.*` | 迷你 Python 編譯器與虛擬機（asyncio、struct、shelve） |
 | `lc_basic.*` | BASIC 編輯器與編譯器（編成 Python 位元組碼） |
-| `lc_hw.*` | GPIO、PWM、tone、servo、I2C（`gpio`、`tone`、`servo`、`i2c*` 指令，Python 與 BASIC 共用） |
+| `lc_hw.*` | GPIO、PWM、邊緣計數、tone、servo、I2C、SPI、DHT、DS18B20、NeoPixel、RTC 記憶體、深度睡眠（指令與 Python、BASIC 共用） |
 | `lc_git.cpp` | git 精簡版 |
 | `lc_perm.*`、`lc_cmds_perm.cpp` | 檔案權限、群組、`chmod`／`chown` |
 | `lc_tar.cpp` | `tar`、`backup`、`restore` |
 | `lc_wdog.cpp` | 當機紀錄與記憶體看門狗 |
-| `lc_mem.*` | `devmem`、`memdump`、Python `machine.mem32` |
+| `lc_mem.*` | `devmem`、`memdump`、`regs`、`flashread`、Python `gpio.mem32` |
 | `lc_cmds*.cpp` | 內建指令 |
 | `lc_procfs.cpp` | `/proc` 與 `/dev` |
 | `lc_cron.cpp` | crond |
@@ -565,6 +580,7 @@ ai config                        # 查看目前設定
 
 ## 版本
 
+- 0.8.0 "pulse"：gpio 讀真實暫存器、邊緣計數、gpio wait、pulse、shiftout／shiftin；dht、ds18b20、neopixel、spi；regs、flashread、rtcmem、deepsleep；相容 MicroPython 的 machine、neopixel、dht、ds18x20；BASIC 硬體指令；2 MB 版拿掉 SSH 與 SPI
 - 0.7.0 "bloom"：sed、grep 正規表示式、shell 函式與 alias、tac／cmp／paste／shuf／sha256sum／lscpu 等指令；gpio readall、腳位名稱、PWM 頻率、tone、servo、I2C 工具；完整語法參考文件；2 MB 版拿掉 mDNS 與 Arduino IDE 上傳以保留 OTA
 - 0.6.2：BASIC 改為編譯成 Python 位元組碼，在同一個虛擬機執行（Python、BASIC、shell 共用位元組碼的第一步），快約 25%
 - 0.6.1：devmem／memdump 與 Python machine.mem32 等底層操作；修正 top 當機；Telnet、FTP、VNC 預設關閉；更多字串搬到 flash 省 RAM

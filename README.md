@@ -30,7 +30,8 @@
 |---|---|
 | 🐚 **POSIX-ish shell (`lsh`)** | pipes, redirects, `&&` `\|\|`, `if/while/for`, functions, `alias`, `$(( ))`, `$( )`, globbing, scripts with `$1 $# $?`, Tab completion, history |
 | 🧰 **Linux tools** | `grep` with regular expressions, `sed`, `sort`, `uniq`, `cut`, `tr`, `paste`, `tac`, `diff`, `cmp`, `xargs`, `tar`, `find`, `sha256sum`, `lscpu` and 150 more commands |
-| 🔌 **GPIO and hardware** | `gpio readall` pin table, pin names like `D1`, PWM with frequency, `tone` for buzzers, `servo`, I2C with `i2cdetect` / `i2cget` / `i2cset`, `adc`, register access with `devmem`; the same from Python and BASIC |
+| 🔌 **GPIO and hardware** | `gpio readall` from the real registers, pin names like `D1`, PWM with frequency, edge counters and `gpio wait`, pulse timing, shift registers, `tone`, `servo`, I2C tools, SPI, DHT11/22, DS18B20, WS2812 NeoPixel, `adc`; the same from Python (with MicroPython-style `machine.Pin`) and BASIC |
+| 🔬 **Low level** | `devmem` with register names, `regs`, `memdump`, `flashread`, RTC memory, deep sleep, `cpufreq` |
 | ⚙️ **Multitasking** | cooperative scheduler, `cmd &`, `jobs/fg/bg`, Ctrl-C / Ctrl-Z, `ps`, live `top` with CPU % and memory per process, `meminfo`, `kill`, `cron` |
 | 🐍 **Mini Python (`lpy`)** | compiler + bytecode VM: classes and inheritance, closures, lambdas, generators, decorators, sets, `*args/**kwargs`, comprehensions, f-strings, `async`/`await` with `asyncio`, plus `json`, `re`, `struct`, `collections`, `shelve`, `math`, `random`, `os`, `time`, `gpio` and more |
 | 📦 **`apt` packages** | `apt update`, `apt search`, `apt install cowsay` with dependencies, `apt upgrade`, `apt remove`, from a package repo on GitHub |
@@ -97,10 +98,10 @@ Download from the [latest release](https://github.com/RSMN574/liftcate/releases/
 
 | Flash | Boards | File | Filesystem | What's in it |
 |---|---|---|---|---|
-| **4 MB** | NodeMCU, Wemos D1 mini, most ESP-12E/F | `liftcate-0.7.0-nodemcu-4M.bin` | 2 MB | everything |
-| **16 MB** | Wemos D1 mini Pro | `liftcate-0.7.0-d1minipro-16M.bin` | 14 MB | everything |
-| **2 MB** | ESP-WROOM-02, some ESP-12 modules | `liftcate-0.7.0-generic-2M.bin` | 256 KB | everything except VNC, FTP, mDNS (`.local` names) and Arduino IDE network upload, so `ota github` updates still fit (DOUT flash mode) |
-| **1 MB** | ESP-01 / ESP-01S, Sonoff and other 1 MB modules | `liftcate-0.7.0-lite-1M.bin` | 64 KB | no HTTPS / `ai` / mDNS, no OTA (DOUT flash mode) |
+| **4 MB** | NodeMCU, Wemos D1 mini, most ESP-12E/F | `liftcate-0.8.0-nodemcu-4M.bin` | 2 MB | everything |
+| **16 MB** | Wemos D1 mini Pro | `liftcate-0.8.0-d1minipro-16M.bin` | 14 MB | everything |
+| **2 MB** | ESP-WROOM-02, some ESP-12 modules | `liftcate-0.8.0-generic-2M.bin` | 256 KB | everything except VNC, FTP, SSH, SPI, mDNS (`.local` names) and Arduino IDE network upload, so `ota github` updates still fit (DOUT flash mode) |
+| **1 MB** | ESP-01 / ESP-01S, Sonoff and other 1 MB modules | `liftcate-0.8.0-lite-1M.bin` | 64 KB | no HTTPS / `ai` / mDNS, no OTA (DOUT flash mode) |
 
 Not sure how much flash your board has? Run `python -m esptool --port COM3 flash_id` and look at "Detected flash size".
 
@@ -108,7 +109,7 @@ Not sure how much flash your board has? Run `python -m esptool --port COM3 flash
 
 ```bash
 pip install esptool
-python -m esptool --port COM3 write_flash 0x0 liftcate-0.7.0-nodemcu-4M.bin
+python -m esptool --port COM3 write_flash 0x0 liftcate-0.8.0-nodemcu-4M.bin
 ```
 
 Replace `COM3` with your serial port (`/dev/ttyUSB0` on Linux, `/dev/cu.usbserial-*` on macOS). If no port shows up, install the CH340 or CP2102 driver.
@@ -186,9 +187,17 @@ tone D7 440 500                 # a buzzer: 440 Hz for half a second
 servo D8 90                     # a hobby servo to 90 degrees
 i2cdetect -y 1                  # which I2C devices answer (SDA=D2, SCL=D1)
 i2cget -y 1 0x48 0x00           # read a register
+gpio edge D3 falling; gpio count D3   # count button presses with an interrupt
+gpio wait D3 falling 10         # wait for the edge without blocking other jobs
+gpio pulse D5 1                 # length of a high pulse in us (ultrasonic sensors)
+gpio shiftout D7 D5 0xA5        # 74HC595 shift register
+dht D2 22                       # temperature 23.4 C  humidity 51.0 %
+ds18b20 D2                      # every DS18B20 on the 1-Wire pin
+neopixel D2 -n 8 0,0,40         # a WS2812 strip
+spi 0x9f 0 0 0                  # SPI transfer (SCK D5, MISO D6, MOSI D7, CS D8)
 ```
 
-From Python: `gpio.pwm("D6", 512, 1000)`, `gpio.tone("D7", 440, 500)`, `gpio.servo("D8", 90)`, `gpio.i2c_scan()`, `gpio.i2c_read(0x48, 2, 0)`. From BASIC: `PWM 12, 512`, `TONE 13, 440, 500`, `SERVO 15, 90`. The pin map and all options are in the [reference](docs/REFERENCE.md#3-gpio-and-hardware).
+From Python: `gpio.pwm("D6", 512, 1000)`, `gpio.dht("D2")`, `gpio.i2c_read(0x48, 2, 0)`, or MicroPython style: `from machine import Pin, PWM, I2C, SPI`, `neopixel.NeoPixel(Pin(4), 8)`, `dht.DHT22(Pin(5))`, `machine.mem32[0x60000318]`. From BASIC: `PWM 12, 512`, `TONE 13, 440, 500`, `SERVO 15, 90`, `NEOPIXEL 4, 255, 0, 0, 8`, `COUNT(0)`, `PULSE(14, 1)`. The pin map and all options are in the [reference](docs/REFERENCE.md#3-gpio-and-hardware).
 
 ### Low-level access (root)
 
@@ -196,11 +205,15 @@ From Python: `gpio.pwm("D6", 512, 1000)`, `gpio.tone("D7", 440, 500)`, `gpio.ser
 devmem 0x60000318               # read GPIO_IN (all pin levels) like busybox devmem
 devmem 0x60000310 32 4          # GPIO2 as output (GPIO_ENABLE_W1TS)
 devmem 0x60000308 32 4          # GPIO2 low: the blue LED on most boards turns on
+devmem GPIO_IN                  # register names work too; `regs` lists them with their values
 memdump 0x40200000 64           # hex dump of the start of the firmware in flash
+flashread 0 64                  # read the flash chip itself by offset
+rtcmem write 0 42               # 64 RTC memory slots that survive reset and deep sleep
+deepsleep 60                    # sleep 60 s (wire D0 to RST to wake up)
 cpufreq 80                      # or 160 MHz
 ```
 
-In Python, `import machine` gives `machine.mem8/mem16/mem32(addr)` to read and `machine.mem32(addr, value)` to write, plus `machine.freq()` (`machine.freq(80000000)` to change it), `machine.ticks_cpu()` (CPU cycle counter), `machine.unique_id()`, `machine.flash_id()` and `machine.reset()`.
+In Python, `machine.mem32[addr]` reads and `machine.mem32[addr] = value` writes (`gpio.mem32(addr[, value])` works too), plus `machine.freq()`, `machine.unique_id()`, `machine.reset()`, `machine.deepsleep(ms)`, `RTC().memory(slot[, value])`, `gpio.ticks_cpu()`, `gpio.flash_id()` and `gpio.flash_read(offset, n)`.
 
 The ESP8266 has no memory protection, so a read from a bad address resets the board. Only RAM, the peripheral registers (`0x60000000`), DPORT (`0x3FF00000`), IRAM and mapped flash are allowed, IRAM and flash read-only. Writing to RAM can still crash the system: use registers unless you know what is there.
 
@@ -367,6 +380,8 @@ Turn features off in `lc_config.h` to save flash:
 | `LC_WITH_OTA` | Arduino IDE network upload (`ota github` and `/update` work without it) | ~15 KB |
 | `LC_WITH_I2C` | I2C commands and Python I2C | ~4 KB |
 | `LC_WITH_SERVO` | `servo` | ~2 KB |
+| `LC_WITH_SENSORS` | `dht`, `ds18b20`, `neopixel` and their Python modules | ~6 KB |
+| `LC_WITH_SPI` | `spi` and `gpio.spi` | ~4 KB |
 
 `LC_WITH_MDNS` and `LC_WITH_OTA` only save flash when both are off (Arduino OTA uses mDNS).
 
@@ -388,7 +403,7 @@ Turn features off in `lc_config.h` to save flash:
 | `lc_job.*` | script interpreter (if/for/while, background jobs) |
 | `lc_lpy.*` | mini Python compiler and VM (asyncio, struct, shelve) |
 | `lc_basic.*` | BASIC: editor and compiler to the Python bytecode |
-| `lc_hw.*` | GPIO, PWM, tone, servo and I2C (`gpio`, `tone`, `servo`, `i2c*` commands, shared with Python and BASIC) |
+| `lc_hw.*` | GPIO, PWM, edge counters, tone, servo, I2C, SPI, DHT, DS18B20, NeoPixel, RTC memory, deep sleep (commands shared with Python and BASIC) |
 | `lc_git.cpp` | git lite |
 | `lc_perm.*`, `lc_cmds_perm.cpp` | file permissions, groups, `chmod` / `chown` |
 | `lc_tar.cpp` | `tar`, `backup`, `restore` |
@@ -421,6 +436,7 @@ Ideas and pull requests are welcome. Please open an [issue](https://github.com/R
 
 ## Versions
 
+- **0.8.0 "pulse"**: `gpio readall` reads the real registers; edge counters (`gpio edge`, `gpio count`), `gpio wait` that does not block, `gpio pulse`, `gpio shiftout` / `shiftin`; `dht`, `ds18b20`, `neopixel`, `spi`; `regs`, register names in `devmem`, `flashread`, `rtcmem`, `deepsleep`; MicroPython-style `machine` (`Pin`, `Signal`, `PWM`, `ADC`, `I2C`, `SPI`, `RTC`, `mem32[...]`), `neopixel`, `dht`, `ds18x20` modules; new BASIC hardware statements; the 2 MB build drops SSH and SPI to keep OTA
 - **0.7.0 "bloom"**: `sed`, `grep` with regular expressions, shell functions and `alias`, `tac`, `cmp`, `paste`, `shuf`, `sha256sum`, `realpath`, `mktemp`, `lscpu`; `gpio readall`, pin names (`D1`), PWM frequency, `tone`, `servo`, I2C tools, also in Python and BASIC; full [reference](docs/REFERENCE.md); `watch` and `led blink` no longer block the board; `$(( $1 + $2 ))` and script exit codes fixed; the 2 MB build drops mDNS and Arduino IDE uploads to keep OTA
 - **0.6.2**: BASIC compiles to the Python bytecode and runs on the same VM (first step of one bytecode for Python, BASIC and shell); about 25% faster
 - **0.6.1**: `devmem`, `memdump` and Python `machine.mem32` / `freq` / `ticks_cpu` for low-level access; `top` no longer crashes the board (it refreshes as a job instead of running the network inside itself); telnet, FTP and VNC are off by default (`service <name> enable`); more text moved from RAM to flash

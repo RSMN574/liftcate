@@ -224,7 +224,9 @@ sed 's/([a-z]+) ([0-9]+)/\2=\1/'  # groups use ( ), like sed -E
 | `lscpu`, `nproc`, `cpufreq` | CPU info; `cpufreq [80\|160]` (saved in /etc/cpu.conf) |
 | `dmesg`, `logger` | kernel log; `logger text` adds to it |
 | `crashlog`, `watchdog` | last crashes; `watchdog [lowmem bytes]` |
-| `devmem`, `memdump` | `devmem ADDR [8\|16\|32 [VALUE]]`, `memdump ADDR [LEN]` (root) |
+| `devmem`, `memdump` | `devmem ADDR\|NAME [8\|16\|32 [VALUE]]`, `memdump ADDR [LEN]` (root) |
+| `regs`, `flashread` | `regs [NAME...]`, `flashread OFFSET [LEN]` (root), see [Low level](#low-level) |
+| `rtcmem`, `deepsleep` | `rtcmem read SLOT [N]`, `rtcmem write SLOT V...`, `deepsleep SEC` (root) |
 | `sync`, `reboot`, `poweroff` | |
 | `liftfetch` | system summary with the logo |
 | `apps` | C++ programs built into the firmware |
@@ -294,7 +296,55 @@ servo D8 90                # hobby servo angle 0-180 (up to 4 servos); servo D8 
 i2cdetect -y 1             # scan the I2C bus like i2c-tools
 i2cget -y 1 0x48 0x00      # read a register (add w for a 16-bit word)
 i2cset -y 1 0x3c 0x00 0xaf # write a register (more values allowed)
-devmem 0x60000318          # raw register access (root), see the README
+spi -c D8 0x9f 0 0 0       # SPI transfer on HSPI, prints the bytes read back (-f HZ, -m 0-3, -c none)
+```
+
+Edges, pulses and shift registers:
+
+```sh
+gpio edge D3 falling       # count falling edges with an interrupt (rising | falling | both | none; not D0)
+gpio count D3              # edges so far;  gpio count D3 -r  prints and resets
+gpio wait D3 falling 10    # wait up to 10 s for the edge (or high | low); exit code 1 on timeout
+gpio pulse D5 1 500        # length of the next high pulse in us (timeout 500 ms), e.g. HC-SR04 echo
+gpio shiftout D7 D5 0xA5   # data clock value [bits 1-32] [lsb], e.g. 74HC595
+gpio shiftin D6 D5 8       # data clock [bits] [lsb], e.g. 74HC165
+```
+
+`gpio readall` reads the real direction from the GPIO registers, so pins set by Python, BASIC, Arduino code or `devmem` show up correctly; `+r`, `+f` or `+b` after the mode means an edge counter is on. In a script, `gpio wait` sleeps like `sleep` and other jobs keep running; inside `$(...)` or a pipe it waits at most 10 s.
+
+Sensors and LED strips (`LC_WITH_SENSORS`, on in every build):
+
+```sh
+dht D2 22                  # DHT22/AM2302 (or 11 for DHT11): temperature 23.4 C  humidity 51.0 %
+ds18b20 D2                 # every DS18B20 on the 1-Wire pin: 28-0316a2794bff  23.56 C
+neopixel D2 255,0,0 #00ff00 off   # WS2812 strip, one color per LED
+neopixel D2 -n 30 0,0,40   # the same color on 30 LEDs
+```
+
+DHT needs a 10k pull-up and DS18B20 a 4.7k pull-up to 3.3 V. `neopixel` works on GPIO 0-15 (not D0) for up to 256 LEDs; a 5 V strip usually needs a level shifter on the data line.
+
+### Low level
+
+```sh
+devmem 0x60000318          # read a register or RAM word (root); devmem ADDR 8|16|32 VALUE writes
+devmem GPIO_IN             # register names work too
+regs                       # every named register and its value (regs GPIO lists only the GPIO ones)
+memdump 0x3FFE8000 64      # hex dump of RAM, IRAM or mapped flash
+flashread 0 64             # read the flash chip itself by offset (root), up to 4096 bytes
+rtcmem write 0 123         # 64 RTC memory slots (0-63) that survive reset and deep sleep
+rtcmem read 0 4
+deepsleep 60               # sleep 60 s (root); wire D0 to RST so the board wakes and boots again
+cpufreq 160                # 80 or 160 MHz
+```
+
+Register names: `GPIO_OUT`, `GPIO_OUT_W1TS`, `GPIO_OUT_W1TC`, `GPIO_ENABLE` (+ `_W1TS`, `_W1TC`), `GPIO_IN`, `GPIO_STATUS`, `GPIO_STATUS_W1TC`, `GP16_OUT`, `GP16_ENABLE`, `GP16_IN`, `IOMUX_GPIO0`...`IOMUX_GPIO15`, `TIMER1_LOAD/COUNT/CTRL`, `TIMER2_LOAD/COUNT/CTRL`, `UART0_CLKDIV/STATUS/CONF0`, `UART1_CLKDIV/STATUS/CONF0`, `RTC_USER_MEM`. Only RAM, IRAM, mapped flash and the peripheral registers can be read, so a typo cannot crash the board; writes are limited to RAM and registers.
+
+Turn an LED on D1 on and off straight through the registers:
+
+```sh
+devmem GPIO_ENABLE_W1TS 32 0x20   # bit 5 = GPIO5 as output
+devmem GPIO_OUT_W1TS 32 0x20      # high
+devmem GPIO_OUT_W1TC 32 0x20      # low
 ```
 
 The bus number in the i2c commands is optional (there is one bus). I2C uses SDA=GPIO4 (D2) and SCL=GPIO5 (D1); change them in `/etc/i2c.conf` with lines like `sda=D3` and `scl=D4` (read when the bus is first used, so reboot after a change).
@@ -306,7 +356,7 @@ gpio mode D3 pullup
 while gpio read D3 > /dev/null; do gpio toggle D1 > /dev/null; sleep 0.5; done
 ```
 
-### Python: `gpio` (also importable as `machine`)
+### Python: `gpio`
 
 | Function | Meaning |
 |---|---|
@@ -322,6 +372,17 @@ while gpio read D3 > /dev/null; do gpio toggle D1 > /dev/null; sleep 0.5; done
 | `gpio.i2c_scan()` | list of addresses that answer |
 | `gpio.i2c_read(addr, n[, reg])` | list of `n` bytes (writes `reg` first if given) |
 | `gpio.i2c_write(addr, data)` | `data` is a list of bytes, a number or a string |
+| `gpio.edge(pin, e)`, `gpio.count(pin[, reset])` | edge counter: `"rising"`, `"falling"`, `"both"`, `"none"` |
+| `gpio.pulse_in(pin, level[, timeout_us])` | pulse length in us, -1 on timeout (at most 1 s) |
+| `gpio.shift_out(data, clk, value[, bits, lsb])`, `gpio.shift_in(data, clk[, bits, lsb])` | shift registers |
+| `gpio.is_output(pin)` | the real direction from the registers |
+| `gpio.dht(pin[, 11\|22])` | `(temperature, humidity)` |
+| `gpio.ds18b20(pin)` | `[(id, temperature), ...]` for every sensor on the pin |
+| `gpio.neopixel(pin, colors)` | `colors` is a list of `(r, g, b)` |
+| `gpio.spi(data[, hz, mode, cs])` | full-duplex transfer, returns the bytes read; `cs` `None` = drive CS yourself (default 15) |
+| `gpio.rtc_mem(slot[, v])` | RTC memory slot 0-63 |
+| `gpio.flash_read(offset, n)` | bytes from the flash chip (root) |
+| `gpio.deepsleep(ms)` | deep sleep (root); the board boots again when it wakes |
 | `gpio.mem8/mem16/mem32(addr[, v])` | register access (root) |
 | `gpio.freq([hz])`, `gpio.ticks_cpu()`, `gpio.unique_id()`, `gpio.flash_id()`, `gpio.reset()` | system |
 | constants | `gpio.OUT`, `gpio.IN`, `gpio.PULLUP`, `gpio.HIGH`, `gpio.LOW`, `gpio.LED` |
@@ -337,9 +398,36 @@ hi, lo = gpio.i2c_read(0x23, 2)
 print("lux", (hi << 8 | lo) / 1.2)
 ```
 
+### Python: MicroPython-style `machine`, `neopixel`, `dht`, `ds18x20`
+
+`/lib/machine.py` and friends give the usual MicroPython classes on top of `gpio`, so most ESP8266 MicroPython examples run as they are:
+
+```python
+from machine import Pin, PWM, ADC, I2C, SPI, Signal, RTC
+import machine, neopixel, dht, time
+
+led = Pin(2, Pin.OUT, value=1)
+led.off(); led(1); led.toggle()
+btn = Pin(0, Pin.IN, Pin.PULL_UP)
+btn.irq(handler=lambda p: print("pressed"), trigger=Pin.IRQ_FALLING)
+PWM(Pin(14), freq=1000, duty=512)
+print(ADC(0).read(), I2C(scl=Pin(5), sda=Pin(4)).scan())
+spi = SPI(1, baudrate=1000000); cs = Pin(15, Pin.OUT, value=1)
+cs(0); spi.write([0x9f]); print(spi.read(3)); cs(1)
+np = neopixel.NeoPixel(Pin(4), 8); np.fill((0, 0, 30)); np[0] = (255, 0, 0); np.write()
+d = dht.DHT22(Pin(5)); d.measure(); print(d.temperature(), d.humidity())
+print(hex(machine.mem32[0x60000318]))   # GPIO_IN
+RTC().memory(0, 42)
+while True:
+    machine.poll()        # runs the irq handlers of pins that saw an edge
+    time.sleep_ms(20)
+```
+
+Differences from MicroPython: interrupts count edges in the background and the Python handlers run when you call `machine.poll()` or `pin.poll_irq()`; `pin.count()` gives the number of edges. I2C pins come from `/etc/i2c.conf`. Bytes are lists of ints. `machine.unique_id()` is a hex string. `machine` used to be another name for `gpio`; use `gpio` for its functions.
+
 ### BASIC
 
-`PINMODE p, m` (0 in, 1 out, 2 pull-up), `DWRITE p, v`, `DREAD(p)`, `AREAD`, `LED v`, `PWM p, duty[, hz]`, `TONE p, hz[, ms]`, `SERVO p, angle`. BASIC takes GPIO numbers (D1 is 5).
+`PINMODE p, m` (0 in, 1 out, 2 pull-up), `DWRITE p, v`, `DREAD(p)`, `AREAD`, `LED v`, `PWM p, duty[, hz]`, `TONE p, hz[, ms]`, `SERVO p, angle`, `EDGE p, k` (0 none, 1 rising, 2 falling, 3 both), `COUNT(p[, reset])`, `PULSE(p, level[, timeout_us])`, `SHIFTOUT data, clk, value[, bits, lsb]`, `SHIFTIN(data, clk[, bits, lsb])`, `NEOPIXEL p, r, g, b[, count]`, `PEEK(addr)`, `POKE addr, v` (root), `RTCMEM slot, v`, `RTCMEM(slot)`, `DEEPSLEEP ms`. BASIC takes GPIO numbers (D1 is 5).
 
 ---
 
@@ -382,7 +470,8 @@ print("lux", (hi << 8 | lo) / 1.2)
 | `asyncio` | `run sleep sleep_ms create_task gather wait_for Event Queue current_task` |
 | `shelve` | `open(path)`: a dict stored on flash |
 | `gc` | `mem_free collect` |
-| `gpio` / `machine` | see [GPIO](#python-gpio-also-importable-as-machine) |
+| `gpio` | see [GPIO](#python-gpio) |
+| `machine`, `neopixel`, `dht`, `ds18x20` | MicroPython-style hardware classes, see [GPIO](#python-micropython-style-machine-neopixel-dht-ds18x20) |
 | `/lib` | `heapq`, `bisect`, `functools` (`reduce partial lru_cache`), `itertools` |
 
 ---
@@ -417,12 +506,12 @@ Operators: `+ - * /`, `^` (power), `\` (integer divide), `MOD`, `= <> < > <= >=`
 | `END`, `STOP` | stop the program |
 | `REM text` or `' text` | comment |
 | `CLS`, `SLEEP s`, `PAUSE ms`, `RANDOMIZE [seed]` | screen and time |
-| `PINMODE p,m` `DWRITE p,v` `LED v` `PWM p,d[,hz]` `TONE p,hz[,ms]` `SERVO p,a` | hardware |
+| `PINMODE p,m` `DWRITE p,v` `LED v` `PWM p,d[,hz]` `TONE p,hz[,ms]` `SERVO p,a` `EDGE p,k` `SHIFTOUT d,c,v` `NEOPIXEL p,r,g,b[,n]` `POKE a,v` `RTCMEM s,v` `DEEPSLEEP ms` | hardware |
 | `SHELL "cmd"` or `SYSTEM "cmd"` | run a shell command; `SYSTEM` alone leaves BASIC |
 
 ### Functions
 
-`ABS INT FIX SGN SQR SIN COS TAN ATN EXP LOG RND MIN MAX` (math; `RND(6)` is 1-6, `RND` 0-1), `LEN VAL ASC CHR$ STR$ LEFT$ RIGHT$ MID$ INSTR UCASE$ LCASE$ STRING$ SPACE$` (strings), `TIMER TIME$ DATE$` (time), `DREAD(p) AREAD` (pins).
+`ABS INT FIX SGN SQR SIN COS TAN ATN EXP LOG RND MIN MAX` (math; `RND(6)` is 1-6, `RND` 0-1), `LEN VAL ASC CHR$ STR$ LEFT$ RIGHT$ MID$ INSTR UCASE$ LCASE$ STRING$ SPACE$` (strings), `TIMER TIME$ DATE$` (time), `DREAD(p) AREAD COUNT(p) PULSE(p,l) SHIFTIN(d,c) PEEK(a) RTCMEM(s)` (pins and memory; `COUNT` without parentheses is an ordinary variable).
 
 Errors name the BASIC line: `?division by zero in line 25`.
 

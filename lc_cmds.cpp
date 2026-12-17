@@ -606,17 +606,26 @@ static int cmd_ps(ARGS) {
   return 0;
 }
 
-static int cmd_top(ARGS) {
+static String memK(int32_t b) {
+  if (b < 0) b = 0;
+  char t[12];
+  if (b < 10240) snprintf_P(t, sizeof(t), PSTR("%u.%uK"), (unsigned)(b / 1024), (unsigned)(b % 1024 * 10 / 1024));
+  else snprintf_P(t, sizeof(t), PSTR("%uK"), (unsigned)(b / 1024));
+  return t;
+}
+
+static void topScreen(Print& out) {
   int run = 0, sleep = 0, stop = 0;
   for (int i = 0; i < LC_MAX_PROCS; i++) {
     if (!procs[i].pid) continue;
     if (procs[i].state == 'R') run++; else if (procs[i].state == 'T') stop++; else sleep++;
   }
+  uint32_t freeH = ESP.getFreeHeap();
   out.printf_P(PSTR("top - up %s,  load average: %.2f, %.2f, %.2f\n"), uptimeString().c_str(), loadAvg[0], loadAvg[1], loadAvg[2]);
   out.printf_P(PSTR("Tasks: %d total, %d running, %d sleeping, %d stopped\n"), run + sleep + stop, run, sleep, stop);
-  out.printf_P(PSTR("Mem:   80K total, %uK free, largest block %uK, frag %u%%\n\n"), ESP.getFreeHeap() / 1024,
-               ESP.getMaxFreeBlockSize() / 1024, ESP.getHeapFragmentation());
-  out.println(F("  PID  PPID USER     STAT %CPU     TIME TTY     CMD"));
+  out.printf_P(PSTR("Mem:   %s free, largest block %s, frag %u%%   CPU %u MHz\n\n"), memK(freeH).c_str(),
+               memK(ESP.getMaxFreeBlockSize()).c_str(), ESP.getHeapFragmentation(), ESP.getCpuFreqMHz());
+  out.println(F("  PID USER     STAT %CPU    MEM     TIME COMMAND"));
   // sort by %CPU, then cpu time
   int order[LC_MAX_PROCS], n = 0;
   for (int i = 0; i < LC_MAX_PROCS; i++) if (procs[i].pid) order[n++] = i;
@@ -626,7 +635,64 @@ static int cmd_top(ARGS) {
       Proc& y = procs[order[b - 1]];
       if (x.pct > y.pct || (x.pct == y.pct && x.cpuUs > y.cpuUs)) { int t = order[b]; order[b] = order[b - 1]; order[b - 1] = t; }
     }
-  for (int k = 0; k < n; k++) psRow(out, procs[order[k]]);
+  for (int k = 0; k < n; k++) {
+    const Proc& p = procs[order[k]];
+    uint32_t ms = p.cpuUs / 1000;
+    out.printf_P(PSTR("%5d %-8s %c%c  %3u %6s %3lu:%02lu.%02lu %s\n"), p.pid, p.user.c_str(), p.state, p.fg ? '+' : ' ',
+                 p.pct, memK(p.mem).c_str(), ms / 60000, (ms / 1000) % 60, (ms / 10) % 100, p.cmd.c_str());
+  }
+}
+
+// top [-b] [-n count] [-d seconds]: refreshes until Ctrl-C (-b / -n 1: print once)
+static int cmd_top(ARGS) {
+  int count = 0;
+  float delaySec = 2;
+  for (int i = 1; i < argc; i++) {
+    if (argv[i] == "-b") count = 1;
+    else if (argv[i] == "-n" && i + 1 < argc) count = argv[++i].toInt();
+    else if (argv[i] == "-d" && i + 1 < argc) delaySec = argv[++i].toFloat();
+    else { out.println(F("usage: top [-b] [-n count] [-d seconds]   (Ctrl-C to quit)")); return 2; }
+  }
+  if (delaySec < 0.5) delaySec = 0.5;
+  for (int k = 0; !count || k < count; k++) {
+    if (count != 1) out.print(F("\x1b[2J\x1b[H"));
+    topScreen(out);
+    if (count == 1 || (count && k + 1 >= count)) break;
+    out.flush();
+    if (!lcSleep((uint32_t)(delaySec * 1000))) break;
+  }
+  return 0;
+}
+
+// meminfo: where the RAM goes
+static int cmd_meminfo(ARGS) {
+  const uint32_t total = 81920, stat = staticRam(), freeH = ESP.getFreeHeap();
+  const uint32_t heap = stat ? total - stat : total;
+  out.println(F("RAM (80 KB for programs)"));
+  if (stat) out.printf_P(PSTR("  static data (.data/.bss)  %7s\n"), memK(stat).c_str());
+  out.printf_P(PSTR("  heap                      %7s\n"), memK(heap).c_str());
+  out.printf_P(PSTR("    used                    %7s  %u%%\n"), memK(heap - freeH).c_str(), (unsigned)((heap - freeH) * 100 / heap));
+  out.printf_P(PSTR("    free                    %7s\n"), memK(freeH).c_str());
+  out.printf_P(PSTR("    largest free block      %7s  (fragmentation %u%%)\n"), memK(ESP.getMaxFreeBlockSize()).c_str(),
+               ESP.getHeapFragmentation());
+#ifndef HOST_MOCK
+  out.printf_P(PSTR("  stack free (4 KB)         %7s\n"), memK(ESP.getFreeContStack()).c_str());
+#endif
+  out.println(F("\nHeap held by (approximate):"));
+  int32_t sum = 0;
+  int order[LC_MAX_PROCS], n = 0;
+  for (int i = 0; i < LC_MAX_PROCS; i++) if (procs[i].pid) order[n++] = i;
+  for (int a = 1; a < n; a++)
+    for (int b = a; b > 0 && procs[order[b]].mem > procs[order[b - 1]].mem; b--) { int t = order[b]; order[b] = order[b - 1]; order[b - 1] = t; }
+  for (int k = 0; k < n; k++) {
+    const Proc& p = procs[order[k]];
+    if (p.mem <= 0) continue;
+    out.printf_P(PSTR("  %7s  %-6d %s\n"), memK(p.mem).c_str(), p.pid, p.cmd.c_str());
+    sum += p.mem;
+  }
+  if (shellMem > 0) { out.printf_P(PSTR("  %7s  -      login sessions\n"), memK(shellMem).c_str()); sum += shellMem; }
+  int32_t rest = (int32_t)(heap - freeH) - sum;
+  out.printf_P(PSTR("  %7s  -      system (WiFi, TCP/IP, boot-time setup)\n"), memK(rest).c_str());
   return 0;
 }
 
@@ -744,14 +810,20 @@ static int cmd_bg(ARGS) {
 static int cmd_service(ARGS) {
   if (argc < 2) {
     for (int i = 0; i < serviceCount; i++)
-      out.printf_P(PSTR(" [ %s ]  %s\n"), services[i].pid ? "+" : "-", services[i].name);
+      out.printf_P(PSTR(" [ %s ]  %-8s %s\n"), services[i].pid ? "+" : "-", services[i].name,
+                   serviceEnabled(services[i].name) ? "" : "(disabled at boot)");
     return 0;
   }
-  if (argc < 3) { out.println(F("usage: service <name> start|stop|restart|status")); return 1; }
+  if (argc < 3) { out.println(F("usage: service <name> start|stop|restart|status|enable|disable")); return 1; }
   Service* sv = findService(argv[1]);
   if (!sv) { out.println("service: unknown service " + argv[1]); return 1; }
   if (argv[2] == "status") { out.println(String(sv->name) + (sv->pid ? F(" is running") : F(" is stopped"))); return sv->pid ? 0 : 3; }
   if (!needRoot(s, out, "service")) return 1;
+  if (argv[2] == "enable" || argv[2] == "disable") {
+    serviceSetEnabled(argv[1], argv[2] == "enable");
+    out.println(String(sv->name) + (argv[2] == "enable" ? F(" will start at boot") : F(" will not start at boot (service ") + argv[1] + F(" start runs it now)")));
+    return 0;
+  }
   if (argv[2] == "stop" || argv[2] == "restart") serviceStop(argv[1]);
   if (argv[2] == "start" || argv[2] == "restart") serviceStart(argv[1]);
   return 0;
@@ -861,7 +933,7 @@ int cmd_head(ARGS); int cmd_tail(ARGS); int cmd_wc(ARGS); int cmd_grep(ARGS); in
 int cmd_sort(ARGS); int cmd_uniq(ARGS); int cmd_cut(ARGS); int cmd_tr(ARGS); int cmd_rev(ARGS);
 int cmd_tee(ARGS); int cmd_nl(ARGS); int cmd_basename(ARGS); int cmd_dirname(ARGS); int cmd_seq(ARGS);
 int cmd_printf(ARGS); int cmd_expr(ARGS); int cmd_test(ARGS); int cmd_which(ARGS); int cmd_md5sum(ARGS);
-int cmd_sha1sum(ARGS); int cmd_diff(ARGS); int cmd_xargs(ARGS); int cmd_yes(ARGS); int cmd_watch(ARGS);
+int cmd_sha1sum(ARGS); int cmd_diff(ARGS); int cmd_xargs(ARGS); int cmd_yes(ARGS); int cmd_watch(ARGS); int cmd_tar(ARGS); int cmd_backup(ARGS); int cmd_restore(ARGS); int cmd_crashlog(ARGS); int cmd_watchdog(ARGS);
 int cmd_base64(ARGS); int cmd_cal(ARGS);
 // defined in lc_cmds_net.cpp
 int cmd_ifconfig(ARGS); int cmd_wifi(ARGS); int cmd_nslookup(ARGS); int cmd_ping(ARGS); int cmd_wget(ARGS);
@@ -906,7 +978,7 @@ const BuiltinCmd commands[] PROGMEM = {
   {"env", cmd_env}, {"printenv", cmd_env}, {"export", cmd_export}, {"unset", cmd_unset},
   {"history", cmd_history}, {"clear", cmd_clear}, {"sleep", cmd_sleep}, {"time", cmd_time}, {"watch", cmd_watch},
   {"sync", cmd_sync}, {"nproc", cmd_nproc}, {"cpufreq", cmd_cpufreq}, {"logger", cmd_logger},
-  {"ps", cmd_ps}, {"top", cmd_top}, {"kill", cmd_kill}, {"killall", cmd_killall}, {"pidof", cmd_pidof},
+  {"ps", cmd_ps}, {"top", cmd_top}, {"meminfo", cmd_meminfo}, {"crashlog", cmd_crashlog}, {"tar", cmd_tar}, {"backup", cmd_backup}, {"restore", cmd_restore}, {"watchdog", cmd_watchdog}, {"kill", cmd_kill}, {"killall", cmd_killall}, {"pidof", cmd_pidof},
   {"jobs", cmd_jobs}, {"fg", cmd_fg}, {"bg", cmd_bg}, {"nohup", cmd_nohup}, {"service", cmd_service},
   {"crontab", cmd_crontab},
   {"whoami", cmd_whoami}, {"id", cmd_id}, {"who", cmd_who}, {"passwd", cmd_passwd}, {"useradd", cmd_useradd},
@@ -924,13 +996,13 @@ const BuiltinCmd commands[] PROGMEM = {
 const int commandCount = sizeof(commands) / sizeof(commands[0]);
 
 static const char HELP[] PROGMEM =
-  "files      ls cd pwd cat touch mkdir rm rmdir cp mv tree find du stat edit\n"
+  "files      ls cd pwd cat touch mkdir rm rmdir cp mv tree find du stat edit tar backup restore\n"
   "text       echo printf head tail wc grep sort uniq cut tr rev tee nl diff\n"
   "           hexdump base64 md5sum sha1sum xargs yes seq basename dirname\n"
   "shell      sh source read test [ expr true false which export unset env\n"
   "           history clear sleep time watch exit logout\n"
   "processes  ps top kill killall pidof jobs fg bg wait nohup service crontab\n"
-  "system     uname hostname uptime free df mount dmesg date cal sync nproc cpufreq\n"
+  "system     uname hostname uptime free meminfo df mount dmesg crashlog watchdog date cal sync nproc cpufreq\n"
   "           logger reboot poweroff mkfs liftfetch\n"
   "users      whoami id who passwd useradd userdel su vncpasswd\n"
   "network    ifconfig wifi nslookup ping wget curl httpd ota mqtt ai\n"

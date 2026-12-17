@@ -284,20 +284,20 @@ void netInit() {
     klog(F("wlan: no saved network (use 'wifi connect <ssid> <password>')"));
     netStartAP();
   }
-  serviceStart("telnetd");
-  serviceStart("ntpd");
-  serviceStart("crond");
+  serviceAutostart("telnetd");
+  serviceAutostart("ntpd");
+  serviceAutostart("crond");
 #if LC_WITH_HTTPD
-  serviceStart("httpd");
+  serviceAutostart("httpd");
 #endif
 #if LC_WITH_FTPD
-  serviceStart("ftpd");
+  serviceAutostart("ftpd");
 #endif
 #if LC_WITH_SSHD
-  serviceStart("sshd");
+  serviceAutostart("sshd");
 #endif
 #if LC_WITH_VNC
-  serviceStart("vncd");
+  serviceAutostart("vncd");
 #endif
 }
 
@@ -306,10 +306,10 @@ void netLoop() {
   if (up && !wasConnected) {
     klog(String(F("wlan: connected, ip ")) + WiFi.localIP().toString() + F(", rssi ") + WiFi.RSSI() + F(" dBm"));
 #if LC_WITH_MDNS
-    serviceStart("mdnsd");
+    serviceAutostart("mdnsd");
 #endif
 #if LC_WITH_OTA
-    serviceStart("otad");
+    serviceAutostart("otad");
 #endif
     if (apStarted) {
       WiFi.softAPdisconnect(true);

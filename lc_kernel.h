@@ -35,6 +35,7 @@ struct Proc {
   uint32_t startMs = 0, wakeAt = 0;
   uint32_t cpuUs = 0, winUs = 0;
   uint8_t pct = 0;
+  int32_t mem = 0;          // heap this process allocated and still holds (approximate)
   String cmd, user;
   void (*tick)() = nullptr; // daemons
   Job* job = nullptr;       // jobs
@@ -46,7 +47,15 @@ extern float loadAvg[3];
 
 Proc* procAlloc(ProcType t, const String& cmd, const String& user, int ppid);
 Proc* procFind(int pid);
-bool procRunnable();                    // a job is ready to run right now
+bool procRunnable();
+void wdogBoot();                        // crash log from the previous boot
+void wdogTick();                        // low-memory watchdog
+uint32_t wdogMinHeap();
+// heap accounting: run fn and charge the heap it keeps to *acct (nested calls are charged to themselves)
+int32_t heapBegin();
+void heapEnd(int32_t token, int32_t* acct);
+extern int32_t shellMem;                // heap held by login sessions
+uint32_t staticRam();                   // bytes of RAM used by .data/.bss (0 on the host)                    // a job is ready to run right now
 void procExit(Proc* p, int code);       // job finished: notify parent / terminal, free slot
 bool procKill(int pid, int sig);        // 9/15/2 terminate, 19 stop, 18 continue
 int  procCount();
@@ -67,6 +76,9 @@ extern Service services[];
 extern const int serviceCount;
 Service* findService(const String& name);
 bool serviceStart(const String& name);
+bool serviceEnabled(const String& name);     // not listed in /etc/services.conf disabled=
+bool serviceSetEnabled(const String& name, bool on);
+bool serviceAutostart(const String& name);   // start at boot unless disabled
 bool serviceStop(const String& name);
 bool serviceRunning(const String& name);
 

@@ -1,4 +1,5 @@
 #include "lc_kernel.h"
+#include "lc_fs.h"
 
 // ---------------- kernel log ----------------
 static const int KLOG_LINES = 24;
@@ -37,6 +38,31 @@ String uptimeString() {
 Proc procs[LC_MAX_PROCS];
 Proc* curProc = nullptr;
 float loadAvg[3] = {0, 0, 0};
+int32_t shellMem = 0;
+
+// heap accounting. heapBegin() saves the free heap; heapEnd() charges what was
+// allocated since then to *acct, minus what nested accounted calls already took.
+static int32_t heapNested = 0;
+static int32_t heapStack[8];
+static uint8_t heapDepth = 0;
+int32_t heapBegin() {
+  if (heapDepth < 8) heapStack[heapDepth] = heapNested;
+  heapDepth++;
+  heapNested = 0;
+  return (int32_t)ESP.getFreeHeap();
+}
+void heapEnd(int32_t token, int32_t* acct) {
+  int32_t d = token - (int32_t)ESP.getFreeHeap();
+  if (acct) *acct += d - heapNested;
+  heapDepth--;
+  heapNested = (heapDepth < 8 ? heapStack[heapDepth] : 0) + d;
+}
+#ifndef HOST_MOCK
+extern "C" char _heap_start[];
+uint32_t staticRam() { return (uint32_t)&_heap_start[0] - 0x3FFE8000u; }
+#else
+uint32_t staticRam() { return 0; }
+#endif
 static int16_t nextPid = 2;
 
 Proc* procAlloc(ProcType t, const String& cmd, const String& user, int ppid) {
@@ -155,26 +181,30 @@ void schedTick() {
   for (int i = 0; i < LC_MAX_PROCS; i++) {
     Proc& p = procs[i];
     if (!p.pid || p.inStep) continue;
-    uint32_t t0 = micros();
-    if (p.type == P_DAEMON && p.tick) {
-      p.tick();
-    } else if (p.type == P_JOB && p.job) {
+    if (p.type == P_JOB && p.job) {
       if (p.state == 'T') continue;
       if (p.waitPid && procFind(p.waitPid)) continue;
       if (p.waitPid) { p.waitPid = 0; p.state = 'R'; }
       if (p.state == 'S' && p.wakeAt && (int32_t)(millis() - p.wakeAt) < 0) continue;
       if (p.state == 'S' && p.wakeAt) { p.wakeAt = 0; p.state = 'R'; }
       if (p.state != 'R') continue;
+    } else if (!(p.type == P_DAEMON && p.tick)) {
+      continue;
+    }
+    uint32_t t0 = micros();
+    int32_t h0 = heapBegin();
+    if (p.type == P_DAEMON) {
+      p.tick();
+    } else {
       p.inStep = true;
       Proc* saved = curProc;
       curProc = &p;
       jobStep(p);
       curProc = saved;
       p.inStep = false;
-      if (p.pid && p.killed) procExit(&p, 130);
-    } else {
-      continue;
     }
+    heapEnd(h0, p.pid ? &p.mem : nullptr);
+    if (p.type == P_JOB && p.pid && p.killed) procExit(&p, 130);
     if (p.pid) {
       uint32_t dt = micros() - t0;
       p.cpuUs += dt;
@@ -190,7 +220,9 @@ void lcIdle() {
   if (idleDepth >= 2) { delay(1); return; }
   idleDepth++;
   netLoop();
+  int32_t h = heapBegin();
   shellLoop();
+  heapEnd(h, &shellMem);
   schedTick();
   idleDepth--;
   delay(1);
@@ -218,6 +250,31 @@ bool serviceRunning(const String& name) {
   return s && s->pid;
 }
 
+// /etc/services.conf: "disabled=ftpd mdnsd" keeps those from starting at boot
+static String disabledList() {
+  String c = fsReadFile(F("/etc/services.conf"));
+  int at = c.indexOf(F("disabled="));
+  if (at < 0) return String();
+  int e = c.indexOf('\n', at);
+  String l = " " + c.substring(at + 9, e < 0 ? c.length() : e) + " ";
+  l.replace(',', ' ');
+  return l;
+}
+bool serviceEnabled(const String& name) { return disabledList().indexOf(" " + name + " ") < 0; }
+bool serviceSetEnabled(const String& name, bool on) {
+  if (!findService(name)) return false;
+  String l = disabledList();
+  l.replace(" " + name + " ", " ");
+  if (!on) l += name + " ";
+  l.trim();
+  while (l.indexOf(F("  ")) >= 0) l.replace(F("  "), F(" "));
+  return fsWriteFile(F("/etc/services.conf"), String(F("# services that do not start at boot\ndisabled=")) + l + '\n');
+}
+bool serviceAutostart(const String& name) {
+  if (!serviceEnabled(name)) { klog(String(F("init: ")) + name + F(" is disabled")); return false; }
+  return serviceStart(name);
+}
+
 bool serviceStart(const String& name) {
   Service* s = findService(name);
   if (!s) return false;
@@ -227,7 +284,9 @@ bool serviceStart(const String& name) {
   p->state = 'S';
   p->tick = s->tick;
   s->pid = p->pid;
+  int32_t h = heapBegin();
   if (s->start) s->start();
+  heapEnd(h, &p->mem);
   klog(String(F("init: started ")) + s->name + F(" (pid ") + p->pid + ')');
   return true;
 }

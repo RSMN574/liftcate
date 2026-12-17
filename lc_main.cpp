@@ -19,6 +19,7 @@ void setup() {
   procAlloc(P_INIT, F("init"), F("root"), 0);  // pid 1
   if (!fsInit()) klog(F("init: running without a root filesystem!"));
   cpuApplyConf();
+  wdogBoot();
   if (ESP.getCpuFreqMHz() != 160) klog(String(F("cpu: clock set to ")) + ESP.getCpuFreqMHz() + F(" MHz by /etc/cpu.conf"));
   netInit();
   klog(F("init: entering runlevel 3"));
@@ -33,9 +34,12 @@ void setup() {
 
 void loop() {
   netLoop();
+  int32_t h = heapBegin();
   shellLoop();
+  heapEnd(h, &shellMem);
   schedTick();
   // sleep 1 ms only when no job is waiting for the CPU; busy scripts get it back at once
+  wdogTick();
   if (!procRunnable()) delay(1);
   else yield();
 }

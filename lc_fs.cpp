@@ -24,6 +24,7 @@ static void ensureStdDirs() {
   ensureDir("/var");
   ensureDir("/var/log");
   ensureDir("/var/www");
+  ensureDir("/lib");
 }
 
 void fsPopulateDefaults(bool force) {
@@ -63,7 +64,211 @@ void fsPopulateDefaults(bool force) {
              "    time.sleep(0.5)\n"
              "gpio.led(False)\n"), force);
   ensureFile("/root/readme.txt", F("This is root's home directory on liftcate.\n"
-             "Try: ls -l /, cat /etc/os-release, wifi scan, liftfetch\n"), force);
+             "Try: ls -l /, cat /etc/os-release, wifi scan, liftfetch\n"), force);  // small pure-Python modules (import heapq, bisect, functools, itertools)
+  ensureFile("/lib/heapq.py", F(R"PY(# heapq: a min-heap in a plain list
+def heappush(h, x):
+    h.append(x)
+    i = len(h) - 1
+    while i > 0:
+        p = (i - 1) // 2
+        if h[i] < h[p]:
+            h[i], h[p] = h[p], h[i]
+            i = p
+        else:
+            break
+
+def _down(h, i):
+    n = len(h)
+    while True:
+        c = 2 * i + 1
+        if c >= n:
+            return
+        if c + 1 < n and h[c + 1] < h[c]:
+            c += 1
+        if h[c] < h[i]:
+            h[i], h[c] = h[c], h[i]
+            i = c
+        else:
+            return
+
+def heappop(h):
+    last = h.pop()
+    if not h:
+        return last
+    top = h[0]
+    h[0] = last
+    _down(h, 0)
+    return top
+
+def heappushpop(h, x):
+    if h and h[0] < x:
+        x, h[0] = h[0], x
+        _down(h, 0)
+    return x
+
+def heapreplace(h, x):
+    top = h[0]
+    h[0] = x
+    _down(h, 0)
+    return top
+
+def heapify(h):
+    for i in range(len(h) // 2 - 1, -1, -1):
+        _down(h, i)
+
+def nsmallest(n, items, key=None):
+    return sorted(items, key=key)[:n]
+
+def nlargest(n, items, key=None):
+    return sorted(items, key=key, reverse=True)[:n]
+)PY"), force);
+  ensureFile("/lib/bisect.py", F(R"PY(# bisect: binary search in sorted lists (use bisect_right for bisect.bisect)
+def bisect_left(a, x, lo=0, hi=None):
+    if hi is None:
+        hi = len(a)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if a[mid] < x:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+
+def bisect_right(a, x, lo=0, hi=None):
+    if hi is None:
+        hi = len(a)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if x < a[mid]:
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo
+
+
+def insort_left(a, x):
+    a.insert(bisect_left(a, x), x)
+
+def insort_right(a, x):
+    a.insert(bisect_right(a, x), x)
+
+insort = insort_right
+)PY"), force);
+  ensureFile("/lib/functools.py", F(R"PY(# functools: reduce, partial, lru_cache (simple)
+def reduce(f, items, *init):
+    it = list(items)
+    if init:
+        acc = init[0]
+    else:
+        if not it:
+            raise TypeError("reduce() of empty sequence with no initial value")
+        acc = it.pop(0)
+    for x in it:
+        acc = f(acc, x)
+    return acc
+
+def partial(f, *pargs, **pkw):
+    def call(*args, **kw):
+        k = dict(pkw)
+        k.update(kw)
+        return f(*(list(pargs) + list(args)), **k)
+    return call
+
+def lru_cache(maxsize=128):
+    def deco(f):
+        memo = {}
+        def call(*args):
+            if args in memo:
+                return memo[args]
+            v = f(*args)
+            if len(memo) < 500:
+                memo[args] = v
+            return v
+        return call
+    if callable(maxsize):
+        return deco(maxsize)
+    return deco
+
+cache = lru_cache
+)PY"), force);
+  ensureFile("/lib/itertools.py", F(R"PY(# itertools for finite inputs (lpy builds the results as lists)
+def chain(*its):
+    out = []
+    for it in its:
+        out.extend(it)
+    return out
+
+def accumulate(items, func=None, initial=None):
+    out = []
+    acc = initial
+    if initial is not None:
+        out.append(initial)
+    for x in items:
+        if acc is None:
+            acc = x
+        elif func:
+            acc = func(acc, x)
+        else:
+            acc = acc + x
+        out.append(acc)
+    return out
+
+def product(*its, **kw):
+    pools = [list(p) for p in its] * kw.get("repeat", 1)
+    res = [()]
+    for p in pools:
+        res = [r + (x,) for r in res for x in p]
+    return res
+
+def permutations(items, r=None):
+    pool = list(items)
+    if r is None:
+        r = len(pool)
+    if r == 0:
+        return [()]
+    out = []
+    for i in range(len(pool)):
+        rest = pool[:i] + pool[i + 1:]
+        for p in permutations(rest, r - 1):
+            out.append((pool[i],) + p)
+    return out
+
+def combinations(items, r):
+    pool = list(items)
+    if r == 0:
+        return [()]
+    out = []
+    for i in range(len(pool)):
+        for c in combinations(pool[i + 1:], r - 1):
+            out.append((pool[i],) + c)
+    return out
+
+def islice(items, *a):
+    s = slice(*a) if a else slice(None)
+    return list(items)[s]
+
+def repeat(x, n):
+    return [x] * n
+
+def zip_longest(*its, **kw):
+    fillvalue = kw.get("fillvalue")
+    ls = [list(i) for i in its]
+    n = max([len(l) for l in ls]) if ls else 0
+    return [tuple([l[i] if i < len(l) else fillvalue for l in ls]) for i in range(n)]
+
+def groupby(items, key=None):
+    out = []
+    for x in items:
+        k = key(x) if key else x
+        if out and out[-1][0] == k:
+            out[-1][1].append(x)
+        else:
+            out.append((k, [x]))
+    return out
+
+def count_to(start, stop, step=1):
+    return list(range(start, stop, step))
+)PY"), force);
 }
 
 bool fsInit() {

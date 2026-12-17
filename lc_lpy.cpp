@@ -13,8 +13,10 @@
 // @property), decorators, global, return, yield (collected eagerly into a list),
 // try/except/else/finally, raise, assert, with, del, import/from (also your own
 // modules: /lib/<name>.py or ./<name>.py), list/dict/set comprehensions, slices with step.
-// Library: time math random os os.path sys gpio json re collections string base64 requests mqtt.
-// Not supported: generators that never end, async, big integers (ints are 32 bit).
+// async def / await with asyncio (run, sleep, create_task, gather, wait_for, Event, Queue): tasks are
+// green threads that switch when they wait.
+// Library: time math random os os.path sys gpio json re collections string base64 requests mqtt asyncio struct.
+// Not supported: generators that never end, async for / async with, big integers (ints are 32 bit).
 #include "lc_lpy.h"
 #include <vector>
 #include <algorithm>
@@ -29,7 +31,7 @@
 // ============================================================ values
 enum VT : uint8_t { T_UNDEF, T_NONE, T_BOOL, T_INT, T_FLOAT, T_FUNC, T_BUILTIN, T_MODULE,
                     T_STR, T_LIST, T_DICT, T_RANGE, T_ITER, T_FILE, T_CLASS, T_INST, T_BOUND,
-                    T_CLOS, T_WRAP, T_SUPER };
+                    T_CLOS, T_WRAP, T_SUPER, T_ASYNC };
 static inline bool isObjT(uint8_t t) { return t >= T_STR; }
 
 struct LObj { int16_t rc = 0; virtual ~LObj() {} };
@@ -142,7 +144,13 @@ static DictObj* newDict(Value& out) { DictObj* d = new DictObj(); out = mkObj(T_
   X(F_rqget, "requests.get") X(F_rqpost, "requests.post") X(F_rqput, "requests.put") X(F_rqdelete, "requests.delete") \
   X(F_freemem, "gc.mem_free") X(F_gccollect, "gc.collect") \
   X(F_mqconnect, "mqtt.connect") X(F_mqpub, "mqtt.publish") X(F_mqsub, "mqtt.subscribe") \
-  X(F_mqcheck, "mqtt.check") X(F_mqclose, "mqtt.disconnect")
+  X(F_mqcheck, "mqtt.check") X(F_mqclose, "mqtt.disconnect") \
+  X(F_arun, "asyncio.run") X(F_asleep, "asyncio.sleep") X(F_asleepms, "asyncio.sleep_ms") \
+  X(F_atask, "asyncio.create_task") X(F_agather, "asyncio.gather") X(F_aevent, "asyncio.Event") \
+  X(F_aqueue, "asyncio.Queue") X(F_awaitfor, "asyncio.wait_for") X(F_acurrent, "asyncio.current_task") \
+  X(F_spack, "struct.pack") X(F_sunpack, "struct.unpack") X(F_sunpackf, "struct.unpack_from") \
+  X(F_scalc, "struct.calcsize") X(F_choices, "random.choices") X(F_gauss, "random.gauss") \
+  X(F_hexlify, "base64.hexlify") X(F_unhexlify, "base64.unhexlify")
 
 #define LPY_CONSTS(X) \
   X(C_pi, "math.pi") X(C_e, "math.e") X(C_argv, "sys.argv") X(C_platform, "sys.platform") \
@@ -159,7 +167,8 @@ static DictObj* newDict(Value& out) { DictObj* d = new DictObj(); out = mkObj(T_
 #define LPY_MODULES(X) X(MD_time, "time") X(MD_math, "math") X(MD_random, "random") \
   X(MD_os, "os") X(MD_sys, "sys") X(MD_gpio, "gpio") X(MD_path, "os.path") X(MD_json, "json") \
   X(MD_re, "re") X(MD_coll, "collections") X(MD_string, "string") X(MD_b64, "base64") \
-  X(MD_requests, "requests") X(MD_gc, "gc") X(MD_mqtt, "mqtt")
+  X(MD_requests, "requests") X(MD_gc, "gc") X(MD_mqtt, "mqtt") \
+  X(MD_asyncio, "asyncio") X(MD_struct, "struct")
 
 #define LPY_METHODS(X) \
   X(M_append, "append") X(M_pop, "pop") X(M_insert, "insert") X(M_remove, "remove") \
@@ -185,7 +194,9 @@ static DictObj* newDict(Value& out) { DictObj* d = new DictObj(); out = mkObj(T_
   X(M_groupdict, "groupdict") X(M_match, "match") X(M_search, "search") X(M_fullmatch, "fullmatch") \
   X(M_findall, "findall") X(M_sub, "sub") X(M_flush, "flush") X(M_writelines, "writelines") \
   X(M_fromkeys, "fromkeys") X(M_elements, "elements") X(M_extendleft, "extendleft") X(M_rotate, "rotate") \
-  X(M_asdict, "_asdict")
+  X(M_asdict, "_asdict") X(M_set, "set") X(M_isset, "is_set") X(M_wait, "wait") X(M_put, "put") \
+  X(M_putnw, "put_nowait") X(M_getnw, "get_nowait") X(M_qsize, "qsize") X(M_empty, "empty") X(M_done, "done") \
+  X(M_result, "result") X(M_cancel, "cancel") X(M_cancelled, "cancelled")
 
 #define X_ENUM(id, s) id,
 #define X_STR(id, s) s "|"
@@ -238,7 +249,8 @@ enum Op : uint8_t {
   O_ITER, O_FORITER, O_UNPACK, O_CALL, O_CALLM, O_ATTR, O_RET, O_MAKEFUNC, O_SETUPEXC, O_POPEXC,
   O_EXCMATCH, O_RAISE, O_RERAISE, O_TOSTR, O_FMT,
   O_DUP, O_SWAP, O_ROTUP3, O_ROTDN3, O_STOREATTR, O_MAKECLOS, O_MAKECLASS, O_CLSSET, O_LISTEXT,
-  O_DICTSET, O_DICTUPD, O_CALLX, O_CALLXM, O_DICTADD, O_SETADD, O_YIELD, O_IMPORT, O_DELATTR, O_STORENL
+  O_DICTSET, O_DICTUPD, O_CALLX, O_CALLXM, O_DICTADD, O_SETADD, O_YIELD, O_IMPORT, O_DELATTR, O_STORENL,
+  O_AWAIT, O_TASKEND, O_ASCHED
 };
 enum BinOp : uint8_t {
   A_ADD, A_SUB, A_MUL, A_DIV, A_FDIV, A_MOD, A_POW, A_LSH, A_RSH, A_AND, A_OR, A_XOR,
@@ -253,6 +265,7 @@ struct FuncInfo {
   std::vector<int16_t> defs;  // constant index of default value, -1 = required
   uint16_t varargs = NO_NAME, varkw = NO_NAME;
   bool gen = false;           // contains yield: returns the list of yielded values
+  bool coro = false;          // async def: calling it makes a coroutine object
 };
 struct Frame {
   uint32_t ret = 0;
@@ -265,6 +278,24 @@ struct Frame {
   Value gen;                  // generator: collected values
 };
 struct Handler { uint32_t pc; uint16_t frames; uint16_t sp; };
+
+// asyncio: coroutines, tasks and the things a task can wait for. A task is a green thread: when it
+// waits, its frames/stack/handlers are moved out of the VM and another task's are moved in.
+enum AKind : uint8_t { AK_CORO, AK_SLEEP, AK_TASK, AK_GATHER, AK_EVENT, AK_QUEUE, AK_QGET, AK_WAITFOR, AK_EVWAIT, AK_DONE };
+struct AsyncObj : LObj {
+  uint8_t kind = 0;
+  bool done = false, blocked = false, started = false, root = false, cancelled = false, flag = false, hasDl = false;
+  Value fn, defcls, a1, result;   // coro: fn (+ class for super); task: what to run (a1); waiters: what (a1)
+  std::vector<Value> items;       // coro: arguments; gather: tasks; queue: items
+  std::vector<uint16_t> kwIds;    // coro: names of the keyword arguments (their values end items)
+  uint32_t deadline = 0, ms = 0;
+  String etype, emsg;             // a task that failed
+  std::vector<Frame> frames;      // saved context of a waiting task
+  std::vector<Value> stack;
+  std::vector<Handler> handlers;
+  uint32_t pc = 0;
+};
+#define AS(v) ((AsyncObj*)(v).u.o)
 
 class MqttClient;
 struct LpyVM {
@@ -291,11 +322,22 @@ struct LpyVM {
   int nargs = 0;
   bool sync = false;
   uint8_t nest = 0;             // nested runs (user code called from C++, e.g. sorted(key=...))
+  std::vector<Value> tasks;     // asyncio tasks (the first one that waits is the main program)
+  Value curTask;                // task whose context is loaded (None: none, or idle)
+  uint32_t awaitPc = 0, taskEndPc = 0, schedPc = 0;  // stubs after the program code
+  bool awaitNow = false, coroStart = false;
 };
 static LpyVM* gVM = nullptr;    // the running VM, for __str__ etc. called from helpers
 static String gLpyDir;          // directory of the program, for importing user modules
 
 static void lfail(LpyVM& vm, const __FlashStringHelper* type, const String& msg) {
+  if (vm.err) return;
+  vm.err = true;
+  vm.signal = true;
+  vm.etype = type;
+  vm.emsg = msg;
+}
+static void lfail(LpyVM& vm, const char* type, const String& msg) {
   if (vm.err) return;
   vm.err = true;
   vm.signal = true;
@@ -337,6 +379,10 @@ static const __FlashStringHelper* typeName(const Value& v) {
     case T_MODULE: return F("module");
     case T_FILE: return F("file");
     case T_ITER: return F("iterator");
+    case T_ASYNC: {
+      uint8_t k = AS(v)->kind;
+      return k == AK_CORO ? F("coroutine") : k == AK_TASK ? F("Task") : k == AK_EVENT ? F("Event") : k == AK_QUEUE ? F("Queue") : F("awaitable");
+    }
   }
   return F("undefined");
 }
@@ -1346,6 +1392,14 @@ struct Comp {
     }
     if (isOp("+")) { advance(); factor(); return; }
     if (isOp("~")) { advance(); factor(); e8(O_INV); lv.kind = 0; return; }
+    if (tok.k == K_NAME && KW("await")) {
+      advance();
+      if (fn < 0 || !vm.funcs[fn].coro) { fail(F("'await' outside async function")); return; }
+      factor();
+      e8(O_AWAIT);
+      lv.kind = 0;
+      return;
+    }
     power();
   }
   void power() {
@@ -1673,6 +1727,11 @@ struct Comp {
       if (KW("while")) return whileStmt();
       if (KW("for")) return forStmt();
       if (KW("def")) return defStmt();
+      if (KW("async")) {
+        advance();
+        if (KW("def")) return defStmt(0, true);
+        return fail(F("only 'async def' is supported (no async for / async with)"));
+      }
       if (KW("try")) return tryStmt();
       if (KW("with")) return withStmt();
       if (KW("class")) return classStmt(0);
@@ -1685,6 +1744,7 @@ struct Comp {
         if (tok.k == K_NL) advance();
       }
       if (KW("def")) return defStmt(n);
+      if (KW("async")) { advance(); if (KW("def")) return defStmt(n, true); }
       if (KW("class")) return classStmt(n);
       return fail(F("decorator must be followed by def or class"));
     }
@@ -2029,7 +2089,7 @@ struct Comp {
     vm.consts.push_back(v);
     return vm.consts.size() - 1;
   }
-  void defStmt(int ndec = 0) {
+  void defStmt(int ndec = 0, bool isAsync = false) {
     advance();
     if (tok.k != K_NAME) { fail(F("invalid syntax")); return; }
     uint16_t nm = nameId(tok.s);
@@ -2037,6 +2097,7 @@ struct Comp {
     expect("(");
     FuncInfo f;
     f.name = nm;
+    f.coro = isAsync;
     params(f, ")");
     expect(")");
     if (accept("->")) { uint32_t p0 = code.size(); test(); code.resize(p0); }
@@ -2117,18 +2178,21 @@ struct Comp {
       any = true;
       uint32_t jn = 0xFFFFFFFF;
       if (tok.k == K_NAME && !KW("as")) {
-        e8(O_EXCMATCH);
-        e16(nameId(tok.s));
+        String en = tok.s;
         advance();
-        while (accept(".")) advance();
+        while (accept(".")) { if (tok.k == K_NAME) en = tok.s; advance(); }
+        e8(O_EXCMATCH);
+        e16(nameId(en));
         jn = ej(O_JF);
       } else if (isOp("(")) {
         advance();
         int c = 0;
         while (tok.k == K_NAME) {
-          e8(O_EXCMATCH);
-          e16(nameId(tok.s));
+          String en = tok.s;
           advance();
+          while (accept(".")) { if (tok.k == K_NAME) en = tok.s; advance(); }
+          e8(O_EXCMATCH);
+          e16(nameId(en));
           if (c++) bin(A_OR);
           if (!accept(",")) break;
         }
@@ -2191,6 +2255,12 @@ static bool compileProg(LpyVM& vm, const String& src, String& err) {
     c.stmt();
   }
   c.e8(O_END);
+  vm.awaitPc = vm.code.size();  // a task that runs a plain awaitable: await it, then end
+  c.e8(O_AWAIT);
+  vm.taskEndPc = vm.code.size();
+  c.e8(O_TASKEND);
+  vm.schedPc = vm.code.size();  // nothing to run: the scheduler waits here
+  c.e8(O_ASCHED);
   if (c.bad) {
     err = String(F("SyntaxError: ")) + c.err + F(" (line ") + String(c.errLine) + ")";
     return false;
@@ -3379,6 +3449,38 @@ static Value typeOf(const Value& x) {
 
 #define NEED(k) do { if (n < (k)) { TYPEERR(String(F("missing argument (")) + tblName(T_FUNCS, id) + ")"); return; } } while (0)
 
+// ---- asyncio objects
+static Value newAsync(uint8_t kind, AsyncObj** out = nullptr) {
+  AsyncObj* a = new AsyncObj();
+  a->kind = kind;
+  if (out) *out = a;
+  return mkObj(T_ASYNC, a);
+}
+static bool awaitable(const Value& v) {
+  return v.t == T_ASYNC && AS(v)->kind != AK_EVENT && AS(v)->kind != AK_QUEUE;
+}
+// wraps an awaitable in a task that the scheduler will run
+static Value makeTask(LpyVM& vm, const Value& aw) {
+  if (aw.t == T_ASYNC && AS(aw)->kind == AK_TASK) return aw;
+  AsyncObj* t;
+  Value tv = newAsync(AK_TASK, &t);
+  t->a1 = aw;
+  for (size_t i = 0; i < vm.tasks.size(); i++)  // forget finished tasks
+    if (AS(vm.tasks[i])->done && !AS(vm.tasks[i])->root) { vm.tasks.erase(vm.tasks.begin() + i); i--; }
+  if (vm.tasks.size() >= 24) { lfail(vm, F("RuntimeError"), F("too many asyncio tasks")); return tv; }
+  vm.tasks.push_back(tv);
+  return tv;
+}
+static void taskCancel(AsyncObj* t) {
+  t->done = t->cancelled = true;
+  t->etype = F("CancelledError");
+  t->emsg = String();
+  t->frames.clear(); t->stack.clear(); t->handlers.clear();
+  t->frames.shrink_to_fit(); t->stack.shrink_to_fit();
+}
+static void asyncioCall(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Value& r);
+static void structCall(LpyVM& vm, int id, Value* a, int n, Value& r);
+
 static void callBuiltin(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Value& r) {
   switch (id) {
     case F_print: {
@@ -4072,8 +4174,283 @@ static void callBuiltin(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Va
     case F_mqconnect: case F_mqpub: case F_mqsub: case F_mqcheck: case F_mqclose:
       mqttCall(vm, id, a, n, kw, r);
       return;
+    case F_arun: case F_asleep: case F_asleepms: case F_atask: case F_agather: case F_aevent:
+    case F_aqueue: case F_awaitfor: case F_acurrent:
+      asyncioCall(vm, id, a, n, kw, r);
+      return;
+    case F_spack: case F_sunpack: case F_sunpackf: case F_scalc: structCall(vm, id, a, n, r); return;
+    case F_choices: {
+      NEED(1);
+      std::vector<Value> pop, w;
+      if (!toVec(vm, a[0], pop)) return;
+      const Value* wk = n > 1 ? &a[1] : kw.get("weights");
+      const Value* kk = kw.get("k");
+      int k = kk ? asI(*kk) : 1;
+      if (pop.empty()) { lfail(vm, F("IndexError"), F("cannot choose from an empty sequence")); return; }
+      if (wk && wk->t != T_NONE && (!toVec(vm, *wk, w) || w.size() != pop.size())) { VALERR(F("weights must match the population")); return; }
+      float tot = 0;
+      for (auto& x : w) tot += asF(x);
+      std::vector<Value> out;
+      for (int i = 0; i < k && i < 10000; i++) {
+        if (w.empty() || tot <= 0) { out.push_back(pop[random(pop.size())]); continue; }
+        float x = random(0x7FFFFFFF) / 2147483648.0f * tot;
+        size_t j = 0;
+        while (j + 1 < w.size() && (x -= asF(w[j])) >= 0) j++;
+        out.push_back(pop[j]);
+      }
+      r = listFrom(std::move(out));
+      return;
+    }
+    case F_gauss: {
+      float mu = n > 0 ? asF(a[0]) : 0, sg = n > 1 ? asF(a[1]) : 1;
+      float u1 = (random(0x7FFFFFFF) + 1.0f) / 2147483649.0f, u2 = random(0x7FFFFFFF) / 2147483648.0f;
+      r = mkFloat(mu + sg * sqrtf(-2 * logf(u1)) * cosf(6.2831853f * u2));
+      return;
+    }
+    case F_hexlify: {
+      NEED(1);
+      String in = toStr(a[0]), o;
+      String sep = n > 1 ? toStr(a[1]) : String();
+      static const char HX[] = "0123456789abcdef";
+      for (size_t i = 0; i < in.length(); i++) {
+        if (i && sep.length()) o += sep;
+        o += HX[(uint8_t)in[i] >> 4];
+        o += HX[(uint8_t)in[i] & 15];
+      }
+      r = mkStr(o);
+      return;
+    }
+    case F_unhexlify: {
+      NEED(1);
+      String in = toStr(a[0]), o;
+      auto hv = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; };
+      if (in.length() % 2) { lfail(vm, F("binascii.Error"), F("Odd-length string")); return; }
+      for (size_t i = 0; i < in.length(); i += 2) {
+        int h = hv(in[i]), l = hv(in[i + 1]);
+        if (h < 0 || l < 0) { lfail(vm, F("binascii.Error"), F("Non-hexadecimal digit found")); return; }
+        o += (char)(h * 16 + l);
+      }
+      r = mkStr(o);
+      return;
+    }
   }
   TYPEERR(F("not callable"));
+}
+
+// struct: pack/unpack binary data. Byte strings are str here (one char per byte).
+static int structSize(char c) {
+  switch (c) {
+    case 'x': case 'c': case 'b': case 'B': case '?': case 's': return 1;
+    case 'h': case 'H': return 2;
+    case 'i': case 'I': case 'l': case 'L': case 'f': return 4;
+    case 'q': case 'Q': case 'd': return 8;
+  }
+  return -1;
+}
+// walks the format: fn(code, count) for each item; returns the total size or -1
+template <typename F>
+static int structWalk(LpyVM& vm, const String& fmt, bool& big, F fn) {
+  big = false;
+  size_t i = 0;
+  if (i < fmt.length() && strchr("<>!=@", fmt[i])) { big = fmt[i] == '>' || fmt[i] == '!'; i++; }
+  int total = 0;
+  while (i < fmt.length()) {
+    char c = fmt[i];
+    if (c == ' ') { i++; continue; }
+    int cnt = 1;
+    if (isdigit((unsigned char)c)) {
+      cnt = 0;
+      while (i < fmt.length() && isdigit((unsigned char)fmt[i])) cnt = cnt * 10 + (fmt[i++] - '0');
+      if (i >= fmt.length()) break;
+      c = fmt[i];
+    }
+    int sz = structSize(c);
+    if (sz < 0) { lfail(vm, F("struct.error"), String(F("bad char in struct format: ")) + c); return -1; }
+    if (!fn(c, cnt)) return -1;
+    total += sz * cnt;
+    i++;
+  }
+  return total;
+}
+static void structCall(LpyVM& vm, int id, Value* a, int n, Value& r) {
+  if (n < 1 || a[0].t != T_STR) { TYPEERR(F("struct needs a format string")); return; }
+  const String fmt = SSTR(a[0]);
+  bool big;
+  if (id == F_scalc) { int t = structWalk(vm, fmt, big, [](char, int) { return true; }); if (t >= 0) r = mkInt(t); return; }
+  if (id == F_spack) {
+    String out;
+    int ai = 1;
+    auto put = [&](uint64_t v, int sz) {
+      for (int k = 0; k < sz; k++) out += (char)(uint8_t)(big ? v >> (8 * (sz - 1 - k)) : v >> (8 * k));
+    };
+    int t = structWalk(vm, fmt, big, [&](char c, int cnt) {
+      if (c == 'x') { for (int k = 0; k < cnt; k++) out += (char)0; return true; }
+      if (c == 's') {
+        if (ai >= n) { lfail(vm, F("struct.error"), F("not enough arguments")); return false; }
+        String v = toStr(a[ai++]);
+        for (int k = 0; k < cnt; k++) out += k < (int)v.length() ? v[k] : (char)0;
+        return true;
+      }
+      for (int k = 0; k < cnt; k++) {
+        if (ai >= n) { lfail(vm, F("struct.error"), F("not enough arguments")); return false; }
+        Value& v = a[ai++];
+        if (c == 'c') { String sv = toStr(v); out += sv.length() ? sv[0] : (char)0; continue; }
+        if (c == 'f') { float f = asF(v); uint32_t u; memcpy(&u, &f, 4); put(u, 4); continue; }
+        if (c == 'd') { double d = asF(v); uint64_t u; memcpy(&u, &d, 8); put(u, 8); continue; }
+        if (!isNum(v)) { lfail(vm, F("struct.error"), F("required argument is not an integer")); return false; }
+        int64_t x = v.t == T_FLOAT ? (int64_t)v.u.f : (int64_t)v.u.i;
+        if (c == 'B' && (x < 0 || x > 255)) { lfail(vm, F("struct.error"), F("ubyte format requires 0 <= number <= 255")); return false; }
+        if (c == 'b' && (x < -128 || x > 127)) { lfail(vm, F("struct.error"), F("byte format requires -128 <= number <= 127")); return false; }
+        if (c == '?') x = truthy(v);
+        put((uint64_t)x, structSize(c));
+      }
+      return true;
+    });
+    if (t < 0) return;
+    if (ai != n) { lfail(vm, F("struct.error"), String(F("pack expected ")) + String(ai - 1) + F(" items for packing (got ") + String(n - 1) + ")"); return; }
+    r = mkStr(out);
+    return;
+  }
+  // unpack / unpack_from
+  if (n < 2) { TYPEERR(F("unpack needs data")); return; }
+  String data = toStr(a[1]);
+  int pos = id == F_sunpackf && n > 2 ? asI(a[2]) : 0;
+  int need = structWalk(vm, fmt, big, [](char, int) { return true; });
+  if (need < 0) return;
+  if (pos < 0 || (id == F_sunpack ? (int)data.length() != need : (int)data.length() < pos + need)) {
+    lfail(vm, F("struct.error"), String(F("unpack requires a buffer of ")) + String(need) + F(" bytes"));
+    return;
+  }
+  std::vector<Value> res;
+  auto get = [&](int sz) {
+    uint64_t v = 0;
+    for (int k = 0; k < sz; k++) {
+      uint8_t b = (uint8_t)data[pos + k];
+      if (big) v = (v << 8) | b; else v |= (uint64_t)b << (8 * k);
+    }
+    pos += sz;
+    return v;
+  };
+  structWalk(vm, fmt, big, [&](char c, int cnt) {
+    if (c == 'x') { pos += cnt; return true; }
+    if (c == 's') { res.push_back(mkStr(data.substring(pos, pos + cnt))); pos += cnt; return true; }
+    for (int k = 0; k < cnt; k++) {
+      switch (c) {
+        case 'c': res.push_back(mkStr(data.substring(pos, pos + 1))); pos++; break;
+        case '?': res.push_back(mkBool(get(1) != 0)); break;
+        case 'b': res.push_back(mkInt((int8_t)get(1))); break;
+        case 'B': res.push_back(mkInt((uint8_t)get(1))); break;
+        case 'h': res.push_back(mkInt((int16_t)get(2))); break;
+        case 'H': res.push_back(mkInt((uint16_t)get(2))); break;
+        case 'f': { uint32_t u = get(4); float f; memcpy(&f, &u, 4); res.push_back(mkFloat(f)); break; }
+        case 'd': { uint64_t u = get(8); double d; memcpy(&d, &u, 8); res.push_back(mkFloat((float)d)); break; }
+        case 'q': case 'Q': { uint64_t u = get(8); res.push_back(mkInt((int32_t)u)); break; }
+        default: { uint32_t u = get(4); res.push_back(c == 'I' || c == 'L' ? (u > 0x7FFFFFFF ? mkFloat((float)u) : mkInt(u)) : mkInt((int32_t)u)); }
+      }
+    }
+    return true;
+  });
+  r = listFrom(std::move(res), true);
+}
+
+static void asyncioCall(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Value& r) {
+  switch (id) {
+    case F_arun:
+      NEED(1);
+      if (!awaitable(a[0])) { TYPEERR(F("asyncio.run() needs a coroutine")); return; }
+      r = makeTask(vm, a[0]);
+      vm.awaitNow = true;  // the caller waits for it right away
+      return;
+    case F_asleep: case F_asleepms: {
+      AsyncObj* s;
+      r = newAsync(AK_SLEEP, &s);
+      float t = n ? asF(a[0]) : 0;
+      if (t < 0) t = 0;
+      s->ms = id == F_asleep ? (uint32_t)(t * 1000) : (uint32_t)t;
+      s->hasDl = true;
+      if (n > 1) s->result = a[1];
+      return;
+    }
+    case F_atask:
+      NEED(1);
+      if (!awaitable(a[0])) { TYPEERR(F("create_task() needs a coroutine")); return; }
+      r = makeTask(vm, a[0]);
+      return;
+    case F_agather: {
+      AsyncObj* g;
+      r = newAsync(AK_GATHER, &g);
+      for (int i = 0; i < n; i++) {
+        if (!awaitable(a[i])) { TYPEERR(F("gather() needs coroutines or tasks")); return; }
+        g->items.push_back(makeTask(vm, a[i]));
+      }
+      const Value* re = kw.get("return_exceptions");
+      g->flag = re && truthy(*re);
+      return;
+    }
+    case F_aevent: r = newAsync(AK_EVENT); return;
+    case F_aqueue: r = newAsync(AK_QUEUE); return;
+    case F_awaitfor: {
+      NEED(1);
+      if (!awaitable(a[0])) { TYPEERR(F("wait_for() needs a coroutine")); return; }
+      AsyncObj* w;
+      r = newAsync(AK_WAITFOR, &w);
+      w->a1 = makeTask(vm, a[0]);
+      const Value* to = n > 1 ? &a[1] : kw.get("timeout");
+      if (to && to->t != T_NONE) { w->hasDl = true; w->ms = (uint32_t)(asF(*to) * 1000); }
+      return;
+    }
+    case F_acurrent: r = vm.curTask; return;
+  }
+}
+
+static void asyncMethod(LpyVM& vm, Value& o, int m, Value* a, int n, Value& r, bool& handled) {
+  AsyncObj* x = AS(o);
+  handled = true;
+  switch (x->kind) {
+    case AK_EVENT:
+      if (m == M_set) { x->flag = true; return; }
+      if (m == M_clear) { x->flag = false; return; }
+      if (m == M_isset) { r = mkBool(x->flag); return; }
+      if (m == M_wait) { AsyncObj* w; r = newAsync(AK_EVWAIT, &w); w->a1 = o; return; }
+      break;
+    case AK_QUEUE:
+      if (m == M_put || m == M_putnw) {
+        if (n < 1) break;
+        if (x->items.size() >= 200) { lfail(vm, F("QueueFull"), F("queue is full")); return; }
+        x->items.push_back(a[0]);
+        if (m == M_put) r = newAsync(AK_DONE);
+        return;
+      }
+      if (m == M_get) { AsyncObj* w; r = newAsync(AK_QGET, &w); w->a1 = o; return; }
+      if (m == M_getnw) {
+        if (x->items.empty()) { lfail(vm, F("QueueEmpty"), String()); return; }
+        r = x->items.front();
+        x->items.erase(x->items.begin());
+        return;
+      }
+      if (m == M_qsize) { r = mkInt(x->items.size()); return; }
+      if (m == M_empty) { r = mkBool(x->items.empty()); return; }
+      break;
+    case AK_TASK:
+      if (m == M_done) { r = mkBool(x->done); return; }
+      if (m == M_cancelled) { r = mkBool(x->cancelled); return; }
+      if (m == M_cancel) {
+        if (x->done || x->root) { r = mkBool(false); return; }
+        bool self = vm.curTask.t == T_ASYNC && vm.curTask.u.o == o.u.o;
+        taskCancel(x);
+        if (self) lfail(vm, F("CancelledError"), String());
+        r = mkBool(true);
+        return;
+      }
+      if (m == M_result) {
+        if (!x->done) { lfail(vm, F("InvalidStateError"), F("result is not set")); return; }
+        if (x->etype.length()) { lfail(vm, x->etype.c_str(), x->emsg); return; }
+        r = x->result;
+        return;
+      }
+      break;
+  }
+  handled = false;
 }
 
 static Value moduleConst(LpyVM& vm, int c) {
@@ -4137,6 +4514,11 @@ static void callMethod(LpyVM& vm, Value& o, uint16_t nm, Value* a, int n, const 
   int8_t& mc = vm.mcache[nm];
   if (mc == -2) mc = tblFind(T_METHS, vm.names[nm].c_str());
   int m = mc;
+  if (o.t == T_ASYNC) {
+    bool handled;
+    asyncMethod(vm, o, m, a, n, r, handled);
+    if (handled) return;
+  }
   if (o.t == T_LIST && LST(o)->set) {
     ListObj* l = LST(o);
     switch (m) {
@@ -4633,6 +5015,19 @@ static void callUser(LpyVM& vm, const Value& fv, size_t base, size_t a0, int np,
                      const Value* initSelf = nullptr, const Value* defcls = nullptr) {
   int idx = fv.t == T_CLOS ? ((ClosObj*)fv.u.o)->idx : fv.u.i;
   FuncInfo& f = vm.funcs[idx];
+  if (f.coro && !vm.coroStart) {
+    AsyncObj* co = new AsyncObj();
+    Value cv = mkObj(T_ASYNC, co);
+    co->kind = AK_CORO;
+    co->fn = fv;
+    if (defcls) co->defcls = *defcls;
+    for (int i = 0; i < np + nk; i++) co->items.push_back(vm.stack[a0 + i]);
+    for (int k = 0; k < nk; k++) co->kwIds.push_back(ids[k]);
+    vm.stack.resize(base);
+    pushm(vm, std::move(cv));
+    return;
+  }
+  vm.coroStart = false;
   if (vm.frames.size() >= 32) { lfail(vm, F("RecursionError"), F("maximum recursion depth exceeded")); return; }
   size_t npar = f.params.size();
   if ((size_t)np > npar && f.varargs == NO_NAME) {
@@ -4704,7 +5099,7 @@ static int moduleByName(const char* nm) {
   if (m >= 0) return m;
   static const char* const AL[] = {"machine", "gpio", "utime", "time", "ujson", "json", "ure", "re",
                                    "urequests", "requests", "uos", "os", "urandom", "random",
-                                   "ucollections", "collections", "ubinascii", "base64", "usys", "sys",
+                                   "ucollections", "collections", "uasyncio", "asyncio", "ustruct", "struct", "ubinascii", "base64", "usys", "sys",
                                    "binascii", "base64", "ustring", "string",
                                    "umqtt.simple", "mqtt", "umqtt", "mqtt"};
   for (size_t i = 0; i < sizeof(AL) / sizeof(AL[0]); i += 2)
@@ -5050,6 +5445,201 @@ static bool makeIter(LpyVM& vm, const Value& v, Value& out) {
   return true;
 }
 
+// ---- asyncio scheduler
+static void doSleep(LpyVM& vm, float ms);
+static bool awReady(const Value& aw) {
+  AsyncObj* a = AS(aw);
+  switch (a->kind) {
+    case AK_SLEEP: return a->hasDl && (int32_t)(millis() - a->deadline) >= 0;
+    case AK_TASK: return a->done;
+    case AK_GATHER: {
+      bool all = true;
+      for (auto& t : a->items) {
+        AsyncObj* x = AS(t);
+        if (!x->done) all = false;
+        else if (!a->flag && x->etype.length()) return true;  // fail fast
+      }
+      return all;
+    }
+    case AK_EVWAIT: return AS(a->a1)->flag;
+    case AK_QGET: return !AS(a->a1)->items.empty();
+    case AK_WAITFOR: return AS(a->a1)->done || (a->hasDl && (int32_t)(millis() - a->deadline) >= 0);
+    case AK_DONE: return true;
+  }
+  return true;
+}
+// the awaitable on top of the stack is ready: replace it by its result (or raise)
+static void awFinish(LpyVM& vm) {
+  Value aw = pop(vm);
+  AsyncObj* a = AS(aw);
+  Value r;
+  switch (a->kind) {
+    case AK_SLEEP: case AK_DONE: r = a->result; break;
+    case AK_EVWAIT: r = mkBool(true); break;
+    case AK_QGET: {
+      std::vector<Value>& q = AS(a->a1)->items;
+      if (!q.empty()) { r = q.front(); q.erase(q.begin()); }
+      break;
+    }
+    case AK_WAITFOR:
+      if (!AS(a->a1)->done) {
+        taskCancel(AS(a->a1));
+        lfail(vm, F("TimeoutError"), String());
+        push(vm, Value());
+        return;
+      }
+      aw = a->a1;
+      a = AS(aw);
+      [[fallthrough]];  // like awaiting the task
+    case AK_TASK:
+      if (a->etype.length()) { lfail(vm, a->etype.c_str(), a->emsg); push(vm, Value()); return; }
+      r = a->result;
+      break;
+    case AK_GATHER: {
+      std::vector<Value> res;
+      for (auto& t : a->items) {
+        AsyncObj* x = AS(t);
+        if (x->etype.length()) {
+          if (!a->flag) { lfail(vm, x->etype.c_str(), x->emsg); push(vm, Value()); return; }
+          res.push_back(mkStr(x->etype + (x->emsg.length() ? ": " + x->emsg : String())));
+        } else res.push_back(x->result);
+      }
+      r = listFrom(std::move(res));
+      break;
+    }
+  }
+  pushm(vm, std::move(r));
+}
+static void saveCtx(LpyVM& vm, AsyncObj* t) {
+  t->frames = std::move(vm.frames);
+  vm.frames.clear();
+  t->stack.assign(vm.stack.begin(), vm.stack.end());
+  vm.stack.clear();
+  t->handlers = std::move(vm.handlers);
+  vm.handlers.clear();
+  t->pc = vm.pc;
+}
+static void loadCtx(LpyVM& vm, AsyncObj* t) {
+  vm.frames = std::move(t->frames);
+  t->frames.clear();
+  vm.stack.clear();
+  for (auto& v : t->stack) vm.stack.push_back(v);
+  t->stack.clear();
+  t->stack.shrink_to_fit();
+  vm.handlers = std::move(t->handlers);
+  t->handlers.clear();
+  vm.pc = t->pc;
+}
+static void startCoro(LpyVM& vm, const Value& cv) {
+  AsyncObj* c = AS(cv);
+  size_t base = vm.stack.size();
+  push(vm, c->fn);
+  for (auto& v : c->items) push(vm, v);
+  int nk = c->kwIds.size();
+  vm.coroStart = true;
+  callUser(vm, c->fn, base, base + 1, c->items.size() - nk, nk, c->kwIds.data(), nullptr,
+           c->defcls.t == T_CLASS ? &c->defcls : nullptr);
+  vm.coroStart = false;
+}
+static bool taskReady(AsyncObj* t) {
+  if (t->done) return false;
+  if (!t->started || !t->blocked) return true;
+  return !t->stack.empty() && awReady(t->stack.back());
+}
+static void resumeTask(LpyVM& vm, const Value& tv) {
+  AsyncObj* t = AS(tv);
+  vm.curTask = tv;
+  if (!t->started) {
+    t->started = true;
+    vm.frames.clear(); vm.stack.clear(); vm.handlers.clear();
+    Value aw = t->a1;
+    t->a1 = Value();
+    if (AS(aw)->kind == AK_CORO) {
+      vm.pc = vm.taskEndPc;
+      startCoro(vm, aw);
+    } else {
+      push(vm, aw);
+      vm.pc = vm.awaitPc;
+    }
+    return;
+  }
+  loadCtx(vm, t);
+  if (t->blocked) { t->blocked = false; awFinish(vm); }
+}
+// the current task waits or ended: run the next one that can go on
+static void schedule(LpyVM& vm) {
+  if (vm.nest) { lfail(vm, F("RuntimeError"), F("await inside a callback (sorted key, __str__ ...)")); return; }
+  int cur = -1;
+  if (vm.curTask.t == T_ASYNC) {
+    AsyncObj* c = AS(vm.curTask);
+    if (c->done) { vm.frames.clear(); vm.stack.clear(); vm.handlers.clear(); }
+    else saveCtx(vm, c);
+    for (size_t i = 0; i < vm.tasks.size(); i++) if (vm.tasks[i].u.o == vm.curTask.u.o) cur = i;
+  }
+  vm.curTask = Value();
+  size_t n = vm.tasks.size();
+  bool timed = false;
+  uint32_t wait = 1000, now = millis();
+  for (size_t k = 1; k <= n; k++) {
+    Value tv = vm.tasks[(cur + k) % n];
+    AsyncObj* t = AS(tv);
+    if (taskReady(t)) { resumeTask(vm, tv); return; }
+    if (t->done || !t->blocked || t->stack.empty()) continue;
+    AsyncObj* w = AS(t->stack.back());
+    if ((w->kind == AK_SLEEP || w->kind == AK_WAITFOR) && w->hasDl) {
+      int32_t d = (int32_t)(w->deadline - now);
+      timed = true;
+      if (d < (int32_t)wait) wait = d < 0 ? 0 : d;
+    }
+  }
+  if (!timed) {  // everyone waits for an event or a queue that nobody can feed
+    for (auto& tv : vm.tasks)
+      if (AS(tv)->root && !AS(tv)->done) {
+        vm.curTask = tv;
+        loadCtx(vm, AS(tv));
+        AS(tv)->blocked = false;
+        pop(vm);
+        push(vm, Value());
+        lfail(vm, F("RuntimeError"), F("deadlock: every asyncio task is waiting"));
+        return;
+      }
+    lfail(vm, F("RuntimeError"), F("deadlock: every asyncio task is waiting"));
+    return;
+  }
+  vm.pc = vm.schedPc;  // idle until the first timer
+  doSleep(vm, wait > 50 ? 50 : wait);
+}
+// await: the awaitable is on top of the stack
+static void doAwait(LpyVM& vm) {
+  Value aw = vm.stack.back();
+  if (!awaitable(aw)) {
+    TYPEERR(String(F("object ")) + typeName(aw) + F(" can't be used in 'await' expression"));
+    return;
+  }
+  AsyncObj* a = AS(aw);
+  if (a->kind == AK_CORO) {
+    if (a->done) { lfail(vm, F("RuntimeError"), F("cannot reuse already awaited coroutine")); return; }
+    a->done = true;
+    vm.stack.pop_back();
+    startCoro(vm, aw);
+    return;
+  }
+  if ((a->kind == AK_SLEEP || a->kind == AK_WAITFOR) && a->hasDl && !a->deadline) {
+    a->deadline = millis() + a->ms;
+    if (!a->deadline) a->deadline = 1;
+  }
+  if (a->kind != AK_SLEEP && awReady(aw)) { awFinish(vm); return; }  // sleep always lets others run
+  if (vm.curTask.t != T_ASYNC) {  // the main program becomes a task
+    AsyncObj* root;
+    Value rv = newAsync(AK_TASK, &root);
+    root->root = root->started = true;
+    vm.tasks.insert(vm.tasks.begin(), rv);
+    vm.curTask = rv;
+  }
+  AS(vm.curTask)->blocked = true;
+  schedule(vm);
+}
+
 // jump to the innermost except: handler, or report the error
 static bool unwind(LpyVM& vm) {
   if (vm.handlers.empty()) return false;
@@ -5281,6 +5871,7 @@ static int run(LpyVM& vm, Proc* p, uint32_t sliceMs, int stopDepth) {
         for (int k = 0; k < nk && k < 24; k++) ids[k] = code[vm.pc + 2 * k] | (code[vm.pc + 2 * k + 1] << 8);
         vm.pc += 2 * nk;
         invoke(vm, vm.stack.size() - np - nk - 1, np, nk, ids, nm);
+        if (vm.awaitNow) { vm.awaitNow = false; if (!vm.err) doAwait(vm); }
         break;
       }
       case O_CALLX: case O_CALLXM: {
@@ -5342,6 +5933,17 @@ static int run(LpyVM& vm, Proc* p, uint32_t sliceMs, int stopDepth) {
         else LST(g)->v.push_back(std::move(v));
         break;
       }
+      case O_AWAIT: doAwait(vm); break;
+      case O_TASKEND: {
+        Value r = pop(vm);
+        if (vm.curTask.t == T_ASYNC) {
+          AsyncObj* c = AS(vm.curTask);
+          if (!c->done) { c->done = true; c->result = r; }
+        }
+        schedule(vm);
+        break;
+      }
+      case O_ASCHED: schedule(vm); break;
       case O_MAKEFUNC: pushm(vm, mkTag(T_FUNC, rd16(vm))); break;
       case O_MAKECLOS: {
         ClosObj* c = new ClosObj();
@@ -5455,8 +6057,19 @@ static int run(LpyVM& vm, Proc* p, uint32_t sliceMs, int stopDepth) {
     // something special happened
     if (vm.err) {
       if (stopDepth >= 0 && (vm.handlers.empty() || vm.handlers.back().frames <= stopDepth)) return RUN_NESTED_FAIL;
-      if (unwind(vm)) { vm.signal = false; continue; }
-      return traceback(vm);
+      bool handled = false;
+      for (int guard = 0; guard < 64 && vm.err; guard++) {
+        if (unwind(vm)) { handled = true; break; }
+        // an asyncio task failed: remember the error for whoever awaits it, run the others
+        if (vm.curTask.t != T_ASYNC || AS(vm.curTask)->root || vm.nest) break;
+        AsyncObj* c = AS(vm.curTask);
+        if (!c->done) { c->done = true; c->etype = vm.etype; c->emsg = vm.emsg; }
+        vm.err = false;
+        schedule(vm);
+        handled = !vm.err;
+      }
+      if (vm.err) return traceback(vm);
+      if (handled && !vm.yieldReq) { vm.signal = false; continue; }
     }
     vm.signal = false;
     if (vm.exitReq) { if (stopDepth >= 0) { vm.signal = true; return RUN_NESTED_FAIL; } return vm.exitCode; }

@@ -81,7 +81,7 @@ button{background:#21262d;color:#c9d1d9;border:1px solid #30363d;border-radius:6
 #line{display:flex;border-top:1px solid #30363d}#line input{flex:1;background:#0d1117;color:#c9d1d9;border:0;padding:8px 10px;font:inherit;outline:none}
 </style></head><body>
 <div id=bar><b>liftcate</b><button onclick="k('\x03')">Ctrl-C</button><button onclick="k('\x1a')">Ctrl-Z</button>
-<button onclick="k('\t')">Tab</button><button onclick="k('\x1b[A')">&uarr;</button><a href=/files target=_blank>Files</a></div>
+<button onclick="k('\t')">Tab</button><button onclick="k('\x1b[A')">&uarr;</button><a href=/files target=_blank>Files</a><a href=/edit target=_blank>Editor</a></div>
 <div id=t tabindex=0></div>
 <div id=line><input id=in placeholder="type a command and press Enter (or click the terminal and type directly)" autocomplete=off autocapitalize=off></div>
 <script>
@@ -146,7 +146,7 @@ function load(){var parts=cur.split('/').filter(Boolean),h='<a href="#/" onclick
   var t=cur!='/'?'<tr><td><a href="#" onclick="go(\''+E(cur.replace(/\/[^\/]*$/,'')||'/')+'\');return false">..</a></td><td></td><td></td></tr>':'';
   l.forEach(function(e){var p=J(cur)+'/'+e.n,q=encodeURIComponent(p);
    t+='<tr><td>'+(e.d?'<a class=d href="#" onclick="go(\''+E(p)+'\');return false">'+E(e.n)+'/</a>':'<a href="#" onclick="pv(\''+E(p)+'\');return false">'+E(e.n)+'</a>')+
-   '</td><td class=s>'+(e.d?'':sz(e.s))+'</td><td class=s>'+(!e.d&&p.indexOf('/var/www/')==0?'<a target=_blank href="'+E(encodeURI(p.slice(8)))+'">open</a> ':'')+(e.d?'':'<a href="/api/dl?a=1&p='+q+'">download</a> ')+
+   '</td><td class=s>'+(e.d?'':sz(e.s))+'</td><td class=s>'+(!e.d&&p.indexOf('/var/www/')==0?'<a target=_blank href="'+E(encodeURI(p.slice(8)))+'">open</a> ':'')+(e.d?'':'<a href="/api/dl?a=1&p='+q+'">download</a> ')+(!e.d&&!/\.(png|jpe?g|gif|webp|bmp|ico|avif|mp3|wav|ogg|oga|m4a|aac|flac|mp4|webm|pdf|zip|gz|bin|wasm|woff2?|ttf|otf|tar)$/i.test(e.n)?'<a target=_blank href="/edit#'+E(p)+'">edit</a> ':'')+
    '<a href="#" onclick="rm(\''+E(p)+'\');return false">delete</a></td></tr>'});
   document.getElementById('ls').innerHTML=t||'<tr><td>(empty)</td></tr>'})}
 function pv(p){var u='/api/dl?p='+encodeURIComponent(p),x=p.toLowerCase(),d=document.getElementById('pv');
@@ -165,6 +165,109 @@ function up(){var fs=document.getElementById('f').files,i=0;if(!fs.length)return
 function rm(p){if(confirm('Delete '+p+'?'))fetch('/api/rm?p='+encodeURIComponent(p),{method:'POST'}).then(function(r){return r.text()}).then(function(t){msg(t);load()})}
 function mk(){var n=prompt('Folder name');if(n)fetch('/api/mkdir?p='+encodeURIComponent(J(cur)+'/'+n),{method:'POST'}).then(load)}
 load();
+</script></body></html>)HTML";
+
+static const char EDIT_PAGE[] PROGMEM = R"HTML(<!doctype html><html><head><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1"><title>liftcate editor</title>
+<style>
+body{margin:0;background:#0d1117;color:#c9d1d9;font:14px system-ui,sans-serif;display:flex;flex-direction:column;height:100vh}
+#bar{display:flex;gap:6px;align-items:center;padding:6px 8px;background:#161b22;border-bottom:1px solid #30363d;flex-wrap:wrap}
+#bar b{color:#7ee787}#bar a{color:#58a6ff;font-size:13px}#st{color:#8b949e;font-size:13px;margin-left:auto}
+#p{flex:1;min-width:12em;max-width:30em;background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:4px 8px;font:13px ui-monospace,Menlo,Consolas,monospace}
+button{background:#21262d;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:4px 10px;font:inherit;cursor:pointer}
+button.g{background:#238636;border-color:#2ea043;color:#fff}button:disabled{opacity:.45;cursor:default}
+#main{flex:1;display:flex;min-height:0;position:relative;overflow:hidden}
+#gut,#hl,#ed{font:14px/1.45 ui-monospace,Menlo,Consolas,monospace;tab-size:4;margin:0;padding:8px 0}
+#gut{width:3.2em;text-align:right;color:#484f58;padding-right:8px;background:#0d1117;border-right:1px solid #21262d;user-select:none;overflow:hidden;white-space:pre}
+#area{flex:1;position:relative;min-width:0}
+#hl,#ed{position:absolute;inset:0;white-space:pre;overflow:auto;padding-left:10px;box-sizing:border-box;border:0}
+#hl{pointer-events:none;color:#c9d1d9}
+#ed{background:transparent;color:transparent;caret-color:#f0f6fc;resize:none;outline:none}
+#ed::selection{background:#264f78;color:transparent}
+.k{color:#ff7b72}.s{color:#a5d6ff}.c{color:#8b949e;font-style:italic}.n{color:#79c0ff}.f{color:#d2a8ff}.b{color:#ffa657}.t{color:#7ee787}.h{color:#79c0ff;font-weight:bold}
+#out{height:32%;display:flex;flex-direction:column;border-top:1px solid #30363d;background:#010409}
+#oh{display:flex;gap:6px;align-items:center;padding:3px 8px;background:#161b22;font-size:12px;color:#8b949e}#oh span{margin-right:auto}
+#o{flex:1;overflow:auto;margin:0;padding:6px 10px;font:13px/1.35 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-all}
+#oi{background:#010409;color:#c9d1d9;border:0;border-top:1px solid #21262d;padding:6px 10px;font:13px ui-monospace,Menlo,Consolas,monospace;outline:none}
+</style></head><body>
+<div id=bar><b>liftcate</b><input id=p list=dl spellcheck=false placeholder="/root/hello.py"><datalist id=dl></datalist>
+<button onclick=openF()>Open</button><button onclick=save()>Save</button><button class=g id=rb onclick=run()>&#9654; Run</button><button onclick=stop()>Stop</button>
+<a href=/term target=_blank>Terminal</a><a href=/files target=_blank>Files</a><span id=st></span></div>
+<div id=main><div id=gut>1</div><div id=area><pre id=hl></pre><textarea id=ed spellcheck=false autocapitalize=off autocomplete=off wrap=off></textarea></div></div>
+<div id=out><div id=oh><span>Output (Ctrl-S save, Ctrl-Enter run)</span><button onclick="o.textContent='';ob=''">Clear</button></div>
+<pre id=o></pre><input id=oi placeholder="input for the running program, Enter sends" autocomplete=off></div>
+<script>
+var $=function(i){return document.getElementById(i)},ed=$('ed'),hl=$('hl'),gut=$('gut'),P=$('p'),o=$('o'),st=$('st'),cur='',dirty=0,sid=0,tok=0,q='',busy=0,ob='',lastDir='';
+function E(s){return s.replace(/[&<>]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;'}[c]})}
+function W(s){var o={};s.split(' ').forEach(function(w){o[w]=1});return o}
+var PYB=W('print len range int str float list dict set tuple bool open input abs min max sum sorted reversed enumerate zip map filter isinstance type super round hex chr ord repr iter next any all getattr setattr hasattr divmod pow id hash format Exception ValueError KeyError TypeError IndexError OSError StopIteration');
+var LG={
+py:{re:/(#.*)|("""[\s\S]*?(?:"""|$)|'''[\s\S]*?(?:'''|$)|[rbfRBF]?"(?:\\.|[^"\\\n])*"?|[rbfRBF]?'(?:\\.|[^'\\\n])*'?)|(\b(?:0x[\da-fA-F]+|\d+\.?\d*(?:e[+-]?\d+)?)\b)|([A-Za-z_]\w*)|(@\w+)/g,c:'csnwf',
+ k:W('False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield self'),b:PYB},
+sh:{re:/(#.*)|("(?:\\.|[^"\\])*"?|'[^']*'?)|(\b\d+\b)|([A-Za-z_][\w.-]*)|(\$\{?\w+\}?|\$[?#@*0-9])/g,c:'csnwb',
+ k:W('if then else elif fi for while until do done case esac in function return exit break continue local export'),b:W('echo cd ls cat cp mv rm mkdir test read printf python sleep grep wc head tail sort kill')},
+js:{re:/(\/\/.*|\/\*[\s\S]*?(?:\*\/|$))|("(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?|`(?:\\.|[^`\\])*`?)|(\b(?:0x[\da-fA-F]+|\d+\.?\d*)\b)|([A-Za-z_$][\w$-]*)|(#[\w-]+|@[\w-]+)/g,c:'csnwb',
+ k:W('var let const function return if else for while do break continue new this typeof instanceof try catch finally throw class extends import export from of in null undefined true false async await switch case default delete void yield'),b:W('console document window Math JSON Object Array String Number Promise fetch setTimeout')},
+bas:{re:/((?:\bREM\b|').*)|("[^"\n]*"?)|(\b\d+\.?\d*\b)|([A-Za-z_]\w*\$?)/gi,c:'csnw',ci:1,
+ k:W('PRINT INPUT LET IF THEN ELSE END GOTO GOSUB RETURN FOR TO STEP NEXT DIM WHILE WEND AND OR NOT MOD DATA READ RESTORE STOP CLS RUN LIST SLEEP'),b:W('ABS INT RND SQR SIN COS TAN LEN LEFT$ RIGHT$ MID$ STR$ VAL CHR$ ASC TIMER')},
+html:{re:/(<!--[\s\S]*?(?:-->|$))|("[^"]*"?|'[^']*'?)|(&#?\w+;)|(<\/?[\w-]+|\/?>)|([\w:-]+(?==))/g,c:'csnkb'},
+md:{re:/(^#{1,6} .*$)|(```[\s\S]*?(?:```|$)|`[^`\n]*`?)|(\*\*[^*\n]+\*\*|__[^_\n]+__)|(\[[^\]\n]*\]\([^)\n]*\))|(^\s*(?:[-*+]|\d+\.) )/gm,c:'hsbfk'},
+cfg:{re:/(#.*|;.*)|("[^"\n]*"?)|(\b\d+\.?\d*\b)|(^\s*\[[^\]\n]*\])|(^\s*[\w.-]+(?=\s*[=:]))/gm,c:'csnkb'}};
+LG.css=LG.js;LG.json=LG.js;LG.c=LG.js;LG.h=LG.js;LG.cpp=LG.js;LG.ino=LG.js;LG.htm=LG.html;LG.svg=LG.html;LG.xml=LG.html;LG.markdown=LG.md;LG.conf=LG.cfg;LG.ini=LG.cfg;LG.txt=null;
+function lang(){var m=/\.(\w+)$/.exec(cur.toLowerCase());if(!m)return cur.indexOf('/etc/')==0?LG.cfg:null;var l=LG[m[1]];return l===undefined?null:l}
+function hili(s,L){if(!L)return E(s);var re=L.re,r='',i=0,m;re.lastIndex=0;
+ while((m=re.exec(s))){if(!m[0].length){re.lastIndex++;continue}r+=E(s.slice(i,m.index));var c='';
+  for(var g=1;g<m.length;g++)if(m[g]!==undefined){c=L.c[g-1];break}
+  if(c=='w'){var w=L.ci?m[0].toUpperCase():m[0];c=L.k[w]?'k':L.b&&L.b[w]?'b':s[re.lastIndex]=='('?'f':''}
+  r+=c?'<span class='+c+'>'+E(m[0])+'</span>':E(m[0]);i=re.lastIndex}
+ return r+E(s.slice(i))}
+var raf=0;function paint(){raf=0;var s=ed.value;hl.innerHTML=hili(s,lang())+'\n ';var n=s.split('\n').length,g='';for(var i=1;i<=n;i++)g+=i+'\n';gut.textContent=g;sync()}
+function rp(){if(!raf)raf=requestAnimationFrame(paint)}
+function sync(){hl.scrollTop=ed.scrollTop;hl.scrollLeft=ed.scrollLeft;gut.scrollTop=ed.scrollTop}
+function setD(d){dirty=d;document.title=(d?'* ':'')+(cur.split('/').pop()||'editor')+' - liftcate'}
+function runCmd(){var x=cur.toLowerCase();return /\.py$/.test(x)?'python ':/\.sh$/.test(x)?'sh ':/\.bas$/.test(x)?'basic ':''}
+function upd(){$('rb').disabled=!runCmd()&&cur.indexOf('/var/www/')!=0}
+function openF(){var p=P.value.trim();if(!p)return;if(p[0]!='/')p='/root/'+p;if(dirty&&!confirm('Discard unsaved changes?'))return;
+ fetch('/api/dl?p='+encodeURIComponent(p),{cache:'no-store'}).then(function(r){
+  if(r.status==404)return'\0';if(r.status!=200)throw r.status==403?'permission denied':'error '+r.status;return r.text()}).then(function(t){
+  cur=p;P.value=p;location.hash=p;var nw=t=='\0';ed.value=nw?'':t;setD(0);paint();upd();st.textContent=nw?'new file':'opened ('+t.length+' bytes)';ed.focus()})
+ .catch(function(e){st.textContent=''+e})}
+function save(cb){var p=P.value.trim();if(!p)return;if(p[0]!='/')p='/root/'+p;cur=p;P.value=p;location.hash=p;upd();
+ var b=ed.value;if(b.length>16000){st.textContent='file too big for the web editor (16 KB max)';return}
+ st.textContent='saving...';fetch('/api/save?p='+encodeURIComponent(p),{method:'POST',body:b,headers:{'Content-Type':'text/plain'}})
+ .then(function(r){return r.text()}).then(function(t){if(t=='ok'){setD(0);st.textContent='saved '+new Date().toLocaleTimeString();paint();if(cb)cb()}else st.textContent=t})
+ .catch(function(){st.textContent='save failed'})}
+var cr=0;function feed(s){s=s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g,'');
+ for(var i=0;i<s.length;i++){var c=s[i];if(c=='\r'){cr=1;continue}if(cr&&c!='\n')ob=ob.slice(0,ob.lastIndexOf('\n')+1);cr=0;
+  if(c=='\b')ob=ob.slice(0,-1);else if(c!='\x07'&&c!='\x7f')ob+=c}
+ if(ob.length>60000)ob=ob.slice(-40000);o.textContent=ob;o.scrollTop=o.scrollHeight}
+function k(s){q+=s;if(sid&&!busy)poll()}
+function poll(){busy=1;var b=q;q='';fetch('/api/term?s='+sid+'&t='+tok,{method:'POST',body:b,headers:{'Content-Type':'text/plain'}}).then(function(r){
+  if(r.status!=200){sid=0;feed('\n[session closed]\n');throw 0}return r.text()})
+ .then(function(t){if(t)feed(t);busy=0;setTimeout(function(){if(!busy&&sid)poll()},q?0:(t?60:250))}).catch(function(){busy=0})}
+function sess(cb){if(sid){cb();return}fetch('/api/term/new',{method:'POST'}).then(function(r){return r.text()}).then(function(s){
+ var p=s.split(' ');if(p.length<2){feed(s);return}sid=p[0];tok=p[1];poll();cb()})}
+function run(){if(cur.indexOf('/var/www/')==0&&!runCmd()){save(function(){window.open(cur.slice(8),'_blank')});return}
+ var c=runCmd();if(!c)return;save(function(){sess(function(){ob='';feed('');k(c+cur+'\r');$('oi').focus()})})}
+function stop(){if(sid)k('\x03')}
+function ins(t){ed.focus();if(!document.execCommand('insertText',false,t))ed.setRangeText(t,ed.selectionStart,ed.selectionEnd,'end');setD(1);rp()}
+ed.addEventListener('input',function(){setD(1);rp()});ed.addEventListener('scroll',sync);
+ed.addEventListener('keydown',function(e){
+ if((e.ctrlKey||e.metaKey)&&e.key=='s'){e.preventDefault();save();return}
+ if((e.ctrlKey||e.metaKey)&&e.key=='Enter'||e.key=='F5'){e.preventDefault();run();return}
+ if(e.key=='Tab'){e.preventDefault();var a=ed.selectionStart,z=ed.selectionEnd,v=ed.value;
+  if(a==z&&!e.shiftKey){ins('    ');return}
+  var ls=v.lastIndexOf('\n',a-1)+1,blk=v.slice(ls,z),nb=e.shiftKey?blk.replace(/^ {1,4}/gm,''):blk.replace(/^/gm,'    ');
+  ed.setSelectionRange(ls,z);ins(nb);ed.setSelectionRange(ls,ls+nb.length);return}
+ if(e.key=='Enter'){var v=ed.value,a=ed.selectionStart,ls=v.lastIndexOf('\n',a-1)+1,line=v.slice(ls,a),ind=/^[ \t]*/.exec(line)[0];
+  if(/[:{\[(]\s*$/.test(line))ind+='    ';e.preventDefault();ins('\n'+ind)}});
+$('oi').addEventListener('keydown',function(e){if(e.key=='Enter'){sess(function(){k($('oi').value+'\r');$('oi').value=''})}});
+P.addEventListener('keydown',function(e){if(e.key=='Enter')openF()});
+P.addEventListener('input',function(){var v=P.value,d=v.slice(0,v.lastIndexOf('/')+1)||'/';if(d==lastDir)return;lastDir=d;
+ fetch('/api/ls?p='+encodeURIComponent(d.length>1?d.slice(0,-1):d)).then(function(r){return r.json()}).then(function(l){
+  $('dl').innerHTML=l.map(function(x){return'<option value="'+E(d+x.n+(x.d?'/':''))+'">'}).join('')}).catch(function(){})});
+window.addEventListener('beforeunload',function(e){if(dirty){e.preventDefault();e.returnValue=''}});
+P.value=decodeURIComponent(location.hash.slice(1))||'/root/hello.py';openF();
 </script></body></html>)HTML";
 
 static ESP8266WebServer* W = nullptr;
@@ -260,6 +363,24 @@ void webSetupApps(ESP8266WebServer& w) {
     W->send_P(200, PSTR("application/javascript"), MD_JS);
   });
   w.on(F("/files"), HTTP_GET, []() { if (webAuth(true)) W->send_P(200, "text/html", FILES_PAGE); });
+  w.on(F("/edit"), HTTP_GET, []() { if (webAuth(false)) W->send_P(200, "text/html", EDIT_PAGE); });
+  w.on(F("/api/save"), HTTP_POST, []() {
+    if (!webAuth(false)) return;
+    String p = W->arg("p");
+    if (!safePath(p) || fsIsDir(p)) { W->send(400, "text/plain", F("bad path")); return; }
+    if (!permCanWrite(webUser, p)) { W->send(403, "text/plain", F("permission denied")); return; }
+    const String& body = W->arg("plain");
+    int slash = p.lastIndexOf('/');
+    if (slash > 0) fsMkdirs(p.substring(0, slash));
+    bool isNew = !LittleFS.exists(p);
+    File f = LittleFS.open(p, "w");
+    if (!f) { W->send(500, "text/plain", F("cannot write (disk full?)")); return; }
+    size_t n = f.write((const uint8_t*)body.c_str(), body.length());
+    f.close();
+    if (n != body.length()) { W->send(500, "text/plain", F("disk full")); return; }
+    if (isNew) permCreated(webUser, p);
+    W->send(200, "text/plain", F("ok"));
+  });
 
   // ---- terminal
   w.on(F("/api/term/new"), HTTP_POST, []() {
@@ -282,7 +403,7 @@ void webSetupApps(ESP8266WebServer& w) {
 
   // ---- files (root only)
   w.on(F("/api/ls"), HTTP_GET, []() {
-    if (!webAuth(true)) return;
+    if (!webAuth(false)) return;
     String p = W->arg("p");
     if (!safePath(p) || !fsIsDir(p)) { W->send(404, "application/json", "[]"); return; }
     if (!permCanRead(webUser, p)) { W->send(403, "application/json", "[]"); return; }
@@ -305,7 +426,7 @@ void webSetupApps(ESP8266WebServer& w) {
     W->send(200, "application/json", o);
   });
   w.on(F("/api/dl"), HTTP_GET, []() {
-    if (!webAuth(true)) return;
+    if (!webAuth(false)) return;
     String p = W->arg("p");
     if (!safePath(p) || !LittleFS.exists(p) || fsIsDir(p)) { W->send(404, "text/plain", F("not found\n")); return; }
     if (!permCanRead(webUser, p)) { W->send(403, "text/plain", F("permission denied\n")); return; }

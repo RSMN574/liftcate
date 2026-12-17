@@ -81,6 +81,21 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 
 ---
 
+## 0.6.0 "canopy" 新功能
+
+- **網頁版程式編輯器**：瀏覽器開 `http://板子IP/edit`，有語法顏色、行號、自動縮排，Ctrl-S 存檔、Ctrl-Enter 直接執行，輸出和 `input()` 就在下方。`.py`、`.sh`、`.bas` 都能跑。
+
+  ![網頁編輯器](docs/img/web-editor.png)
+
+- **BASIC 直譯器**：`basic` 進入互動模式（`LIST`、`RUN`、`SAVE "名稱"`、`LOAD`、`BYE`），或 `basic game.bas` 直接跑。有 `INPUT`、`GOSUB`、`FOR/WHILE`、`DATA/READ`、`DIM`，以及 `LED`、`DWRITE`、`DREAD`、`AREAD` 控制腳位。
+- **git 精簡版**：`git clone 擁有者/repo [-p 子資料夾]`、`git pull`、`git status`、`git log`，從 GitHub 拉檔案。自己改過的檔案會保留，`git pull -f` 才會蓋掉。不支援 push 和歷史紀錄。
+- **Python 新模組**：`async def`／`await` 與 `asyncio`（`run`、`sleep`、`create_task`、`gather`、`wait_for`、`Event`、`Queue`），`struct`，`random.choices`／`gauss`，`binascii.hexlify`；`/lib` 內建 `heapq`、`bisect`、`functools`、`itertools`。
+- **shelve（取代 swap 的做法）**：ESP8266 沒有 MMU，無法像 Linux 那樣把記憶體換到 flash。改用 `shelve.open('/root/data.db')`，資料存在 flash，RAM 只放索引（每個 key 8 bytes）。
+- **權限**：`chmod`、`chown`、`chgrp`、`groups`、`groupadd`、`usermod -aG`，shell、SSH、FTP、網頁和 Python 都會檢查。
+- **備份與還原**：`backup` 把 `/etc /root /home /lib` 打包成一個 tar 檔，`restore 檔案` 還原；另有 `tar cf/tf/xf`。
+- **看門狗**：當機原因和堆疊會存進 RTC 記憶體，重開後寫到 `/var/log/crash.log`（`crashlog` 查看）；記憶體長時間太低時自動乾淨重開，所有服務會重新啟動（`watchdog` 查看狀態）。
+- **top 與 meminfo**：`top` 即時更新，顯示每個行程用的記憶體；`meminfo` 看各服務佔多少。`service ftpd disable` 可以讓服務開機不啟動。
+
 ## 0.5.0 "forest" 新功能
 
 - **VNC 圖形桌面**：任何 VNC Viewer 連 `板子IP:5900` 就能看到桌面，有圖示、工作列、時鐘，以及可以拖曳的終端機、系統監視器、檔案、關於視窗。
@@ -133,10 +148,10 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 
 | Flash | 板子 | 韌體檔 | 檔案系統 | 內容 |
 |---|---|---|---|---|
-| **4 MB** | NodeMCU、Wemos D1 mini、大部分 ESP-12E/F | `firmware/liftcate-0.5.1-nodemcu-4M.bin` | 2 MB | 全部功能 |
-| **16 MB** | Wemos D1 mini Pro | `firmware/liftcate-0.5.1-d1minipro-16M.bin` | 14 MB | 全部功能 |
-| **2 MB** | ESP-WROOM-02、部分 ESP-12 模組 | `firmware/liftcate-0.5.1-generic-2M.bin` | 256 KB | 全部功能（DOUT 模式） |
-| **1 MB** | ESP-01 / ESP-01S、Sonoff 等 | `firmware/liftcate-0.5.1-lite-1M.bin` | 64 KB | 沒有 HTTPS／`ai`／mDNS（DOUT 模式） |
+| **4 MB** | NodeMCU、Wemos D1 mini、大部分 ESP-12E/F | `firmware/liftcate-0.6.0-nodemcu-4M.bin` | 2 MB | 全部功能 |
+| **16 MB** | Wemos D1 mini Pro | `firmware/liftcate-0.6.0-d1minipro-16M.bin` | 14 MB | 全部功能 |
+| **2 MB** | ESP-WROOM-02、部分 ESP-12 模組 | `firmware/liftcate-0.6.0-generic-2M.bin` | 256 KB | 沒有 VNC 和 FTP，OTA 更新才放得下（DOUT 模式） |
+| **1 MB** | ESP-01 / ESP-01S、Sonoff 等 | `firmware/liftcate-0.6.0-lite-1M.bin` | 64 KB | 沒有 HTTPS／`ai`／mDNS（DOUT 模式） |
 
 - 不知道板子的 flash 多大？執行 `python -m esptool --port COM3 flash_id`，看 "Detected flash size"。
 - 1 MB 精簡版因為空間不夠放兩份韌體，**不能用 OTA 更新**，只能接線燒錄。
@@ -147,7 +162,7 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 
 ```powershell
 pip install esptool
-python -m esptool --port COM3 write_flash 0x0 firmware\liftcate-0.5.1-nodemcu-4M.bin
+python -m esptool --port COM3 write_flash 0x0 firmware\liftcate-0.6.0-nodemcu-4M.bin
 ```
 
 - `COM3` 換成你的序列埠，可以在「裝置管理員 → 連接埠 (COM 和 LPT)」查到。找不到的話，先裝 CH340 或 CP2102 驅動。
@@ -163,7 +178,7 @@ python -m esptool --port COM3 write_flash 0x0 firmware\liftcate-0.5.1-nodemcu-4M
 4. 選擇開發板與設定：
    - 4 MB 板子：開發板選 **NodeMCU 1.0**，Flash Size 選 **4MB (FS:2MB OTA:~1019KB)**，lwIP Variant 選 **v2 Lower Memory (no features)**。
    - 16 MB 板子：開發板選 **LOLIN(WEMOS) D1 mini Pro**，Flash Size 選 **16MB (FS:14MB OTA:~1019KB)**。
-   - 2 MB 板子：開發板選 **Generic ESP8266 Module**，Flash Mode 選 **DOUT**，Flash Size 選 **2MB (FS:256KB OTA:~896KB)**。
+   - 2 MB 板子：開發板選 **Generic ESP8266 Module**，Flash Mode 選 **DOUT**，Flash Size 選 **2MB (FS:256KB OTA:~896KB)**，並在 `lc_config.h` 把 `LC_WITH_VNC` 和 `LC_WITH_FTPD` 改成 0，韌體才小於 896 KB、之後能 OTA 更新。
    - 1 MB 板子（ESP-01）：開發板選 **Generic ESP8266 Module**，Flash Size 選 **1MB (FS:64KB OTA:~470KB)**，並把 `lc_config.h` 裡的 `LC_WITH_TLS` 和 `LC_WITH_MDNS` 改成 0。
 5. 上傳。
 
@@ -304,7 +319,7 @@ print(sorted(squares, key=lambda v: -v))
 
 自己寫的模組放在 `/lib/名稱.py`，就能用 `import 名稱` 載入。
 
-**不支援**：`async`、`match`、內建型別的多重繼承，以及上面以外的標準函式庫。
+**不支援**：`async for`／`async with`、`match`、內建型別的多重繼承，以及上面以外的標準函式庫。遞迴最多 32 層。
 
 ## 7. 套件管理（apt）
 
@@ -498,12 +513,17 @@ ai config                        # 查看目前設定
 | `lc_kernel.*` | 行程表、排程器、服務、dmesg |
 | `lc_shell.*` | 終端機、登入、行編輯、指令解析與展開 |
 | `lc_job.*` | 腳本直譯器（if/for/while、背景工作） |
-| `lc_lpy.*` | 迷你 Python 編譯器與虛擬機 |
+| `lc_lpy.*` | 迷你 Python 編譯器與虛擬機（asyncio、struct、shelve） |
+| `lc_basic.*` | BASIC 直譯器 |
+| `lc_git.cpp` | git 精簡版 |
+| `lc_perm.*`、`lc_cmds_perm.cpp` | 檔案權限、群組、`chmod`／`chown` |
+| `lc_tar.cpp` | `tar`、`backup`、`restore` |
+| `lc_wdog.cpp` | 當機紀錄與記憶體看門狗 |
 | `lc_cmds*.cpp` | 內建指令 |
 | `lc_procfs.cpp` | `/proc` 與 `/dev` |
 | `lc_cron.cpp` | crond |
 | `lc_net.*` | WiFi、telnetd、ntpd、mDNS、OTA、httpd、TLS |
-| `lc_web.cpp` | 瀏覽器終端機與檔案管理 |
+| `lc_web.cpp` | 瀏覽器終端機、檔案管理、程式編輯器 |
 | `lc_vnc.cpp`、`lc_font.h` | VNC 桌面與 7×12 字型 |
 | `lc_ssh.cpp` | SSH 伺服器、scp、sftp |
 | `lc_ftp.cpp` | FTP 伺服器 |
@@ -515,6 +535,7 @@ ai config                        # 查看目前設定
 
 ## 版本
 
+- 0.6.0 "canopy"：網頁程式編輯器、BASIC、git 精簡版、Python asyncio／struct／shelve 與 /lib 模組、chmod／chown／群組、tar／backup／restore、當機紀錄與看門狗、即時 top 與 meminfo、service enable/disable
 - 0.5.1：記憶體不夠時 VNC 不再讓板子當機（需要約 15 KB 可用記憶體，不夠時 Viewer 會顯示原因），VNC 少用 1.5 KB RAM，太長的剪貼簿會略過；CPU 改跑 160 MHz（`cpufreq 80` 可省電）；Python 大字典查找快約 20 倍
 - 0.5.0 "forest"：VNC 圖形桌面（視窗、終端機、系統監視器、檔案）
 - 0.4.1：網頁伺服器支援 Markdown、資料夾清單、音樂影片預覽與更多檔案格式

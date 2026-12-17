@@ -28,6 +28,7 @@
 #include "lc_mqtt.h"
 #include "lc_perm.h"
 #include "lc_mem.h"
+#include "lc_hw.h"
 bool cpuSet(int mhz);  // lc_cmds.cpp
 
 // ============================================================ values
@@ -120,7 +121,9 @@ static DictObj* newDict(Value& out) { DictObj* d = new DictObj(); out = mkObj(T_
   X(F_remove, "os.remove") X(F_mkdir, "os.mkdir") X(F_getcwd, "os.getcwd") X(F_rename, "os.rename") \
   X(F_exists, "os.exists") X(F_sexit, "sys.exit") \
   X(F_gmode, "gpio.mode") X(F_gwrite, "gpio.write") X(F_gread, "gpio.read") X(F_gadc, "gpio.adc") \
-  X(F_gpwm, "gpio.pwm") X(F_gled, "gpio.led") \
+  X(F_gpwm, "gpio.pwm") X(F_gled, "gpio.led") X(F_gtoggle, "gpio.toggle") X(F_gtone, "gpio.tone") \
+  X(F_gservo, "gpio.servo") X(F_gpin, "gpio.pin") X(F_gi2cscan, "gpio.i2c_scan") X(F_gi2cread, "gpio.i2c_read") \
+  X(F_gi2cwrite, "gpio.i2c_write") \
   X(F_gmem8, "gpio.mem8") X(F_gmem16, "gpio.mem16") X(F_gmem32, "gpio.mem32") X(F_gfreq, "gpio.freq") \
   X(F_greset, "gpio.reset") X(F_guid, "gpio.unique_id") X(F_gticks, "gpio.ticks_cpu") X(F_gflashid, "gpio.flash_id") \
   X(F_isinstance, "isinstance") X(F_hasattr, "hasattr") X(F_getattr, "getattr") X(F_setattr, "setattr") \
@@ -598,6 +601,12 @@ static void reprTo(String& o, const Value& v, bool q) {
   }
 }
 static String toStr(const Value& v) { String s; reprTo(s, v, false); return s; }
+// a pin given as 4, "D2", "GPIO4" or "LED"; raises ValueError for the flash pins 6-11
+static int gpin(LpyVM& vm, const Value& v) {
+  int p = v.t == T_STR ? hwPin(toStr(v)) : hwPinOk(asI(v)) ? asI(v) : -1;
+  if (p < 0) lfail(vm, F("ValueError"), F("invalid pin (use 0-5, 12-16, D0-D8 or LED)"));
+  return p;
+}
 static String toRepr(const Value& v) { String s; reprTo(s, v, true); return s; }
 
 static bool eqv(const Value& a, const Value& b) {
@@ -3899,15 +3908,52 @@ static void callBuiltin(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Va
     case F_gmode: {
       NEED(2);
       String m = toStr(a[1]);
-      int md = isNum(a[1]) ? (asI(a[1]) == 1 ? OUTPUT : asI(a[1]) == 2 ? INPUT_PULLUP : INPUT)
-                           : (m == "out" ? OUTPUT : m == "pullup" ? INPUT_PULLUP : INPUT);
-      pinMode(asI(a[0]), md);
+      int p = gpin(vm, a[0]);
+      if (p < 0) return;
+      hwMode(p, isNum(a[1]) ? (asI(a[1]) == 1 ? 'O' : asI(a[1]) == 2 ? 'U' : 'I')
+                            : (m == "out" ? 'O' : m == "pullup" ? 'U' : m == "opendrain" ? 'D' : 'I'));
       return;
     }
-    case F_gwrite: NEED(2); digitalWrite(asI(a[0]), truthy(a[1]) ? HIGH : LOW); return;
-    case F_gread: NEED(1); r = mkInt(digitalRead(asI(a[0]))); return;
+    case F_gwrite: { NEED(2); int p = gpin(vm, a[0]); if (p >= 0) hwWrite(p, truthy(a[1])); return; }
+    case F_gread: { NEED(1); int p = gpin(vm, a[0]); if (p >= 0) r = mkInt(digitalRead(p)); return; }
+    case F_gtoggle: { NEED(1); int p = gpin(vm, a[0]); if (p >= 0) r = mkInt(hwToggle(p)); return; }
+    case F_gpin: NEED(1); r = mkInt(gpin(vm, a[0])); return;
     case F_gadc: r = mkInt(analogRead(A0)); return;
-    case F_gpwm: NEED(2); analogWrite(asI(a[0]), asI(a[1])); return;
+    case F_gpwm: { NEED(2); int p = gpin(vm, a[0]); if (p >= 0) hwPwm(p, asI(a[1]), n > 2 ? asI(a[2]) : 0); return; }
+    case F_gtone: { NEED(2); int p = gpin(vm, a[0]); if (p >= 0) hwTone(p, asI(a[1]), n > 2 ? asI(a[2]) : 0); return; }
+    case F_gservo: {
+      NEED(2);
+      int p = gpin(vm, a[0]);
+      if (p >= 0 && !hwServo(p, a[1].t == T_NONE ? -1 : asI(a[1]))) lfail(vm, F("OSError"), F("4 servos already in use"));
+      return;
+    }
+    case F_gi2cscan: {
+      uint8_t f[112];
+      int k = hwI2cScan(f, sizeof f);
+      ListObj* l = newList(r);
+      for (int i = 0; i < k; i++) l->v.push_back(mkInt(f[i]));
+      return;
+    }
+    case F_gi2cread: {  // i2c_read(addr, n[, reg]) -> list of ints
+      NEED(2);
+      uint8_t b[32];
+      int k = constrain(asI(a[1]), 1, 32);
+      int got = hwI2cRead(asI(a[0]), n > 2 ? asI(a[2]) : -1, b, k);
+      if (got < 0) { lfail(vm, F("OSError"), F("I2C read failed (no device?)")); return; }
+      ListObj* l = newList(r);
+      for (int i = 0; i < got; i++) l->v.push_back(mkInt(b[i]));
+      return;
+    }
+    case F_gi2cwrite: {  // i2c_write(addr, [bytes] or str)
+      NEED(2);
+      uint8_t b[32];
+      int k = 0;
+      if (a[1].t == T_LIST) for (auto& x : LST(a[1])->v) { if (k < 32) b[k++] = asI(x); }
+      else if (isNum(a[1])) b[k++] = asI(a[1]);
+      else { String t = toStr(a[1]); for (unsigned i = 0; i < t.length() && k < 32; i++) b[k++] = t[i]; }
+      if (!hwI2cWrite(asI(a[0]), b, k)) lfail(vm, F("OSError"), F("I2C write failed (no device?)"));
+      return;
+    }
     case F_gmem8: case F_gmem16: case F_gmem32: {
       // machine.mem32(addr) reads, machine.mem32(addr, value) writes (root only, see lc_mem.cpp)
       NEED(1);
@@ -6649,3 +6695,28 @@ int lpyRunBasic(LpyVM* vm, ShellCtx& ctx, Print& out, Proc* p, uint32_t sliceMs)
 
 bool lpyBasicQuit(LpyVM* vm) { return vm->bquit; }
 uint8_t lpyBasicCol(LpyVM* vm) { return vm->bcol; }
+
+// ------------------------------------------------------------ regex for shell tools (grep, sed)
+struct LcRegex { Regex re; };
+LcRegex* lcReNew(const String& pat, bool icase, String& err) {
+  LcRegex* r = new LcRegex();
+  if (!r->re.compile(pat, icase ? 2 : 0) || r->re.ngroups >= 19) {
+    err = r->re.err.length() ? r->re.err : String(F("too many groups"));
+    delete r;
+    return nullptr;
+  }
+  return r;
+}
+void lcReFree(LcRegex* r) { delete r; }
+// first match at or after from: caps[0..1] whole match, caps[2g..2g+1] group g (-1 if unset)
+bool lcReSearch(LcRegex* r, const String& s, int from, int* caps, int ncaps) {
+  RMatch m(r->re, s.c_str(), s.length());
+  for (int pos = from; pos <= (int)s.length(); pos++) {
+    if (m.at(pos)) {
+      for (int i = 0; i < ncaps; i++) caps[i] = i < 2 * (r->re.ngroups + 1) ? m.caps[i] : -1;
+      return true;
+    }
+    if (m.fail) return false;
+  }
+  return false;
+}

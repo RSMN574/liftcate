@@ -35,9 +35,11 @@ struct Job {
   // read builtin
   String readVar;
   bool readWait = false;
-  // top refresh (runs as job steps so it never blocks the scheduler)
-  bool topOn = false;
-  uint16_t topLeft = 0, topMs = 2000;
+  bool childWait = false;  // paused for a child (script, function): take its exit code
+  // repeating commands (top, watch, led blink) run as job steps so they never block the scheduler
+  char rep = 0;            // 'T' top, 'W' watch, 'L' led blink
+  uint16_t repLeft = 0, repMs = 2000;
+  String repCmd;
   // output
   JobOut jout;
   Print* out = nullptr;

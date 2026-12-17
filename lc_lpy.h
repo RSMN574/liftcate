@@ -26,3 +26,9 @@ LpyVM* lpyCreateBasic(const String& py, const std::vector<uint16_t>& lineMap, St
 int lpyRunBasic(LpyVM* vm, ShellCtx& ctx, Print& out, Proc* p, uint32_t sliceMs);
 bool lpyBasicQuit(LpyVM* vm);    // SYSTEM was executed
 uint8_t lpyBasicCol(LpyVM* vm);  // print column
+
+// regular expressions (Python re syntax) for shell tools
+struct LcRegex;
+LcRegex* lcReNew(const String& pat, bool icase, String& err);
+void lcReFree(LcRegex* r);
+bool lcReSearch(LcRegex* r, const String& s, int from, int* caps, int ncaps);

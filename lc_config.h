@@ -21,7 +21,7 @@
 #define LC_WITH_VNC   1   // graphical desktop over VNC on port 5900 (~ +14 KB)
 #endif
 #ifndef LC_WITH_OTA
-#define LC_WITH_OTA   1   // firmware update over WiFi   (~ +15 KB)
+#define LC_WITH_OTA   1   // Arduino IDE network upload (espota); `ota github` and /update work without it (~ +15 KB with mDNS)
 #endif
 // where `ota github` looks for manifest.txt and the firmware files
 #ifndef LC_OTA_REPO
@@ -29,6 +29,12 @@
 #endif
 #ifndef LC_WITH_MDNS
 #define LC_WITH_MDNS  1   // reach the board as name.local (~ +25 KB)
+#endif
+#ifndef LC_WITH_I2C
+#define LC_WITH_I2C   1   // i2cdetect / i2cget / i2cset and Python gpio.i2c_* (~ +4 KB)
+#endif
+#ifndef LC_WITH_SERVO
+#define LC_WITH_SERVO 1   // servo command and gpio.servo (~ +2 KB)
 #endif
 #ifndef LC_WITH_WGET
 #define LC_WITH_WGET  1   // wget / curl over http       (~ +20 KB)

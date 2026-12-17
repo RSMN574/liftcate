@@ -62,6 +62,56 @@ static void pushStmt(Job& j, String s) {
   j.st.push_back(s);
 }
 
+// shell functions: name() { ...; } (shared by all sessions, like aliases)
+struct ShFunc { String name, body; };
+static std::vector<ShFunc> shFuncs;
+static const String* funcBody(const String& name) {
+  for (auto& f : shFuncs) if (f.name == name) return &f.body;
+  return nullptr;
+}
+// "name() {" or "name() { first statement": the name, and in rest what follows the brace
+static bool funcHeader(const String& s, String& name, String& rest) {
+  int k = s.indexOf(F("()"));
+  if (k <= 0) return false;
+  for (int i = 0; i < k; i++) if (!isalnum((unsigned char)s[i]) && s[i] != '_') return false;
+  rest = s.substring(k + 2);
+  rest.trim();
+  if (!rest.startsWith("{")) return false;
+  rest.remove(0, 1);
+  rest.trim();
+  name = s.substring(0, k);
+  return true;
+}
+// takes function definitions out of the statement list and stores them
+static bool takeFunctions(Job& j, String& err) {
+  for (size_t i = 0; i < j.st.size(); i++) {
+    String name, first;
+    if (!funcHeader(j.st[i], name, first)) continue;
+    String body = first.length() ? first + '\n' : String();
+    size_t e = i + 1;
+    int depth = 1;
+    for (; e < j.st.size(); e++) {
+      String n2, r2;
+      if (funcHeader(j.st[e], n2, r2)) depth++;
+      if (j.st[e] == "}" && --depth == 0) break;
+      body += j.st[e];
+      body += '\n';
+    }
+    if (e >= j.st.size()) { err = String(F("missing } after ")) + name + F("()"); return false; }
+    ShFunc* f = nullptr;
+    for (auto& x : shFuncs) if (x.name == name) f = &x;
+    if (!f) {
+      if (shFuncs.size() >= 32) { err = F("too many functions"); return false; }
+      shFuncs.push_back({name, String()});
+      f = &shFuncs.back();
+    }
+    f->body = body;
+    j.st.erase(j.st.begin() + i, j.st.begin() + e + 1);
+    i--;
+  }
+  return true;
+}
+
 static bool compile(Job& j, const String& prog, String& err) {
   String cur;
   char q = 0;
@@ -81,6 +131,7 @@ static bool compile(Job& j, const String& prog, String& err) {
     cur += c;
   }
   pushStmt(j, cur);
+  if (!takeFunctions(j, err)) return false;
 
   int n = j.st.size();
   j.jmp.assign(n, -1);
@@ -152,6 +203,11 @@ static bool stepStmt(Job& j, Proc* p) {
   String stmt = j.st[j.pc];
   String rest;
   String w = firstWord(stmt, &rest);
+  if (w.length() && !isKeyword(w)) {  // alias ll='ls -l': replace the first word once
+    String a = aliasGet(w);
+    if (a.length()) { stmt = a + ' ' + rest; w = firstWord(stmt, &rest); }
+  }
+  if (w == "local" && rest.length()) { stmt = rest; w = firstWord(stmt, &rest); }  // variables are global
   Print& out = *j.out;
   bool jumped = j.jumped;
   j.jumped = false;
@@ -242,14 +298,14 @@ static bool stepStmt(Job& j, Proc* p) {
     }
   }
   if (simple) {
-    // top refreshing: one screen per step, then sleep like `sleep` does. Waiting inside the
-    // command would run the network and other sessions nested on this stack (crashed boards)
-    if (w == "top" && !j.sync && p) {
-      if (!j.topOn) {
+    // top / watch / led blink: one round per step, then sleep like `sleep` does. Waiting inside
+    // the command would run the network and other sessions nested on this stack (crashed boards)
+    if (!j.rep && !j.sync && p && (w == "top" || w == "watch" || w == "led")) {
+      String a = expandWord(*j.ctx, rest), t;
+      if (w == "top") {
         int count = 0;
         float sec = 2;
         bool ok = true;
-        String a = expandWord(*j.ctx, rest), t;
         while (a.length()) {
           t = firstWord(a, &a);
           if (t == F("-b")) count = 1;
@@ -257,23 +313,42 @@ static bool stepStmt(Job& j, Proc* p) {
           else if (t == F("-d") && a.length()) sec = firstWord(a, &a).toFloat();
           else ok = false;
         }
-        if (ok && count != 1) {
-          j.topOn = true;
-          j.topLeft = count;
-          j.topMs = sec < 0.5f ? 500 : sec > 60 ? 60000 : (uint16_t)(sec * 1000);
+        if (ok && count != 1) { j.rep = 'T'; j.repLeft = count; j.repMs = sec < 0.5f ? 500 : sec > 60 ? 60000 : (uint16_t)(sec * 1000); }
+      } else if (w == "watch") {
+        float sec = 2;
+        if (a.startsWith(F("-n "))) { firstWord(a, &a); sec = firstWord(a, &a).toFloat(); }
+        a.trim();
+        if (a.length()) {
+          j.rep = 'W';
+          j.repLeft = 0;
+          j.repMs = sec < 0.1f ? 100 : sec > 60 ? 60000 : (uint16_t)(sec * 1000);
+          j.repCmd = a;
         }
+      } else if (firstWord(a, &a) == F("blink")) {
+        int n = a.length() ? a.toInt() : 3;
+        if (n > 0) { j.rep = 'L'; j.repLeft = n * 2; j.repMs = 200; pinMode(LED_BUILTIN, OUTPUT); }
       }
-      if (j.topOn) {
-        if (p->killed) { j.topOn = false; j.lastRc = 130; return true; }
+    }
+    if (j.rep && (w == "top" || w == "watch" || w == "led")) {
+      if (p->killed) {
+        if (j.rep == 'L') digitalWrite(LED_BUILTIN, HIGH);
+        j.rep = 0; j.repCmd = String(); j.lastRc = 130; return true;
+      }
+      if (j.rep == 'T') { out.print(F("\x1b[2J\x1b[H")); topScreen(out); }
+      else if (j.rep == 'W') {
         out.print(F("\x1b[2J\x1b[H"));
-        topScreen(out);
-        if (j.topLeft && --j.topLeft == 0) { j.topOn = false; j.lastRc = 0; return true; }
-        j.pc--;  // run this statement again
-        p->wakeAt = millis() + j.topMs;
-        if (!p->wakeAt) p->wakeAt = 1;
-        p->state = 'S';
-        return false;
+        out.printf_P(PSTR("Every %.1fs: %s\n\n"), j.repMs / 1000.0f, j.repCmd.c_str());
+        jobRunSync(j.repCmd, *j.ctx, out);
+      } else digitalWrite(LED_BUILTIN, j.repLeft & 1);  // active low: even = on
+      if (j.repLeft && --j.repLeft == 0) {
+        if (j.rep == 'L') digitalWrite(LED_BUILTIN, HIGH);
+        j.rep = 0; j.repCmd = String(); j.lastRc = 0; return true;
       }
+      j.pc--;  // run this statement again
+      p->wakeAt = millis() + j.repMs;
+      if (!p->wakeAt) p->wakeAt = 1;
+      p->state = 'S';
+      return false;
     }
     if (w == "sleep") {
       String a = expandWord(*j.ctx, rest);
@@ -286,6 +361,7 @@ static bool stepStmt(Job& j, Proc* p) {
       return false;
     }
     // `exit` ends a script or background job; typed at the prompt it logs out (cmd_exit)
+    if (w == "return" && j.nargs > 0) w = "exit";  // return [n] from a function
     if (w == "exit" && (j.nargs > 0 || j.sync || !p || !p->fg)) {
       j.lastRc = rest.length() ? expandWord(*j.ctx, rest).toInt() : j.lastRc;
       j.pc = j.st.size();
@@ -317,6 +393,16 @@ static bool stepStmt(Job& j, Proc* p) {
     // scripts, sh, source / .
     String argv[LC_MAX_ARGS];
     String rf, ri; bool ap;
+    if (const String* fb = funcBody(w)) {  // a shell function: runs like a script sharing this shell
+      int argc = tokenize(*j.ctx, stmt, argv, rf, ap, ri);
+      String body = *fb;
+      if (j.sync || !p) { j.lastRc = jobRunSync(body, *j.ctx, out, argv, argc); return true; }
+      Proc* c = spawnChild(j, p, body, w, true, argv, argc);
+      if (!c) { j.lastRc = 1; return true; }
+      p->waitPid = c->pid;
+      p->state = 'S';
+      return false;
+    }
     if (w == "sh" || w == "source" || w == "." || w == "python" || w == "python3" || w == "lpy" || w == "basic" ||
         (findCommand(w) == nullptr && w.indexOf('=') < 0 && w.indexOf('$') < 0 && isScriptPath(*j.ctx, w, rf))) {
       int argc = tokenize(*j.ctx, stmt, argv, rf, ap, ri);
@@ -463,6 +549,11 @@ void jobStep(Proc& p) {
     if (rc >= 0) procExit(&p, rc);
     return;
   }
+  if (j.childWait && !p.waitPid) {  // a script or function we waited for has ended: its exit code is $?
+    j.childWait = false;
+    j.lastRc = p.exitCode;
+    envSet("?", String(j.lastRc));
+  }
   int n = 0;
   while (p.pid && !p.killed && p.state == 'R' && !p.waitPid) {
     if (j.pc >= (int)j.st.size()) {
@@ -473,7 +564,7 @@ void jobStep(Proc& p) {
     if (!stepStmt(j, &p)) break;
     if (++n >= 64 || millis() - t0 >= LC_SLICE_MS) break;
   }
-  if (p.waitPid) p.exitCode = 0;
+  if (p.waitPid) { p.exitCode = 0; j.childWait = true; }
   curJob = saved;
 }
 

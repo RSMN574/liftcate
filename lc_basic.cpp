@@ -3,6 +3,7 @@
 //   10 PRINT "HELLO"            statements: PRINT (?) INPUT LET IF/THEN/ELSE GOTO GOSUB RETURN
 //   20 FOR I = 1 TO 10 STEP 2   FOR/NEXT WHILE/WEND DIM DATA/READ/RESTORE END STOP REM (')
 //   30 NEXT I                   CLS SLEEP s  PAUSE ms  RANDOMIZE  PINMODE p,m  DWRITE p,v  LED v  SHELL "cmd"
+//                               PWM p,duty[,Hz]  TONE p,Hz[,ms]  SERVO p,angle
 //
 // Variables: A, NAME, A$ (string), arrays DIM A(10), B$(5), M(3,3).
 // Operators: + - * / ^ MOD \ (integer divide) = <> < > <= >= AND OR NOT (true is -1).
@@ -397,6 +398,20 @@ struct Tr {
   String forCond(const String& v, const String& k) {
     return J(PSTR("((-1 if # <= __L# else 0) if __S# >= 0 else (-1 if # >= __L# else 0))"), v, k, k, v, k);
   }
+  // PWM 5, 512 -> gpio.pwm(int(5), int(512)); 
+  String hw(PGM_P fn, int mn, int mx) {
+    String o = F("gpio.");
+    o += FPSTR(fn);
+    o += '(';
+    int n = 0;
+    do {
+      if (n) o += F(", ");
+      o += J(PSTR("int(#)"), expr());
+      n++;
+    } while (!err.length() && sym(','));
+    if (n < mn || n > mx) fail(F("wrong number of arguments"));
+    return o + F("); ");
+  }
   String stmt() {
     sp();
     if (!*p) return String();
@@ -488,8 +503,11 @@ struct Tr {
     if (kwP(PSTR("RANDOMIZE"))) { String a = atEnd() ? String() : expr(); return J(PSTR("_b.seed(#); "), a); }
     if (kwP(PSTR("SLEEP"))) return J(PSTR("time.sleep(#); "), expr());
     if (kwP(PSTR("PAUSE"))) return J(PSTR("time.sleep_ms(#); "), expr());
-    if (kwP(PSTR("PINMODE"))) { String a = expr(); expect(','); return J(PSTR("gpio.mode(int(#), int(#)); "), a, expr()); }
-    if (kwP(PSTR("DWRITE"))) { String a = expr(); expect(','); return J(PSTR("gpio.write(int(#), #); "), a, expr()); }
+    if (kwP(PSTR("PINMODE"))) return hw(PSTR("mode"), 2, 2);
+    if (kwP(PSTR("DWRITE"))) return hw(PSTR("write"), 2, 2);
+    if (kwP(PSTR("PWM"))) return hw(PSTR("pwm"), 2, 3);
+    if (kwP(PSTR("TONE"))) return hw(PSTR("tone"), 2, 3);
+    if (kwP(PSTR("SERVO"))) return hw(PSTR("servo"), 2, 2);
     if (kwP(PSTR("LED"))) return J(PSTR("gpio.led(#); "), expr());
     const char* st = p;
     if (kwP(PSTR("SYSTEM")) && atEnd()) return F("_b.bye(); ");

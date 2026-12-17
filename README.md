@@ -20,13 +20,17 @@
   <img src="docs/img/hero.svg" alt="Logging in and running liftfetch" width="720">
 </p>
 
+> 📖 **Full reference:** every shell feature, all commands with their options, GPIO, Python and BASIC syntax are in [docs/REFERENCE.md](docs/REFERENCE.md) ([中文](docs/REFERENCE.zh-TW.md)).
+
 > **Why not real Linux?** The ESP8266 has about 80 KB of RAM and no MMU, so the Linux kernel can't run on it. liftcate is a small system written from scratch that feels like Linux.
 
 ## ✨ Features
 
 | | |
 |---|---|
-| 🐚 **POSIX-ish shell (`lsh`)** | pipes, redirects, `&&` `\|\|`, `if/while/for`, `$(( ))`, `$( )`, globbing, scripts with `$1 $# $?`, Tab completion, history |
+| 🐚 **POSIX-ish shell (`lsh`)** | pipes, redirects, `&&` `\|\|`, `if/while/for`, functions, `alias`, `$(( ))`, `$( )`, globbing, scripts with `$1 $# $?`, Tab completion, history |
+| 🧰 **Linux tools** | `grep` with regular expressions, `sed`, `sort`, `uniq`, `cut`, `tr`, `paste`, `tac`, `diff`, `cmp`, `xargs`, `tar`, `find`, `sha256sum`, `lscpu` and 150 more commands |
+| 🔌 **GPIO and hardware** | `gpio readall` pin table, pin names like `D1`, PWM with frequency, `tone` for buzzers, `servo`, I2C with `i2cdetect` / `i2cget` / `i2cset`, `adc`, register access with `devmem`; the same from Python and BASIC |
 | ⚙️ **Multitasking** | cooperative scheduler, `cmd &`, `jobs/fg/bg`, Ctrl-C / Ctrl-Z, `ps`, live `top` with CPU % and memory per process, `meminfo`, `kill`, `cron` |
 | 🐍 **Mini Python (`lpy`)** | compiler + bytecode VM: classes and inheritance, closures, lambdas, generators, decorators, sets, `*args/**kwargs`, comprehensions, f-strings, `async`/`await` with `asyncio`, plus `json`, `re`, `struct`, `collections`, `shelve`, `math`, `random`, `os`, `time`, `gpio` and more |
 | 📦 **`apt` packages** | `apt update`, `apt search`, `apt install cowsay` with dependencies, `apt upgrade`, `apt remove`, from a package repo on GitHub |
@@ -35,7 +39,7 @@
 | 🪟 **VNC desktop** | connect any VNC viewer to port 5900: desktop icons, draggable windows, a terminal, a system monitor and a file browser, all drawn on the chip |
 | 🖥️ **Browser terminal and file manager** | `http://<board>/term` is a full shell in the browser; `/files` uploads, downloads, previews and deletes files |
 | ✏️ **Web code editor** | `http://<board>/edit`: syntax colours, line numbers, auto-indent, Ctrl-S to save, Ctrl-Enter to run with live output and input |
-| 🔢 **BASIC** | line-numbered BASIC with `INPUT`, `GOSUB`, `FOR/WHILE`, `DATA`, GPIO; `basic` for interactive mode or `basic game.bas` |
+| 🔢 **BASIC** | line-numbered BASIC with `INPUT`, `GOSUB`, `FOR/WHILE`, `DATA`, GPIO, PWM, tones and servos, compiled to the Python bytecode; `basic` for interactive mode or `basic game.bas` |
 | 🌱 **git lite** | `git clone owner/repo`, `git pull`, `git status`, `git log`: pull code from GitHub (a whole repo or one folder) |
 | 🛡️ **Watchdog and backup** | crash log that survives the reset, reboot on low memory, `backup` / `restore` of all settings in one tar file |
 | 🧩 **C++ apps** | drop an `app_*.cpp` next to the sketch and it becomes a new command |
@@ -45,7 +49,7 @@
 | 🏠 **MQTT** | `mqtt pub` / `mqtt sub` from the shell and a Python `mqtt` module, for Home Assistant, Node-RED or any broker |
 | 👥 **Multi-user** | `/etc/passwd` with hashed passwords, `useradd`, `su`, `passwd`, file permissions with `chmod` / `chown` / groups, checked in the shell, SSH, FTP, web and Python |
 | 📁 **Filesystem** | LittleFS root with `/etc /bin /root /home /tmp /var` plus `/proc` (`cpuinfo`, `meminfo`, `loadavg`, `<pid>/status`) |
-| 🪶 **Small** | builds for 1, 2, 4 and 16 MB flash; the full build is about 925 KB and the lite build (about 830 KB) fits 1 MB boards such as the ESP-01 |
+| 🪶 **Small** | builds for 1, 2, 4 and 16 MB flash; the full build is about 960 KB and the lite build (about 860 KB) fits 1 MB boards such as the ESP-01 |
 
 ## 📸 Screenshots
 
@@ -93,10 +97,10 @@ Download from the [latest release](https://github.com/RSMN574/liftcate/releases/
 
 | Flash | Boards | File | Filesystem | What's in it |
 |---|---|---|---|---|
-| **4 MB** | NodeMCU, Wemos D1 mini, most ESP-12E/F | `liftcate-0.6.2-nodemcu-4M.bin` | 2 MB | everything |
-| **16 MB** | Wemos D1 mini Pro | `liftcate-0.6.2-d1minipro-16M.bin` | 14 MB | everything |
-| **2 MB** | ESP-WROOM-02, some ESP-12 modules | `liftcate-0.6.2-generic-2M.bin` | 256 KB | everything except VNC and FTP, so updates still fit (DOUT flash mode) |
-| **1 MB** | ESP-01 / ESP-01S, Sonoff and other 1 MB modules | `liftcate-0.6.2-lite-1M.bin` | 64 KB | no HTTPS / `ai` / mDNS, no OTA (DOUT flash mode) |
+| **4 MB** | NodeMCU, Wemos D1 mini, most ESP-12E/F | `liftcate-0.7.0-nodemcu-4M.bin` | 2 MB | everything |
+| **16 MB** | Wemos D1 mini Pro | `liftcate-0.7.0-d1minipro-16M.bin` | 14 MB | everything |
+| **2 MB** | ESP-WROOM-02, some ESP-12 modules | `liftcate-0.7.0-generic-2M.bin` | 256 KB | everything except VNC, FTP, mDNS (`.local` names) and Arduino IDE network upload, so `ota github` updates still fit (DOUT flash mode) |
+| **1 MB** | ESP-01 / ESP-01S, Sonoff and other 1 MB modules | `liftcate-0.7.0-lite-1M.bin` | 64 KB | no HTTPS / `ai` / mDNS, no OTA (DOUT flash mode) |
 
 Not sure how much flash your board has? Run `python -m esptool --port COM3 flash_id` and look at "Detected flash size".
 
@@ -104,7 +108,7 @@ Not sure how much flash your board has? Run `python -m esptool --port COM3 flash
 
 ```bash
 pip install esptool
-python -m esptool --port COM3 write_flash 0x0 liftcate-0.6.2-nodemcu-4M.bin
+python -m esptool --port COM3 write_flash 0x0 liftcate-0.7.0-nodemcu-4M.bin
 ```
 
 Replace `COM3` with your serial port (`/dev/ttyUSB0` on Linux, `/dev/cu.usbserial-*` on macOS). If no port shows up, install the CH340 or CP2102 driver.
@@ -163,7 +167,7 @@ Run `python file.py`, `python -c '...'`, or put a `#!/bin/python` script in `/bi
 
 - **Types:** int, float (32-bit), str (UTF-8 aware), list, tuple, dict, set, bool, None, bytes-like `encode()/decode()`
 - **Syntax:** `class` with inheritance, `super()`, dunder methods (`__init__`, `__str__`, `__eq__`, `__len__`, `__iter__`, `__next__`, `__getitem__`, `__bool__`…), `@property`, `@staticmethod`, `@classmethod`, decorators, closures with `nonlocal`, `lambda`, generators with `yield` and `yield from`, `*args` / `**kwargs`, keyword-only args, starred assignment (`a, *rest = xs`), list/dict/set comprehensions, slicing with steps, chained comparisons, `try/except/else/finally`, custom exceptions, `for…else`, `with`, f-strings, `%` and `.format()`
-- **Modules:** `json`, `re` (match, search, findall, sub, split, groups, flags), `collections` (`Counter`, `defaultdict`, `namedtuple`, `deque`), `math`, `random` (incl. `choices`, `gauss`), `string`, `time`, `os` and `os.path`, `sys`, `base64` / `binascii` (`hexlify`), `struct` (`pack`, `unpack`, `calcsize`), `gc`, `requests` (`get`, `post`, `.json()`), `gpio` (`mode`, `write`, `read`, `adc`, `pwm`, `led`)
+- **Modules:** `json`, `re` (match, search, findall, sub, split, groups, flags), `collections` (`Counter`, `defaultdict`, `namedtuple`, `deque`), `math`, `random` (incl. `choices`, `gauss`), `string`, `time`, `os` and `os.path`, `sys`, `base64` / `binascii` (`hexlify`), `struct` (`pack`, `unpack`, `calcsize`), `gc`, `requests` (`get`, `post`, `.json()`), `gpio` (`mode`, `write`, `read`, `toggle`, `adc`, `pwm`, `tone`, `servo`, `i2c_scan`, `i2c_read`, `i2c_write`, `led`)
 - **`asyncio`:** `async def` / `await`, `asyncio.run`, `sleep`, `create_task`, `gather`, `wait_for`, `Event`, `Queue`, task `cancel()`. Tasks are green threads inside one Python job, so the shell keeps running too.
 - **`shelve`:** a dict that lives in a file on flash, for data bigger than RAM (`db = shelve.open('/root/data.db')`). Only a small index (8 bytes per key) stays in memory.
 - **Pure-Python modules in `/lib`:** `heapq`, `bisect`, `functools` (`lru_cache`, `reduce`, `partial`), `itertools`
@@ -171,6 +175,20 @@ Run `python file.py`, `python -c '...'`, or put a `#!/bin/python` script in `/bi
 - **Not supported:** `async for` / `async with`, `match`, multiple inheritance from built-in types, most of the standard library beyond the modules above. Recursion is limited to 32 levels.
 
 > **Why not swap?** The ESP8266 has no MMU, so it cannot page memory out to flash the way Linux does. `shelve` is the honest alternative: keep large data on flash and only the index in RAM.
+
+### GPIO and hardware
+
+```sh
+gpio                            # every pin with its NodeMCU name, mode and level
+gpio write D1 1; gpio toggle LED; gpio read D5
+gpio pwm D6 512 1000            # duty 0-1023 at 1 kHz
+tone D7 440 500                 # a buzzer: 440 Hz for half a second
+servo D8 90                     # a hobby servo to 90 degrees
+i2cdetect -y 1                  # which I2C devices answer (SDA=D2, SCL=D1)
+i2cget -y 1 0x48 0x00           # read a register
+```
+
+From Python: `gpio.pwm("D6", 512, 1000)`, `gpio.tone("D7", 440, 500)`, `gpio.servo("D8", 90)`, `gpio.i2c_scan()`, `gpio.i2c_read(0x48, 2, 0)`. From BASIC: `PWM 12, 512`, `TONE 13, 440, 500`, `SERVO 15, 90`. The pin map and all options are in the [reference](docs/REFERENCE.md#3-gpio-and-hardware).
 
 ### Low-level access (root)
 
@@ -346,7 +364,11 @@ Turn features off in `lc_config.h` to save flash:
 | `LC_WITH_VNC` | VNC desktop | ~15 KB |
 | `LC_WITH_FTPD` | FTP server | ~8 KB |
 | `LC_WITH_MDNS` | `name.local` | ~25 KB |
-| `LC_WITH_OTA` | Arduino OTA | ~15 KB |
+| `LC_WITH_OTA` | Arduino IDE network upload (`ota github` and `/update` work without it) | ~15 KB |
+| `LC_WITH_I2C` | I2C commands and Python I2C | ~4 KB |
+| `LC_WITH_SERVO` | `servo` | ~2 KB |
+
+`LC_WITH_MDNS` and `LC_WITH_OTA` only save flash when both are off (Arduino OTA uses mDNS).
 
 ## 🔐 Security notes
 
@@ -366,6 +388,7 @@ Turn features off in `lc_config.h` to save flash:
 | `lc_job.*` | script interpreter (if/for/while, background jobs) |
 | `lc_lpy.*` | mini Python compiler and VM (asyncio, struct, shelve) |
 | `lc_basic.*` | BASIC: editor and compiler to the Python bytecode |
+| `lc_hw.*` | GPIO, PWM, tone, servo and I2C (`gpio`, `tone`, `servo`, `i2c*` commands, shared with Python and BASIC) |
 | `lc_git.cpp` | git lite |
 | `lc_perm.*`, `lc_cmds_perm.cpp` | file permissions, groups, `chmod` / `chown` |
 | `lc_tar.cpp` | `tar`, `backup`, `restore` |
@@ -388,6 +411,7 @@ Turn features off in `lc_config.h` to save flash:
 
 - [ ] Test reports from more boards (ESP-01, Wemos D1 mini, Sonoff…)
 - [ ] SSH public-key login
+- [ ] One bytecode for Python, BASIC and shell scripts (BASIC done in 0.6.2, shell next)
 - [ ] More `apt` packages (send yours as a pull request)
 - [x] MQTT client (0.4.0)
 - [x] `lpy` classes, lambdas and generators (0.3.0)
@@ -397,6 +421,7 @@ Ideas and pull requests are welcome. Please open an [issue](https://github.com/R
 
 ## Versions
 
+- **0.7.0 "bloom"**: `sed`, `grep` with regular expressions, shell functions and `alias`, `tac`, `cmp`, `paste`, `shuf`, `sha256sum`, `realpath`, `mktemp`, `lscpu`; `gpio readall`, pin names (`D1`), PWM frequency, `tone`, `servo`, I2C tools, also in Python and BASIC; full [reference](docs/REFERENCE.md); `watch` and `led blink` no longer block the board; `$(( $1 + $2 ))` and script exit codes fixed; the 2 MB build drops mDNS and Arduino IDE uploads to keep OTA
 - **0.6.2**: BASIC compiles to the Python bytecode and runs on the same VM (first step of one bytecode for Python, BASIC and shell); about 25% faster
 - **0.6.1**: `devmem`, `memdump` and Python `machine.mem32` / `freq` / `ticks_cpu` for low-level access; `top` no longer crashes the board (it refreshes as a job instead of running the network inside itself); telnet, FTP and VNC are off by default (`service <name> enable`); more text moved from RAM to flash
 - **0.6.0 "canopy"**: web code editor, BASIC, git lite, Python `asyncio` / `struct` / `shelve` and `/lib` modules, `chmod` / `chown` / groups, `tar` / `backup` / `restore`, crash log and watchdog, live `top` and `meminfo`, `service enable/disable`

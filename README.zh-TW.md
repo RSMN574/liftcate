@@ -31,7 +31,11 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 - 呼叫 **Claude AI** 的 `ai` 指令
 - **OTA 無線更新**：`ota github` 一個指令就從 GitHub 更新到最新版
 - **MQTT**：接 Home Assistant、Node-RED 等智慧家庭系統
+- **150 多個 Linux 指令**：`grep` 正規表示式、`sed`、shell 函式與 `alias` 等
+- **GPIO 與硬體**：`gpio readall` 腳位表、PWM、蜂鳴器 `tone`、伺服馬達 `servo`、I2C（`i2cdetect`／`i2cget`／`i2cset`）
 - 1、2、4、16 MB flash 各有對應的韌體
+
+> 📖 **完整語法參考**：shell 語法、所有指令與選項、GPIO、Python、BASIC 都在 [docs/REFERENCE.zh-TW.md](docs/REFERENCE.zh-TW.md)（[English](docs/REFERENCE.md)）。
 
 可以從 USB 序列埠、Telnet、SSH 或瀏覽器登入。
 
@@ -80,6 +84,15 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 <img src="docs/img/architecture.svg" alt="liftcate 架構圖" width="760">
 
 ---
+
+## 0.7.0 "bloom"：更多 Linux 指令與 GPIO
+
+- **新指令**：`sed`（`s///g`、`-n`、`-i`、位址與範圍、`p d q = a i c y`）、`grep` 改用正規表示式（加 `-o -w -l -F`、多個檔案）、`tac`、`cmp`、`paste`、`shuf`、`sha256sum`、`realpath`、`mktemp`、`lscpu`；`printf` 支援 `\n \t`。
+- **shell**：函式 `name() { ...; }`（`$1`、`$#`、`return`、`local`）、`alias`／`unalias`；修正 `$(( $1 + $2 ))` 算錯、腳本的結束碼沒傳回 `$?`。
+- **GPIO**：`gpio` 或 `gpio readall` 顯示所有腳位、可以寫 `D1`、`LED` 這類名稱、`gpio toggle`、`gpio pwm 腳 值 頻率`、`tone`（蜂鳴器）、`servo`（伺服馬達，最多 4 個）、`i2cdetect`／`i2cget`／`i2cset`、`adc -v` 顯示電壓、`led toggle`。
+- Python：`gpio.toggle`、`gpio.pwm(pin, duty, freq)`、`gpio.tone`、`gpio.servo`、`gpio.pin("D2")`、`gpio.i2c_scan/i2c_read/i2c_write`；BASIC：`PWM`、`TONE`、`SERVO`。
+- `watch` 和 `led blink` 改成工作方式等待，不會像以前的 `top` 一樣讓板子當機。
+- 2 MB 版為了能 OTA，拿掉 mDNS（`.local` 名稱）和 Arduino IDE 網路上傳；`ota github` 照常可用。
 
 ## 0.6.2：BASIC 跑在 Python 虛擬機上
 
@@ -163,10 +176,10 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 
 | Flash | 板子 | 韌體檔 | 檔案系統 | 內容 |
 |---|---|---|---|---|
-| **4 MB** | NodeMCU、Wemos D1 mini、大部分 ESP-12E/F | `firmware/liftcate-0.6.2-nodemcu-4M.bin` | 2 MB | 全部功能 |
-| **16 MB** | Wemos D1 mini Pro | `firmware/liftcate-0.6.2-d1minipro-16M.bin` | 14 MB | 全部功能 |
-| **2 MB** | ESP-WROOM-02、部分 ESP-12 模組 | `firmware/liftcate-0.6.2-generic-2M.bin` | 256 KB | 沒有 VNC 和 FTP，OTA 更新才放得下（DOUT 模式） |
-| **1 MB** | ESP-01 / ESP-01S、Sonoff 等 | `firmware/liftcate-0.6.2-lite-1M.bin` | 64 KB | 沒有 HTTPS／`ai`／mDNS（DOUT 模式） |
+| **4 MB** | NodeMCU、Wemos D1 mini、大部分 ESP-12E/F | `firmware/liftcate-0.7.0-nodemcu-4M.bin` | 2 MB | 全部功能 |
+| **16 MB** | Wemos D1 mini Pro | `firmware/liftcate-0.7.0-d1minipro-16M.bin` | 14 MB | 全部功能 |
+| **2 MB** | ESP-WROOM-02、部分 ESP-12 模組 | `firmware/liftcate-0.7.0-generic-2M.bin` | 256 KB | 沒有 VNC、FTP、mDNS（`.local` 名稱）和 Arduino IDE 網路上傳，`ota github` 更新才放得下（DOUT 模式） |
+| **1 MB** | ESP-01 / ESP-01S、Sonoff 等 | `firmware/liftcate-0.7.0-lite-1M.bin` | 64 KB | 沒有 HTTPS／`ai`／mDNS（DOUT 模式） |
 
 - 不知道板子的 flash 多大？執行 `python -m esptool --port COM3 flash_id`，看 "Detected flash size"。
 - 1 MB 精簡版因為空間不夠放兩份韌體，**不能用 OTA 更新**，只能接線燒錄。
@@ -177,7 +190,7 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統。它有這些功能：
 
 ```powershell
 pip install esptool
-python -m esptool --port COM3 write_flash 0x0 firmware\liftcate-0.6.2-nodemcu-4M.bin
+python -m esptool --port COM3 write_flash 0x0 firmware\liftcate-0.7.0-nodemcu-4M.bin
 ```
 
 - `COM3` 換成你的序列埠，可以在「裝置管理員 → 連接埠 (COM 和 LPT)」查到。找不到的話，先裝 CH340 或 CP2102 驅動。
@@ -193,7 +206,7 @@ python -m esptool --port COM3 write_flash 0x0 firmware\liftcate-0.6.2-nodemcu-4M
 4. 選擇開發板與設定：
    - 4 MB 板子：開發板選 **NodeMCU 1.0**，Flash Size 選 **4MB (FS:2MB OTA:~1019KB)**，lwIP Variant 選 **v2 Lower Memory (no features)**。
    - 16 MB 板子：開發板選 **LOLIN(WEMOS) D1 mini Pro**，Flash Size 選 **16MB (FS:14MB OTA:~1019KB)**。
-   - 2 MB 板子：開發板選 **Generic ESP8266 Module**，Flash Mode 選 **DOUT**，Flash Size 選 **2MB (FS:256KB OTA:~896KB)**，並在 `lc_config.h` 把 `LC_WITH_VNC` 和 `LC_WITH_FTPD` 改成 0，韌體才小於 896 KB、之後能 OTA 更新。
+   - 2 MB 板子：開發板選 **Generic ESP8266 Module**，Flash Mode 選 **DOUT**，Flash Size 選 **2MB (FS:256KB OTA:~896KB)**，並在 `lc_config.h` 把 `LC_WITH_VNC`、`LC_WITH_FTPD`、`LC_WITH_MDNS`、`LC_WITH_OTA` 改成 0，韌體才小於 896 KB、之後能 OTA 更新。
    - 1 MB 板子（ESP-01）：開發板選 **Generic ESP8266 Module**，Flash Size 選 **1MB (FS:64KB OTA:~470KB)**，並把 `lc_config.h` 裡的 `LC_WITH_TLS` 和 `LC_WITH_MDNS` 改成 0。
 5. 上傳。
 
@@ -325,7 +338,7 @@ print(sorted(squares, key=lambda v: -v))
 | `random` | `randint`、`random`、`choice` |
 | `os` | `system`、`popen`、`listdir`、`getenv`、`remove`、`mkdir`、`getcwd` |
 | `sys` | `argv`、`exit` |
-| `gpio` | `mode`、`write`、`read`、`adc`、`pwm`、`led` |
+| `gpio` | `mode`、`write`、`read`、`toggle`、`adc`、`pwm`、`tone`、`servo`、`pin`、`i2c_scan`、`i2c_read`、`i2c_write`、`led` |
 | `json` | `loads`、`dumps`（可縮排）、`load`、`dump` |
 | `re` | `match`、`search`、`findall`、`sub`、`split`、`compile`、群組與具名群組、旗標 |
 | `collections` | `Counter`、`defaultdict`、`namedtuple`、`deque`、`OrderedDict` |
@@ -530,6 +543,7 @@ ai config                        # 查看目前設定
 | `lc_job.*` | 腳本直譯器（if/for/while、背景工作） |
 | `lc_lpy.*` | 迷你 Python 編譯器與虛擬機（asyncio、struct、shelve） |
 | `lc_basic.*` | BASIC 編輯器與編譯器（編成 Python 位元組碼） |
+| `lc_hw.*` | GPIO、PWM、tone、servo、I2C（`gpio`、`tone`、`servo`、`i2c*` 指令，Python 與 BASIC 共用） |
 | `lc_git.cpp` | git 精簡版 |
 | `lc_perm.*`、`lc_cmds_perm.cpp` | 檔案權限、群組、`chmod`／`chown` |
 | `lc_tar.cpp` | `tar`、`backup`、`restore` |
@@ -551,6 +565,7 @@ ai config                        # 查看目前設定
 
 ## 版本
 
+- 0.7.0 "bloom"：sed、grep 正規表示式、shell 函式與 alias、tac／cmp／paste／shuf／sha256sum／lscpu 等指令；gpio readall、腳位名稱、PWM 頻率、tone、servo、I2C 工具；完整語法參考文件；2 MB 版拿掉 mDNS 與 Arduino IDE 上傳以保留 OTA
 - 0.6.2：BASIC 改為編譯成 Python 位元組碼，在同一個虛擬機執行（Python、BASIC、shell 共用位元組碼的第一步），快約 25%
 - 0.6.1：devmem／memdump 與 Python machine.mem32 等底層操作；修正 top 當機；Telnet、FTP、VNC 預設關閉；更多字串搬到 flash 省 RAM
 - 0.6.0 "canopy"：網頁程式編輯器、BASIC、git 精簡版、Python asyncio／struct／shelve 與 /lib 模組、chmod／chown／群組、tar／backup／restore、當機紀錄與看門狗、即時 top 與 meminfo、service enable/disable

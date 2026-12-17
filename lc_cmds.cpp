@@ -477,6 +477,21 @@ static int cmd_sync(ARGS) { return 0; }
 static int cmd_true(ARGS) { return 0; }
 static int cmd_false(ARGS) { return 1; }
 static int cmd_nproc(ARGS) { out.println(1); return 0; }
+int cmd_lscpu(ARGS) {
+  out.printf_P(PSTR("Architecture:        xtensa (Tensilica L106, 32-bit)\n"
+                    "Model name:          ESP8266EX\n"
+                    "CPU(s):              1\n"
+                    "CPU MHz:             %u\n"
+                    "Chip ID:             %06x\n"
+                    "Flash ID:            %06x\n"
+                    "Flash size:          %u KB (%u MHz)\n"
+                    "IRAM:                32 KB code + 64 KB cache\n"
+                    "DRAM:                80 KB (free %u)\n"
+                    "Core / SDK:          %s / %s\n"),
+               ESP.getCpuFreqMHz(), ESP.getChipId(), ESP.getFlashChipId(), ESP.getFlashChipRealSize() / 1024,
+               ESP.getFlashChipSpeed() / 1000000, ESP.getFreeHeap(), ESP.getCoreVersion().c_str(), ESP.getSdkVersion());
+  return 0;
+}
 
 // CPU clock: 160 MHz (default) or 80 MHz to save power; kept in /etc/cpu.conf
 bool cpuSet(int mhz) {
@@ -978,11 +993,12 @@ int cmd_head(ARGS); int cmd_tail(ARGS); int cmd_wc(ARGS); int cmd_grep(ARGS); in
 int cmd_sort(ARGS); int cmd_uniq(ARGS); int cmd_cut(ARGS); int cmd_tr(ARGS); int cmd_rev(ARGS);
 int cmd_tee(ARGS); int cmd_nl(ARGS); int cmd_basename(ARGS); int cmd_dirname(ARGS); int cmd_seq(ARGS);
 int cmd_printf(ARGS); int cmd_expr(ARGS); int cmd_test(ARGS); int cmd_which(ARGS); int cmd_md5sum(ARGS);
-int cmd_sha1sum(ARGS); int cmd_diff(ARGS); int cmd_xargs(ARGS); int cmd_yes(ARGS); int cmd_watch(ARGS); int cmd_chmod(ARGS); int cmd_chown(ARGS); int cmd_chgrp(ARGS); int cmd_groups(ARGS); int cmd_groupadd(ARGS); int cmd_groupdel(ARGS); int cmd_usermod(ARGS); int cmd_tar(ARGS); int cmd_backup(ARGS); int cmd_restore(ARGS); int cmd_crashlog(ARGS); int cmd_watchdog(ARGS); int cmd_devmem(ARGS); int cmd_memdump(ARGS);
+int cmd_sha1sum(ARGS); int cmd_alias(ARGS); int cmd_unalias(ARGS); int cmd_lscpu(ARGS); int cmd_sha256sum(ARGS); int cmd_sed(ARGS); int cmd_tac(ARGS); int cmd_cmp(ARGS); int cmd_paste(ARGS); int cmd_shuf(ARGS); int cmd_realpath(ARGS); int cmd_mktemp(ARGS); int cmd_diff(ARGS); int cmd_xargs(ARGS); int cmd_yes(ARGS); int cmd_watch(ARGS); int cmd_chmod(ARGS); int cmd_chown(ARGS); int cmd_chgrp(ARGS); int cmd_groups(ARGS); int cmd_groupadd(ARGS); int cmd_groupdel(ARGS); int cmd_usermod(ARGS); int cmd_tar(ARGS); int cmd_backup(ARGS); int cmd_restore(ARGS); int cmd_crashlog(ARGS); int cmd_watchdog(ARGS); int cmd_devmem(ARGS); int cmd_memdump(ARGS);
 int cmd_base64(ARGS); int cmd_cal(ARGS);
 // defined in lc_cmds_net.cpp
 int cmd_ifconfig(ARGS); int cmd_wifi(ARGS); int cmd_nslookup(ARGS); int cmd_ping(ARGS); int cmd_wget(ARGS);
 int cmd_curl(ARGS); int cmd_ota(ARGS); int cmd_mqtt(ARGS); int cmd_vncpasswd(ARGS); int cmd_gpio(ARGS); int cmd_adc(ARGS); int cmd_led(ARGS);
+int cmd_tone(ARGS); int cmd_servo(ARGS); int cmd_i2cdetect(ARGS); int cmd_i2cget(ARGS); int cmd_i2cset(ARGS);
 int cmd_ai(ARGS); int cmd_httpd(ARGS);
 int cmd_apt(ARGS);  // lc_apt.cpp
 int cmd_git(ARGS);  // lc_git.cpp
@@ -1021,7 +1037,9 @@ const BuiltinCmd commands[] PROGMEM = {
   {"head", cmd_head}, {"tail", cmd_tail}, {"wc", cmd_wc}, {"grep", cmd_grep}, {"hexdump", cmd_hexdump},
   {"sort", cmd_sort}, {"uniq", cmd_uniq}, {"cut", cmd_cut}, {"tr", cmd_tr}, {"rev", cmd_rev},
   {"tee", cmd_tee}, {"nl", cmd_nl}, {"diff", cmd_diff}, {"xargs", cmd_xargs}, {"yes", cmd_yes},
-  {"base64", cmd_base64}, {"md5sum", cmd_md5sum}, {"sha1sum", cmd_sha1sum},
+  {"base64", cmd_base64}, {"md5sum", cmd_md5sum}, {"sha1sum", cmd_sha1sum}, {"sha256sum", cmd_sha256sum},
+  {"sed", cmd_sed}, {"tac", cmd_tac}, {"cmp", cmd_cmp}, {"paste", cmd_paste}, {"shuf", cmd_shuf}, {"realpath", cmd_realpath},
+  {"mktemp", cmd_mktemp},
   {"basename", cmd_basename}, {"dirname", cmd_dirname}, {"seq", cmd_seq}, {"printf", cmd_printf},
   {"expr", cmd_expr}, {"test", cmd_test}, {"[", cmd_test}, {"true", cmd_true}, {"false", cmd_false},
   {"which", cmd_which}, {"type", cmd_which}, {"edit", cmd_edit}, {"vi", cmd_edit},
@@ -1029,9 +1047,9 @@ const BuiltinCmd commands[] PROGMEM = {
   {"python", cmd_python}, {"python3", cmd_python}, {"lpy", cmd_python}, {"basic", cmd_basic},
   {"uname", cmd_uname}, {"hostname", cmd_hostname}, {"uptime", cmd_uptime}, {"free", cmd_free},
   {"df", cmd_df}, {"mount", cmd_mount}, {"dmesg", cmd_dmesg}, {"date", cmd_date}, {"cal", cmd_cal},
-  {"env", cmd_env}, {"printenv", cmd_env}, {"export", cmd_export}, {"unset", cmd_unset},
+  {"env", cmd_env}, {"printenv", cmd_env}, {"export", cmd_export}, {"unset", cmd_unset}, {"alias", cmd_alias}, {"unalias", cmd_unalias},
   {"history", cmd_history}, {"clear", cmd_clear}, {"sleep", cmd_sleep}, {"time", cmd_time}, {"watch", cmd_watch},
-  {"sync", cmd_sync}, {"nproc", cmd_nproc}, {"cpufreq", cmd_cpufreq}, {"logger", cmd_logger},
+  {"sync", cmd_sync}, {"nproc", cmd_nproc}, {"lscpu", cmd_lscpu}, {"cpufreq", cmd_cpufreq}, {"logger", cmd_logger},
   {"ps", cmd_ps}, {"top", cmd_top}, {"meminfo", cmd_meminfo}, {"crashlog", cmd_crashlog}, {"tar", cmd_tar}, {"chmod", cmd_chmod}, {"chown", cmd_chown}, {"chgrp", cmd_chgrp}, {"groups", cmd_groups}, {"groupadd", cmd_groupadd}, {"groupdel", cmd_groupdel}, {"usermod", cmd_usermod}, {"backup", cmd_backup}, {"restore", cmd_restore}, {"watchdog", cmd_watchdog}, {"devmem", cmd_devmem}, {"memdump", cmd_memdump}, {"kill", cmd_kill}, {"killall", cmd_killall}, {"pidof", cmd_pidof},
   {"jobs", cmd_jobs}, {"fg", cmd_fg}, {"bg", cmd_bg}, {"nohup", cmd_nohup}, {"service", cmd_service},
   {"crontab", cmd_crontab},
@@ -1043,7 +1061,8 @@ const BuiltinCmd commands[] PROGMEM = {
   {"vncpasswd", cmd_vncpasswd},
 #endif
   {"ai", cmd_ai}, {"apt", cmd_apt}, {"apt-get", cmd_apt}, {"git", cmd_git},
-  {"gpio", cmd_gpio}, {"adc", cmd_adc}, {"led", cmd_led},
+  {"gpio", cmd_gpio}, {"adc", cmd_adc}, {"led", cmd_led}, {"tone", cmd_tone}, {"servo", cmd_servo},
+  {"i2cdetect", cmd_i2cdetect}, {"i2cget", cmd_i2cget}, {"i2cset", cmd_i2cset},
   {"mkfs", cmd_mkfs}, {"reboot", cmd_reboot}, {"poweroff", cmd_poweroff}, {"liftfetch", cmd_liftfetch},
   {"apps", cmd_apps}, {"exit", cmd_exit}, {"logout", cmd_exit},
 };
@@ -1051,22 +1070,22 @@ const int commandCount = sizeof(commands) / sizeof(commands[0]);
 
 static const char HELP[] PROGMEM =
   "files      ls cd pwd cat touch mkdir rm rmdir cp mv tree find du stat edit tar backup restore chmod chown chgrp\n"
-  "text       echo printf head tail wc grep sort uniq cut tr rev tee nl diff\n"
-  "           hexdump base64 md5sum sha1sum xargs yes seq basename dirname\n"
-  "shell      sh source read test [ expr true false which export unset env\n"
+  "text       echo printf head tail wc grep sed sort uniq cut tr rev tac tee nl diff cmp paste shuf\n"
+  "           hexdump base64 md5sum sha1sum sha256sum xargs yes seq basename dirname realpath mktemp\n"
+  "shell      sh source read test [ expr true false which export unset env alias unalias\n"
   "           history clear sleep time watch exit logout\n"
   "processes  ps top kill killall pidof jobs fg bg wait nohup service crontab\n"
-  "system     uname hostname uptime free meminfo df mount dmesg crashlog watchdog date cal sync nproc cpufreq devmem memdump\n"
+  "system     uname hostname uptime free meminfo df mount dmesg crashlog watchdog date cal sync nproc lscpu cpufreq devmem memdump\n"
   "           logger reboot poweroff mkfs liftfetch\n"
   "users      whoami id who passwd useradd userdel usermod groups groupadd groupdel su vncpasswd\n"
   "network    ifconfig wifi nslookup ping wget curl httpd ota mqtt ai\n"
-  "hardware   gpio adc led\n"
+  "hardware   gpio [readall|mode|write|toggle|read|pwm] adc led tone servo i2cdetect i2cget i2cset\n"
   "packages   apt update | install | remove | list | search | show | upgrade\n"
   "           git clone owner/repo [dir] [-p path] | git pull | git status | git log\n"
   "programs   python <file.py>   basic [file.bas]   apps (C++ programs built into the firmware)\n"
   "\n"
   "lsh syntax: a | b   a > f   a >> f   a < f   a; b   a && b   a || b   cmd &\n"
-  "  if/elif/else/fi  while/until/do/done  for x in ...; do ...; done  break\n"
+  "  if/elif/else/fi  while/until/do/done  for x in ...; do ...; done  break  f() { ...; }  alias\n"
   "  $VAR $1 $# $? $! $$  $(cmd)  $((1+2))  *.txt  'quotes' \"quotes\"\n"
   "keys: Tab complete  Up/Down history  Ctrl-C stop  Ctrl-Z suspend  Ctrl-D logout\n";
 

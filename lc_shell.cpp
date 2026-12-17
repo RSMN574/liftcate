@@ -41,6 +41,47 @@ void envPrint(Print& out) {
     if (envK[i].length() && envK[i] != "?" && envK[i] != "!") out.println(envK[i] + "=" + envV[i]);
 }
 
+// aliases: "name=value\n" lines (shared by all sessions, like the environment)
+static String aliases;
+String aliasGet(const String& name) {
+  String k = String('\n') + name + '=';
+  String a = String('\n') + aliases;
+  int i = a.indexOf(k);
+  if (i < 0) return String();
+  int e = a.indexOf('\n', i + 1);
+  return a.substring(i + k.length(), e < 0 ? a.length() : e);
+}
+static void aliasDel(const String& name) {
+  String a = String('\n') + aliases, k = String('\n') + name + '=';
+  int i = a.indexOf(k);
+  if (i < 0) return;
+  int e = a.indexOf('\n', i + 1);
+  a.remove(i, (e < 0 ? a.length() : e) - i);
+  aliases = a.substring(1);
+}
+int cmd_alias(ShellCtx& s, Print& out, int argc, String* argv, const String* in) {
+  if (argc < 2) { int st = 0; while (st < (int)aliases.length()) { int e = aliases.indexOf('\n', st); out.print(F("alias ")); String l = aliases.substring(st, e); int q = l.indexOf('='); out.print(l.substring(0, q + 1)); out.print('\''); out.print(l.substring(q + 1)); out.println('\''); st = e + 1; } return 0; }
+  int rc = 0;
+  for (int i = 1; i < argc; i++) {
+    int q = argv[i].indexOf('=');
+    if (q <= 0) {
+      String v = aliasGet(argv[i]);
+      if (v.length()) { out.print(F("alias ")); out.print(argv[i]); out.print(F("='")); out.print(v); out.println('\''); }
+      else { out.print(F("alias: ")); out.print(argv[i]); out.println(F(": not found")); rc = 1; }
+      continue;
+    }
+    String n = argv[i].substring(0, q);
+    aliasDel(n);
+    if (aliases.length() < 1024) aliases += n + '=' + argv[i].substring(q + 1) + '\n';
+  }
+  return rc;
+}
+int cmd_unalias(ShellCtx& s, Print& out, int argc, String* argv, const String* in) {
+  if (argc > 1 && argv[1] == F("-a")) { aliases = String(); return 0; }
+  for (int i = 1; i < argc; i++) aliasDel(argv[i]);
+  return 0;
+}
+
 String shellHostname() { return hostname; }
 void shellSetHostname(const String& h) {
   hostname = h;
@@ -74,7 +115,12 @@ struct Arith {
     if (eat("(")) { long v = orr(); eat(")"); return v; }
     if (eat("-")) return -atom();
     if (eat("!")) return !atom();
-    if (i < (int)e.length() && e[i] == '$') i++;
+    if (i < (int)e.length() && e[i] == '$') {  // $1 $# $? and $NAME
+      i++;
+      if (i < (int)e.length() && isdigit(e[i])) return jobArg(e[i++] - '0').toInt();
+      if (i < (int)e.length() && e[i] == '#') { i++; return jobArgCount(); }
+      if (i < (int)e.length() && e[i] == '?') { i++; return envGet("?").toInt(); }
+    }
     if (i < (int)e.length() && isdigit(e[i])) {
       long v = 0;
       while (i < (int)e.length() && isdigit(e[i])) v = v * 10 + (e[i++] - '0');

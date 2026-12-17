@@ -143,6 +143,7 @@ String expandWord(ShellCtx& s, const String& w);
 String shellHostname();
 void shellSetHostname(const String& h);
 String envGet(const String& k);
+String aliasGet(const String& name);  // "" if none
 void envSet(const String& k, const String& v);
 void envUnset(const String& k);
 void envPrint(Print& out);

@@ -24,6 +24,7 @@
 #include "lc_fs.h"
 #include "lc_job.h"
 #include "lc_mqtt.h"
+#include "lc_perm.h"
 
 // ============================================================ values
 enum VT : uint8_t { T_UNDEF, T_NONE, T_BOOL, T_INT, T_FLOAT, T_FUNC, T_BUILTIN, T_MODULE,
@@ -3593,6 +3594,12 @@ static void callBuiltin(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Va
         lfail(vm, F("FileNotFoundError"), String(F("No such file: ")) + quoteStr(toStr(a[0])));
         return;
       }
+      const String& u = vm.ctx->user;
+      if (f->mode == 'r' ? !permCanRead(u, f->path) : !permCanWrite(u, f->path)) {
+        lfail(vm, F("PermissionError"), String(F("Permission denied: ")) + quoteStr(toStr(a[0])));
+        return;
+      }
+      if (f->mode != 'r' && !LittleFS.exists(f->path)) { fsWriteFile(f->path, String()); permCreated(u, f->path); }
       if (f->mode == 'w' && !fsWriteFile(f->path, String())) {
         lfail(vm, F("OSError"), String(F("cannot write ")) + f->path);
         return;
@@ -3676,10 +3683,28 @@ static void callBuiltin(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Va
       if (v.length()) r = mkStr(v); else if (n > 1) r = a[1];
       return;
     }
-    case F_remove: NEED(1); if (!fsRemove(resolvePath(vm, a[0]))) lfail(vm, F("OSError"), F("cannot remove")); return;
-    case F_mkdir: NEED(1); if (!fsMkdirs(resolvePath(vm, a[0]))) lfail(vm, F("OSError"), F("cannot create directory")); return;
+    case F_remove: {
+      NEED(1);
+      String p = resolvePath(vm, a[0]);
+      if (!permCanDelete(vm.ctx->user, p)) { lfail(vm, F("PermissionError"), F("Permission denied")); return; }
+      if (!fsRemove(p)) lfail(vm, F("OSError"), F("cannot remove")); else permForget(p);
+      return;
+    }
+    case F_mkdir: {
+      NEED(1);
+      String p = resolvePath(vm, a[0]);
+      if (!permCanWrite(vm.ctx->user, p)) { lfail(vm, F("PermissionError"), F("Permission denied")); return; }
+      if (!fsMkdirs(p)) lfail(vm, F("OSError"), F("cannot create directory")); else permCreated(vm.ctx->user, p);
+      return;
+    }
     case F_getcwd: r = mkStr(vm.ctx->cwd); return;
-    case F_rename: NEED(2); if (!LittleFS.rename(resolvePath(vm, a[0]), resolvePath(vm, a[1]))) lfail(vm, F("OSError"), F("rename failed")); return;
+    case F_rename: {
+      NEED(2);
+      String x = resolvePath(vm, a[0]), y = resolvePath(vm, a[1]);
+      if (!permCanDelete(vm.ctx->user, x) || !permCanWrite(vm.ctx->user, y)) { lfail(vm, F("PermissionError"), F("Permission denied")); return; }
+      if (!LittleFS.rename(x, y)) lfail(vm, F("OSError"), F("rename failed")); else permMove(x, y);
+      return;
+    }
     case F_exists: NEED(1); { String p = resolvePath(vm, a[0]); r = mkBool(LittleFS.exists(p) || fsIsDir(p)); } return;
     case F_gmode: {
       NEED(2);
@@ -5387,7 +5412,7 @@ static int run(LpyVM& vm, Proc* p, uint32_t sliceMs, int stopDepth) {
           for (int g = 0; c.t == T_CLASS && g < 16 && !m; g++) { m = vm.names[CLS(c)->name] == want; c = CLS(c)->base; }
         }
         m = m || want == vm.etype || want == "Exception" || want == "BaseException" ||
-                 (want == "OSError" && vm.etype == "FileNotFoundError") ||
+                 (want == "OSError" && (vm.etype == "FileNotFoundError" || vm.etype == "PermissionError")) ||
                  (want == "ArithmeticError" && vm.etype == "ZeroDivisionError") ||
                  (want == "LookupError" && (vm.etype == "IndexError" || vm.etype == "KeyError"));
         pushm(vm, mkBool(m));

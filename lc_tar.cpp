@@ -87,12 +87,15 @@ static bool addPath(File& out, const String& path, bool verbose, Print& con, con
 }
 
 static int tarCreate(ShellCtx& s, Print& out, const String& file, std::vector<String>& paths, bool verbose) {
+  if (!chkWrite(s, out, "tar", file)) return 1;
   File o = LittleFS.open(file, "w");
   if (!o) { out.println("tar: cannot create " + file); return 1; }
+  permCreated(s.user, file);
   int count = 0;
   bool ok = true;
   for (auto& p : paths) {
     if (!LittleFS.exists(p)) { out.println("tar: " + p + F(": No such file")); continue; }
+    if (!chkRead(s, out, "tar", p)) continue;
     if (!addPath(o, p, verbose, out, file, count)) { ok = false; break; }
   }
   uint8_t z[512];
@@ -108,6 +111,7 @@ static int tarCreate(ShellCtx& s, Print& out, const String& file, std::vector<St
 
 // list (extract == false) or extract into dir
 static int tarRead(ShellCtx& s, Print& out, const String& file, const String& dir, bool extract, bool verbose) {
+  if (LittleFS.exists(file) && !chkRead(s, out, "tar", file)) return 1;
   File in = LittleFS.open(file, "r");
   if (!in) { out.println("tar: cannot open " + file); return 1; }
   uint8_t h[512];
@@ -135,15 +139,17 @@ static int tarRead(ShellCtx& s, Print& out, const String& file, const String& di
       else out.println(name);
     } else if (!safe) {
       out.println("tar: skipping unsafe path " + name);
-    } else if (s.user != "root" && !target.startsWith(homeOf(s.user) + "/") && !target.startsWith("/tmp/")) {
+    } else if (!permCanWrite(s.user, target) && !(isDir && LittleFS.exists(target))) {
       out.println("tar: " + target + F(": permission denied"));
       rc = 1;
     } else if (isDir) {
-      fsMkdirs(target);
+      if (!LittleFS.exists(target)) { fsMkdirs(target); permCreated(s.user, target); }
       if (verbose) out.println(target + "/");
     } else if (type == '0' || type == 0) {
       fsMkdirs(fsDirname(target));
+      bool isNew = !LittleFS.exists(target);
       File o = LittleFS.open(target, "w");
+      if (o && isNew) permCreated(s.user, target);
       if (!o) { out.println("tar: cannot write " + target); rc = 1; }
       uint8_t buf[256];
       uint32_t left = size;

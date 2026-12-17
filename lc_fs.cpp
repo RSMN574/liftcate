@@ -1,6 +1,7 @@
 #include "lc_fs.h"
 #include "lc_kernel.h"
 #include "lc_auth.h"
+#include "lc_perm.h"
 
 static void ensureDir(const char* p) {
   if (!LittleFS.exists(p)) LittleFS.mkdir(p);
@@ -37,6 +38,7 @@ void fsPopulateDefaults(bool force) {
   ensureFile("/etc/rc.local", F("# commands here run at boot (one per line)\n"
              "# example: gpio mode 2 out\n"), force);
   ensureFile("/etc/passwd", authDefaultPasswd(), force);
+  ensureFile("/etc/group", groupsDefaultFile(), force);
   ensureFile("/etc/ai.conf", F("# settings for the `ai` command (Claude API)\n"
              "# get a key at https://console.anthropic.com and put it here:\n"
              "# key=sk-ant-...\n"

@@ -4,6 +4,7 @@
 #include "lc_job.h"
 #include "lc_fs.h"
 #include "lc_lpy.h"
+#include "lc_perm.h"
 
 Job* curJob = nullptr;
 int16_t lastBgPid = 0;
@@ -308,6 +309,7 @@ static bool stepStmt(Job& j, Proc* p) {
         }
         path = fsResolve(j.ctx->cwd, homeOf(j.ctx->user), argv[1]);
         if (!LittleFS.exists(path) || fsIsDir(path)) { out.println("python: can't open file '" + argv[1] + "'"); j.lastRc = 2; return true; }
+        if (!permCanRead(j.ctx->user, path)) { out.println("python: " + argv[1] + F(": Permission denied")); j.lastRc = 1; return true; }
         String prog = fsReadFile(path);
         if (j.sync || !p) { j.lastRc = lpyRunSync(prog, *j.ctx, out, argv + 1, argc - 1); return true; }
         Proc* c = spawnChild(j, p, prog, "python " + argv[1], true, argv + 1, argc - 1, Job::PYTHON);

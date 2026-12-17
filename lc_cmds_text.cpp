@@ -266,7 +266,14 @@ int cmd_rev(ARGS) {
 int cmd_tee(ARGS) {
   bool app = hasFlag(argc, argv, "-a");
   String data = in ? *in : String();
-  for (int i = 1; i < argc; i++) if (argv[i] != "-a") fsWriteFile(P(argv[i]), data, app);
+  for (int i = 1; i < argc; i++) {
+    if (argv[i] == "-a") continue;
+    String p = P(argv[i]);
+    if (!chkWrite(s, out, "tee", p)) continue;
+    bool isNew = !LittleFS.exists(p);
+    fsWriteFile(p, data, app);
+    if (isNew) permCreated(s.user, p);
+  }
   out.print(data);
   return 0;
 }

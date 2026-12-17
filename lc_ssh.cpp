@@ -16,6 +16,7 @@
 #include "lc_auth.h"
 #include "lc_shell.h"
 #include "lc_job.h"
+#include "lc_perm.h"
 #ifndef HOST_MOCK
 #include <StackThunk.h>
 #endif
@@ -484,11 +485,7 @@ static void consumed(size_t n) {  // give the client more window
 }
 
 // ---------------------------------------------------------------- scp (legacy protocol: scp -O)
-static bool userCanWrite(const String& p) {
-  if (C->user == "root") return true;
-  String h = homeOf(C->user);
-  return p == h || p.startsWith(h + "/");
-}
+static bool userCanWrite(const String& p) { return permCanWrite(C->user, p); }
 static String userPath(const String& p) { return fsResolve(homeOf(C->user), homeOf(C->user), p); }
 
 static void scpPump() {
@@ -501,6 +498,7 @@ static void scpPump() {
         k.chIn.erase(k.chIn.begin());
         consumed(1);
         if (k.f) k.f.close();
+        permCreated(k.user, k.scpFile);
         klog(String(F("sshd: scp upload ")) + k.scpFile);
         chSend(String('\0'));
         k.scpStage = 0;
@@ -555,6 +553,11 @@ static void scpPump() {
     if (k.scpStage == 0) {
       if (!LittleFS.exists(k.scpPath) || fsIsDir(k.scpPath)) {
         chSend(String("\x01scp: ") + k.scpPath + ": No such file\n");
+        chFinish(1);
+        return;
+      }
+      if (!permCanRead(k.user, k.scpPath)) {
+        chSend(String("\x01scp: ") + k.scpPath + ": Permission denied\n");
         chFinish(1);
         return;
       }
@@ -711,7 +714,9 @@ static void sftpRequest(const uint8_t* p, size_t n) {
         bool wr = pflags & (0x02 | 0x08 | 0x10);  // WRITE, CREAT, TRUNC
         if (wr && !userCanWrite(path)) { sftpStatus(id, ST_PERMISSION, "Permission denied"); return; }
         if (!wr && (!LittleFS.exists(path) || fsIsDir(path))) { sftpStatus(id, ST_NO_SUCH_FILE, "No such file"); return; }
+        if (!wr && !permCanRead(k.user, path)) { sftpStatus(id, ST_PERMISSION, "Permission denied"); return; }
         if (wr) fsMkdirs(fsDirname(path));
+        if (wr && !LittleFS.exists(path)) { File t = LittleFS.open(path, "w"); t.close(); permCreated(k.user, path); }
         const char* mode = !wr ? "r" : (pflags & 0x10) ? "w" : (pflags & 0x04) ? "a" : (LittleFS.exists(path) ? "r+" : "w");
         k.h[hi] = LittleFS.open(path, mode);
         if (!k.h[hi]) { sftpStatus(id, ST_FAILURE, "cannot open"); return; }
@@ -794,22 +799,27 @@ static void sftpRequest(const uint8_t* p, size_t n) {
     }
     case FX_REMOVE: case FX_RMDIR: {
       String path = cleanPath(r.string());
-      if (!userCanWrite(path) || path == "/") { sftpStatus(id, ST_PERMISSION, "Permission denied"); return; }
+      if (!permCanDelete(k.user, path) || path == "/") { sftpStatus(id, ST_PERMISSION, "Permission denied"); return; }
       if (!LittleFS.exists(path)) { sftpStatus(id, ST_NO_SUCH_FILE, "No such file"); return; }
       bool ok = t == FX_RMDIR ? fsRemoveRecursive(path) : fsRemove(path);
+      if (ok) permForget(path);
       sftpStatus(id, ok ? ST_OK : ST_FAILURE, ok ? "" : "failed");
       return;
     }
     case FX_MKDIR: {
       String path = cleanPath(r.string());
       if (!userCanWrite(path)) { sftpStatus(id, ST_PERMISSION, "Permission denied"); return; }
-      sftpStatus(id, fsMkdirs(path) ? ST_OK : ST_FAILURE, "");
+      bool ok = fsMkdirs(path);
+      if (ok) permCreated(k.user, path);
+      sftpStatus(id, ok ? ST_OK : ST_FAILURE, "");
       return;
     }
     case FX_RENAME: {
       String a = cleanPath(r.string()), b = cleanPath(r.string());
-      if (!userCanWrite(a) || !userCanWrite(b)) { sftpStatus(id, ST_PERMISSION, "Permission denied"); return; }
-      sftpStatus(id, LittleFS.rename(a, b) ? ST_OK : ST_FAILURE, "");
+      if (!permCanDelete(k.user, a) || !userCanWrite(b)) { sftpStatus(id, ST_PERMISSION, "Permission denied"); return; }
+      bool ok = LittleFS.rename(a, b);
+      if (ok) permMove(a, b);
+      sftpStatus(id, ok ? ST_OK : ST_FAILURE, "");
       return;
     }
     case FX_SETSTAT: case FX_FSETSTAT:

@@ -5,6 +5,7 @@
 #include "lc_auth.h"
 #include "lc_job.h"
 #include "lc_app.h"
+#include "lc_perm.h"
 
 LcSession sessions[1 + LC_MAX_TELNET];
 const int sessionCount = 1 + LC_MAX_TELNET;
@@ -339,6 +340,7 @@ static int runSimple(ShellCtx& s, const String& seg, Print& out, const String* i
     inBuf = procfsRead(p, ok);
     if (!ok) {
       if (!LittleFS.exists(p) || fsIsDir(p)) { out.println("lsh: " + inFile + F(": No such file")); return 1; }
+      if (!permCanRead(s.user, p)) { out.println("lsh: " + inFile + F(": Permission denied")); return 1; }
       inBuf = fsReadFile(p);
     }
     in = &inBuf;
@@ -348,6 +350,7 @@ static int runSimple(ShellCtx& s, const String& seg, Print& out, const String* i
   if (!cmd) {
     String path;
     if (isScriptPath(s, argv[0], path)) {
+      if (!permCanRead(s.user, path)) { out.println("lsh: " + argv[0] + F(": Permission denied")); return 126; }
       String prog = fsReadFile(path);
       return jobRunSync(prog, s, pipeOut ? *pipeOut : out, argv, argc);
     }
@@ -363,8 +366,11 @@ static int runSimple(ShellCtx& s, const String& seg, Print& out, const String* i
     if (p == "/dev/null") target = &nul;
     else if (p == "/dev/console" || p == "/dev/tty") target = &out;
     else {
+      if (!permCanWrite(s.user, p)) { out.println(String(F("lsh: ")) + outFile + F(": Permission denied")); return 1; }
+      bool isNew = !LittleFS.exists(p);
       fo.f = LittleFS.open(p, append ? "a" : "w");
       if (!fo.f) { out.println(String(F("lsh: cannot write ")) + outFile); return 1; }
+      if (isNew) permCreated(s.user, p);
       target = &fo;
     }
   }
@@ -582,8 +588,11 @@ void shellBeginEdit(LcSession& s, const String& path) {
 static void editLine(LcSession& s, const String& line) {
   Print& o = s.term;
   if (line == ":wq" || line == ":w" || line == ":x") {
-    if (fsWriteFile(s.editPath, s.editBuf)) o.println(String(F("saved ")) + s.editBuf.length() + F(" bytes"));
-    else o.println(F("lce: write failed"));
+    if (!permCanWrite(s.ctx.user, s.editPath)) o.println(F("lce: permission denied, not saved"));
+    else if (bool isNew = !LittleFS.exists(s.editPath); fsWriteFile(s.editPath, s.editBuf)) {
+      if (isNew) permCreated(s.ctx.user, s.editPath);
+      o.println(String(F("saved ")) + s.editBuf.length() + F(" bytes"));
+    } else o.println(F("lce: write failed"));
     if (line == ":w") return;
     s.state = LcSession::SHELL;
   } else if (line == ":q") {

@@ -9,6 +9,7 @@
 #include "lc_fs.h"
 #include "lc_auth.h"
 #include "lc_shell.h"
+#include "lc_perm.h"
 
 static const uint16_t FTP_PORT = 21, FTP_DATA_PORT = 50009;
 
@@ -30,11 +31,7 @@ static void reply(int code, const String& msg) {
   ctrl.print(String(code) + " " + msg + "\r\n");
 }
 
-static bool canWrite(const String& p) {
-  if (user == "root") return true;
-  String h = homeOf(user);
-  return p == h || p.startsWith(h + "/");
-}
+static bool canWrite(const String& p) { return permCanWrite(user, p); }
 static String absPath(const String& arg) {
   if (!arg.length()) return cwd;
   return fsResolve(cwd, homeOf(user), arg);
@@ -145,6 +142,7 @@ static void command(const String& ln) {
   if (cmd == "RETR") {
     String p = absPath(arg);
     if (!LittleFS.exists(p) || fsIsDir(p)) { reply(550, F("No such file")); return; }
+    if (!permCanRead(user, p)) { reply(550, F("Permission denied")); return; }
     if (!openData()) return;
     xfile = LittleFS.open(p, "r");
     reply(150, String(F("Sending ")) + p + " (" + xfile.size() + F(" bytes)"));
@@ -157,8 +155,10 @@ static void command(const String& ln) {
     if (!canWrite(p)) { reply(550, F("Permission denied")); return; }
     if (!openData()) return;
     fsMkdirs(fsDirname(p));
+    bool isNew = !LittleFS.exists(p);
     xfile = LittleFS.open(p, cmd == "APPE" ? "a" : "w");
     if (!xfile) { reply(550, F("Cannot write")); endData(); return; }
+    if (isNew) permCreated(user, p);
     reply(150, F("Ready to receive"));
     xfer = X_STOR;
     xpath = p;
@@ -167,16 +167,17 @@ static void command(const String& ln) {
   }
   if (cmd == "DELE" || cmd == "RMD" || cmd == "XRMD") {
     String p = absPath(arg);
-    if (!canWrite(p) || p == "/") { reply(550, F("Permission denied")); return; }
+    if (!permCanDelete(user, p) || p == "/") { reply(550, F("Permission denied")); return; }
     if (!LittleFS.exists(p)) { reply(550, F("No such file")); return; }
     bool ok = fsIsDir(p) ? fsRemoveRecursive(p) : fsRemove(p);
+    if (ok) permForget(p);
     reply(ok ? 250 : 550, ok ? F("Deleted") : F("Delete failed"));
     return;
   }
   if (cmd == "MKD" || cmd == "XMKD") {
     String p = absPath(arg);
     if (!canWrite(p)) { reply(550, F("Permission denied")); return; }
-    if (fsMkdirs(p)) reply(257, "\"" + p + "\" created"); else reply(550, F("Failed"));
+    if (fsMkdirs(p)) { permCreated(user, p); reply(257, "\"" + p + "\" created"); } else reply(550, F("Failed"));
     return;
   }
   if (cmd == "RNFR") {
@@ -187,8 +188,10 @@ static void command(const String& ln) {
   }
   if (cmd == "RNTO") {
     String p = absPath(arg);
-    if (!canWrite(p) || !canWrite(renameFrom)) { reply(550, F("Permission denied")); return; }
-    reply(LittleFS.rename(renameFrom, p) ? 250 : 550, F("Rename done"));
+    if (!canWrite(p) || !permCanDelete(user, renameFrom)) { reply(550, F("Permission denied")); return; }
+    bool ok = LittleFS.rename(renameFrom, p);
+    if (ok) permMove(renameFrom, p);
+    reply(ok ? 250 : 550, ok ? F("Rename done") : F("Rename failed"));
     return;
   }
   reply(502, F("Command not implemented"));

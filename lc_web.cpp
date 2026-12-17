@@ -3,6 +3,7 @@
 #if LC_WITH_HTTPD
 #include <ESP8266WebServer.h>
 #include <LittleFS.h>
+#include "lc_perm.h"
 #include "lc_shell.h"
 #include "lc_fs.h"
 #include "lc_kernel.h"
@@ -284,6 +285,7 @@ void webSetupApps(ESP8266WebServer& w) {
     if (!webAuth(true)) return;
     String p = W->arg("p");
     if (!safePath(p) || !fsIsDir(p)) { W->send(404, "application/json", "[]"); return; }
+    if (!permCanRead(webUser, p)) { W->send(403, "application/json", "[]"); return; }
     String o = "[";
     Dir d = LittleFS.openDir(p);
     bool first = true;
@@ -306,6 +308,7 @@ void webSetupApps(ESP8266WebServer& w) {
     if (!webAuth(true)) return;
     String p = W->arg("p");
     if (!safePath(p) || !LittleFS.exists(p) || fsIsDir(p)) { W->send(404, "text/plain", F("not found\n")); return; }
+    if (!permCanRead(webUser, p)) { W->send(403, "text/plain", F("permission denied\n")); return; }
     File f = LittleFS.open(p, "r");
     if (W->hasArg("a")) W->sendHeader(F("Content-Disposition"), String(F("attachment; filename=\"")) + fsBasename(p) + "\"");
     W->streamFile(f, webContentType(p));
@@ -315,14 +318,19 @@ void webSetupApps(ESP8266WebServer& w) {
     if (!webAuth(true)) return;
     String p = W->arg("p");
     if (!safePath(p) || p == "/" || !LittleFS.exists(p)) { W->send(404, "text/plain", F("not found")); return; }
+    if (!permCanDelete(webUser, p)) { W->send(403, "text/plain", F("permission denied")); return; }
     bool ok = fsIsDir(p) ? fsRemoveRecursive(p) : fsRemove(p);
+    if (ok) permForget(p);
     klog(String(F("httpd: ")) + webUser + F(" deleted ") + p);
     W->send(200, "text/plain", ok ? String(F("deleted ")) + p : String(F("delete failed")));
   });
   w.on(F("/api/mkdir"), HTTP_POST, []() {
     if (!webAuth(true)) return;
     String p = W->arg("p");
-    W->send(200, "text/plain", safePath(p) && fsMkdirs(p) ? F("ok") : F("failed"));
+    if (safePath(p) && !permCanWrite(webUser, p)) { W->send(403, "text/plain", F("permission denied")); return; }
+    bool ok = safePath(p) && fsMkdirs(p);
+    if (ok) permCreated(webUser, p);
+    W->send(200, "text/plain", ok ? F("ok") : F("failed"));
   });
   w.on(F("/api/up"), HTTP_POST,
     []() {
@@ -338,9 +346,12 @@ void webSetupApps(ESP8266WebServer& w) {
         if (!webAuth(true)) { upErr = F("login required"); return; }
         if (!safePath(dir) || !name.length() || name.indexOf('/') >= 0) { upErr = F("bad path"); return; }
         String path = (dir == "/" ? String() : dir) + "/" + name;
+        if (!permCanWrite(webUser, path)) { upErr = String(F("permission denied: ")) + path; return; }
         fsMkdirs(dir);
+        bool isNew = !LittleFS.exists(path);
         upFile = LittleFS.open(path, "w");
         if (!upFile) upErr = String(F("cannot write ")) + path;
+        else if (isNew) permCreated(webUser, path);
         else klog(String(F("httpd: upload ")) + path);
       } else if (u.status == UPLOAD_FILE_WRITE) {
         if (upFile && upFile.write(u.buf, u.currentSize) != u.currentSize) { upErr = F("disk full?"); upFile.close(); }

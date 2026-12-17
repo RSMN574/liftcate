@@ -992,6 +992,7 @@ int cmd_ifconfig(ARGS); int cmd_wifi(ARGS); int cmd_nslookup(ARGS); int cmd_ping
 int cmd_curl(ARGS); int cmd_ota(ARGS); int cmd_mqtt(ARGS); int cmd_vncpasswd(ARGS); int cmd_gpio(ARGS); int cmd_adc(ARGS); int cmd_led(ARGS);
 int cmd_ai(ARGS); int cmd_httpd(ARGS);
 int cmd_apt(ARGS);  // lc_apt.cpp
+int cmd_git(ARGS);  // lc_git.cpp
 static int cmd_help(ARGS);
 static int cmd_apps(ARGS);
 static int cmd_noop(ARGS) { return 0; }  // keywords handled by the interpreter
@@ -1040,7 +1041,7 @@ const BuiltinCmd commands[] PROGMEM = {
 #if LC_WITH_VNC
   {"vncpasswd", cmd_vncpasswd},
 #endif
-  {"ai", cmd_ai}, {"apt", cmd_apt}, {"apt-get", cmd_apt},
+  {"ai", cmd_ai}, {"apt", cmd_apt}, {"apt-get", cmd_apt}, {"git", cmd_git},
   {"gpio", cmd_gpio}, {"adc", cmd_adc}, {"led", cmd_led},
   {"mkfs", cmd_mkfs}, {"reboot", cmd_reboot}, {"poweroff", cmd_poweroff}, {"liftfetch", cmd_liftfetch},
   {"apps", cmd_apps}, {"exit", cmd_exit}, {"logout", cmd_exit},
@@ -1060,6 +1061,7 @@ static const char HELP[] PROGMEM =
   "network    ifconfig wifi nslookup ping wget curl httpd ota mqtt ai\n"
   "hardware   gpio adc led\n"
   "packages   apt update | install | remove | list | search | show | upgrade\n"
+  "           git clone owner/repo [dir] [-p path] | git pull | git status | git log\n"
   "programs   python <file.py>   apps (C++ programs built into the firmware)\n"
   "\n"
   "lsh syntax: a | b   a > f   a >> f   a < f   a; b   a && b   a || b   cmd &\n"

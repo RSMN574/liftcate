@@ -61,15 +61,16 @@ static void skipSp(BasicVM& v) { while (*v.p == ' ' || *v.p == '\t') v.p++; }
 static bool isIdStart(char c) { return isalpha((unsigned char)c) || c == '_'; }
 static bool isIdChar(char c) { return isalnum((unsigned char)c) || c == '_'; }
 // keyword at p (case-insensitive, not followed by a name character); consumes it
-static bool kw(BasicVM& v, const char* w) {
+static bool kwP(BasicVM& v, PGM_P w) {
   skipSp(v);
-  size_t n = strlen(w);
-  if (strncasecmp(v.p, w, n)) return false;
+  size_t n = strlen_P(w);
+  if (strncasecmp_P(v.p, w, n)) return false;
   char c = v.p[n];
-  if (isIdChar(c) && isalpha((unsigned char)w[n - 1])) return false;
+  if (isIdChar(c) && isalpha((unsigned char)pgm_read_byte(w + n - 1))) return false;
   v.p += n;
   return true;
 }
+#define kw(v, s) kwP(v, PSTR(s))
 static bool sym(BasicVM& v, char c) {
   skipSp(v);
   if (*v.p != c) return false;
@@ -174,18 +175,19 @@ static bool arrIndex(BasicVM& v, const String& k, BArr*& a, uint32_t& ix) {
   return true;
 }
 
+#define FEQ(s) (strcmp_P(f.c_str(), PSTR(s)) == 0)
 static BVal callFn(BasicVM& v, const String& f) {
   // every function takes its arguments in parentheses (TIMER and TIME$ take none)
-  if (f == "TIMER") return mkN(millis() / 1000.0f);
-  if (f == "TIME$" || f == "DATE$") {
+  if (FEQ("TIMER")) return mkN(millis() / 1000.0f);
+  if (FEQ("TIME$") || FEQ("DATE$")) {
     time_t t = time(nullptr);
     struct tm lt;
     localtime_r(&t, &lt);
     char b[16];
-    if (f == "TIME$") strftime(b, sizeof b, "%H:%M:%S", &lt); else strftime(b, sizeof b, "%Y-%m-%d", &lt);
+    if (FEQ("TIME$")) strftime(b, sizeof b, "%H:%M:%S", &lt); else strftime(b, sizeof b, "%Y-%m-%d", &lt);
     return mkS(b);
   }
-  if (f == "RND" && !(skipSp(v), *v.p == '(')) return mkN(random(0x7FFFFFFF) / 2147483648.0f);
+  if (FEQ("RND") && !(skipSp(v), *v.p == '(')) return mkN(random(0x7FFFFFFF) / 2147483648.0f);
   if (!expect(v, '(')) return BVal();
   std::vector<BVal> a;
   if (!sym(v, ')')) {
@@ -195,64 +197,69 @@ static BVal callFn(BasicVM& v, const String& f) {
   if (v.err) return BVal();
   auto N = [&](size_t i) -> float { if (i >= a.size() || a[i].s) { berr(v, String(F("bad argument to ")) + f); return 0; } return a[i].n; };
   auto S = [&](size_t i) -> String { if (i >= a.size() || !a[i].s) { berr(v, String(F("bad argument to ")) + f); return String(); } return a[i].str; };
-  if (f == "ABS") return mkN(fabsf(N(0)));
-  if (f == "INT") return mkN(floorf(N(0)));
-  if (f == "FIX") return mkN(truncf(N(0)));
-  if (f == "SGN") { float x = N(0); return mkN(x > 0 ? 1 : x < 0 ? -1 : 0); }
-  if (f == "SQR") { float x = N(0); if (x < 0) { berr(v, F("illegal function call (SQR of a negative)")); return BVal(); } return mkN(sqrtf(x)); }
-  if (f == "SIN") return mkN(sinf(N(0)));
-  if (f == "COS") return mkN(cosf(N(0)));
-  if (f == "TAN") return mkN(tanf(N(0)));
-  if (f == "ATN") return mkN(atanf(N(0)));
-  if (f == "EXP") return mkN(expf(N(0)));
-  if (f == "LOG") { float x = N(0); if (x <= 0) { berr(v, F("illegal function call (LOG)")); return BVal(); } return mkN(logf(x)); }
-  if (f == "RND") {
+  if (FEQ("ABS")) return mkN(fabsf(N(0)));
+  if (FEQ("INT")) return mkN(floorf(N(0)));
+  if (FEQ("FIX")) return mkN(truncf(N(0)));
+  if (FEQ("SGN")) { float x = N(0); return mkN(x > 0 ? 1 : x < 0 ? -1 : 0); }
+  if (FEQ("SQR")) { float x = N(0); if (x < 0) { berr(v, F("illegal function call (SQR of a negative)")); return BVal(); } return mkN(sqrtf(x)); }
+  if (FEQ("SIN")) return mkN(sinf(N(0)));
+  if (FEQ("COS")) return mkN(cosf(N(0)));
+  if (FEQ("TAN")) return mkN(tanf(N(0)));
+  if (FEQ("ATN")) return mkN(atanf(N(0)));
+  if (FEQ("EXP")) return mkN(expf(N(0)));
+  if (FEQ("LOG")) { float x = N(0); if (x <= 0) { berr(v, F("illegal function call (LOG)")); return BVal(); } return mkN(logf(x)); }
+  if (FEQ("RND")) {
     float x = a.empty() ? 1 : N(0);
     if (x > 1) return mkN(1 + random((int32_t)x));  // RND(6) -> 1..6
     return mkN(random(0x7FFFFFFF) / 2147483648.0f);
   }
-  if (f == "MIN") return mkN(fminf(N(0), N(1)));
-  if (f == "MAX") return mkN(fmaxf(N(0), N(1)));
-  if (f == "LEN") return mkN(S(0).length());
-  if (f == "VAL") return mkN(S(0).toFloat());
-  if (f == "ASC") { String s = S(0); return mkN(s.length() ? (uint8_t)s[0] : 0); }
-  if (f == "CHR$") return mkS(String((char)(int)N(0)));
-  if (f == "STR$") return mkS(fmtNum(N(0)));
-  if (f == "LEFT$") { String s = S(0); int n = N(1); return mkS(s.substring(0, n < 0 ? 0 : n)); }
-  if (f == "RIGHT$") { String s = S(0); int n = N(1); return mkS(n >= (int)s.length() ? s : s.substring(s.length() - (n < 0 ? 0 : n))); }
-  if (f == "MID$") {
+  if (FEQ("MIN")) return mkN(fminf(N(0), N(1)));
+  if (FEQ("MAX")) return mkN(fmaxf(N(0), N(1)));
+  if (FEQ("LEN")) return mkN(S(0).length());
+  if (FEQ("VAL")) return mkN(S(0).toFloat());
+  if (FEQ("ASC")) { String s = S(0); return mkN(s.length() ? (uint8_t)s[0] : 0); }
+  if (FEQ("CHR$")) return mkS(String((char)(int)N(0)));
+  if (FEQ("STR$")) return mkS(fmtNum(N(0)));
+  if (FEQ("LEFT$")) { String s = S(0); int n = N(1); return mkS(s.substring(0, n < 0 ? 0 : n)); }
+  if (FEQ("RIGHT$")) { String s = S(0); int n = N(1); return mkS(n >= (int)s.length() ? s : s.substring(s.length() - (n < 0 ? 0 : n))); }
+  if (FEQ("MID$")) {
     String s = S(0);
     int st = (int)N(1) - 1, n = a.size() > 2 ? (int)N(2) : (int)s.length();
     if (st < 0) st = 0;
     return mkS(s.substring(st, st + (n < 0 ? 0 : n)));
   }
-  if (f == "INSTR") {
+  if (FEQ("INSTR")) {
     if (a.size() == 3) { int st = (int)N(0) - 1; return mkN(S(1).indexOf(S(2), st < 0 ? 0 : st) + 1); }
     return mkN(S(0).indexOf(S(1)) + 1);
   }
-  if (f == "UCASE$" || f == "UPPER$") { String s = S(0); s.toUpperCase(); return mkS(s); }
-  if (f == "LCASE$" || f == "LOWER$") { String s = S(0); s.toLowerCase(); return mkS(s); }
-  if (f == "STRING$") {
+  if (FEQ("UCASE$") || FEQ("UPPER$")) { String s = S(0); s.toUpperCase(); return mkS(s); }
+  if (FEQ("LCASE$") || FEQ("LOWER$")) { String s = S(0); s.toLowerCase(); return mkS(s); }
+  if (FEQ("STRING$")) {
     int n = N(0);
     char c = a.size() > 1 && a[1].s ? (a[1].str.length() ? a[1].str[0] : ' ') : (char)(a.size() > 1 ? (int)a[1].n : ' ');
     String s;
     for (int i = 0; i < n && i < 1000; i++) s += c;
     return mkS(s);
   }
-  if (f == "SPACE$") { String s; for (int i = 0; i < (int)N(0) && i < 1000; i++) s += ' '; return mkS(s); }
-  if (f == "DREAD") return mkN(digitalRead((int)N(0)));
-  if (f == "AREAD") return mkN(analogRead(A0));
+  if (FEQ("SPACE$")) { String s; for (int i = 0; i < (int)N(0) && i < 1000; i++) s += ' '; return mkS(s); }
+  if (FEQ("DREAD")) return mkN(digitalRead((int)N(0)));
+  if (FEQ("AREAD")) return mkN(analogRead(A0));
   berr(v, String(F("unknown function ")) + f);
   return BVal();
 }
 
+static const char FN_NAMES[] PROGMEM = "ABS INT FIX SGN SQR SIN COS TAN ATN EXP LOG RND MIN MAX LEN VAL ASC CHR$ STR$ "
+  "LEFT$ RIGHT$ MID$ INSTR UCASE$ UPPER$ LCASE$ LOWER$ STRING$ SPACE$ DREAD AREAD TIMER TIME$ DATE$ ";
 static bool isFnName(const String& n) {
-  static const char* const FN[] = {"ABS", "INT", "FIX", "SGN", "SQR", "SIN", "COS", "TAN", "ATN", "EXP", "LOG", "RND",
-                                   "MIN", "MAX", "LEN", "VAL", "ASC", "CHR$", "STR$", "LEFT$", "RIGHT$", "MID$", "INSTR",
-                                   "UCASE$", "UPPER$", "LCASE$", "LOWER$", "STRING$", "SPACE$", "DREAD", "AREAD",
-                                   "TIMER", "TIME$", "DATE$"};
-  for (auto f : FN) if (n == f) return true;
-  return false;
+  PGM_P p = FN_NAMES;
+  for (;;) {
+    size_t i = 0;
+    char c;
+    while ((c = pgm_read_byte(p + i)) != ' ' && c) i++;
+    if (!c) return false;
+    if (i == n.length() && !strncmp_P(n.c_str(), p, i)) return true;
+    p += i + 1;
+  }
 }
 
 static BVal atom(BasicVM& v) {
@@ -405,7 +412,7 @@ static void nextStmt(BasicVM& v) {
 }
 
 // skips forward past the matching close keyword (WEND / NEXT), counting nested open ones
-static bool skipBlock(BasicVM& v, const char* open, const char* close) {
+static bool skipBlock(BasicVM& v, PGM_P open, PGM_P close) {
   int depth = 1;
   for (;;) {
     while (*v.p) {
@@ -413,11 +420,11 @@ static bool skipBlock(BasicVM& v, const char* open, const char* close) {
       if (c == '"') { const char* e = strchr(v.p + 1, '"'); v.p = e ? e + 1 : v.p + strlen(v.p); continue; }
       if (isIdStart(c) && (v.p == v.base || !isIdChar(v.p[-1]))) {
         if (kw(v, "REM")) { toEol(v); break; }
-        if (kw(v, open)) { depth++; continue; }
-        if (kw(v, close)) {
+        if (kwP(v, open)) { depth++; continue; }
+        if (kwP(v, close)) {
           if (--depth == 0) {
             skipSp(v);
-            if (isIdStart(*v.p) && !strcasecmp(close, "NEXT")) ident(v);  // NEXT I
+            if (isIdStart(*v.p) && pgm_read_byte(close) == 'N') ident(v);  // NEXT I
             return true;
           }
           continue;
@@ -576,7 +583,7 @@ static void stmt(BasicVM& v) {
     if (v.err) return;
     *numVar(v, n) = a;
     for (size_t i = 0; i < v.fors.size(); i++) if (v.fors[i].var == n) { v.fors.resize(i); break; }
-    if (step >= 0 ? a > lim : a < lim) { if (skipBlock(v, "FOR", "NEXT")) nextStmt(v); return; }
+    if (step >= 0 ? a > lim : a < lim) { if (skipBlock(v, PSTR("FOR"), PSTR("NEXT"))) nextStmt(v); return; }
     if (v.fors.size() >= 32) { berr(v, F("FOR nested too deeply")); return; }
     v.fors.push_back({n, lim, step, v.li, posNow(v)});
     nextStmt(v);
@@ -602,7 +609,7 @@ static void stmt(BasicVM& v) {
       if (v.whiles.size() >= 32) { berr(v, F("WHILE nested too deeply")); return; }
       v.whiles.push_back({v.li, at});
       nextStmt(v);
-    } else if (skipBlock(v, "WHILE", "WEND")) nextStmt(v);
+    } else if (skipBlock(v, PSTR("WHILE"), PSTR("WEND"))) nextStmt(v);
     return;
   }
   else if (kw(v, "WEND")) {
@@ -809,7 +816,7 @@ static bool loadText(BasicVM& v, const String& src, String& err) {
       if (!parseProgLine(l, n, text)) { err = String(F("line ")) + ln + F(": missing line number"); return false; }
       storeLine(v, n, text);
     } else {
-      if (t.startsWith("#!")) continue;
+      if (t.startsWith(F("#!"))) continue;
       auto10 += 10;
       storeLine(v, auto10, t);
     }
@@ -862,8 +869,8 @@ static void replLine(BasicVM& v, String line) {
   String cmd = (sp < 0 ? w : w.substring(0, sp));
   cmd.toUpperCase();
   const char* rest = sp < 0 ? "" : line.c_str() + sp + 1;
-  if (cmd == "RUN") { startRun(v); if (v.ended) prompt(v); return; }
-  if (cmd == "LIST") {
+  if ((strcmp_P(cmd.c_str(), PSTR("RUN")) == 0)) { startRun(v); if (v.ended) prompt(v); return; }
+  if ((strcmp_P(cmd.c_str(), PSTR("LIST")) == 0)) {
     int a = 0, b = 65535;
     String r = rest;
     r.trim();
@@ -876,21 +883,21 @@ static void replLine(BasicVM& v, String line) {
     prompt(v);
     return;
   }
-  if (cmd == "NEW") { v.prog.clear(); resetRun(v); v.out->println(F("Ready")); prompt(v); return; }
-  if (cmd == "BYE" || cmd == "EXIT" || cmd == "QUIT" || cmd == "SYSTEM") { v.quit = true; return; }
-  if (cmd == "SAVE" || cmd == "LOAD") {
+  if ((strcmp_P(cmd.c_str(), PSTR("NEW")) == 0)) { v.prog.clear(); resetRun(v); v.out->println(F("Ready")); prompt(v); return; }
+  if ((strcmp_P(cmd.c_str(), PSTR("BYE")) == 0) || (strcmp_P(cmd.c_str(), PSTR("EXIT")) == 0) || (strcmp_P(cmd.c_str(), PSTR("QUIT")) == 0) || (strcmp_P(cmd.c_str(), PSTR("SYSTEM")) == 0)) { v.quit = true; return; }
+  if ((strcmp_P(cmd.c_str(), PSTR("SAVE")) == 0) || (strcmp_P(cmd.c_str(), PSTR("LOAD")) == 0)) {
     String f = fileArg(v, rest);
     if (!f.length()) { v.out->println(F("usage: SAVE \"name\" / LOAD \"name\"")); prompt(v); return; }
     String path = fsResolve(v.ctx->cwd, homeOf(v.ctx->user), f);
-    if (cmd == "SAVE") {
+    if ((strcmp_P(cmd.c_str(), PSTR("SAVE")) == 0)) {
       if (!permCanWrite(v.ctx->user, path)) v.out->println(F("Permission denied"));
       else {
         bool isNew = !LittleFS.exists(path);
-        if (fsWriteFile(path, progText(v))) { if (isNew) permCreated(v.ctx->user, path); v.file = f; v.out->println("Saved " + path); }
+        if (fsWriteFile(path, progText(v))) { if (isNew) permCreated(v.ctx->user, path); v.file = f; v.out->println(String(F("Saved ")) + path); }
         else v.out->println(F("Cannot write (disk full?)"));
       }
     } else {
-      if (!LittleFS.exists(path) || fsIsDir(path)) v.out->println("File not found: " + path);
+      if (!LittleFS.exists(path) || fsIsDir(path)) v.out->println(String(F("File not found: ")) + path);
       else if (!permCanRead(v.ctx->user, path)) v.out->println(F("Permission denied"));
       else {
         String err;
@@ -901,13 +908,13 @@ static void replLine(BasicVM& v, String line) {
     prompt(v);
     return;
   }
-  if (cmd == "FILES") {
+  if ((strcmp_P(cmd.c_str(), PSTR("FILES")) == 0)) {
     Dir d = LittleFS.openDir(v.ctx->cwd);
-    while (d.next()) if (d.fileName().endsWith(".bas")) v.out->println(d.fileName());
+    while (d.next()) if (d.fileName().endsWith(F(".bas"))) v.out->println(d.fileName());
     prompt(v);
     return;
   }
-  if (cmd == "HELP") {
+  if ((strcmp_P(cmd.c_str(), PSTR("HELP")) == 0)) {
     v.out->println(F("Type numbered lines to write a program (10 PRINT \"HI\"), a number alone deletes a line.\n"
                      "RUN  LIST [a-b]  NEW  SAVE \"name\"  LOAD \"name\"  FILES  BYE\n"
                      "Other lines run right away: PRINT 2+2"));
@@ -1024,7 +1031,7 @@ int basicStep(BasicVM* vm, ShellCtx& ctx, Print& out, Proc* p, uint32_t sliceMs)
 int basicRunSync(const String& prog, ShellCtx& ctx, Print& out) {
   String err;
   BasicVM* v = basicCreate(prog, String(), err);
-  if (!v) { out.println("basic: " + err); return 2; }
+  if (!v) { out.println(String(F("basic: ")) + err); return 2; }
   if (v->repl) { delete v; out.println(F("basic: no program")); return 2; }
   int rc = basicStep(v, ctx, out, nullptr, 0);
   delete v;

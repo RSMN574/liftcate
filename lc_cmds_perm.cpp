@@ -63,12 +63,12 @@ int cmd_chmod(ARGS) {
   int rc = 0;
   for (; i < argc; i++) {
     String p = P(argv[i]);
-    if (!LittleFS.exists(p)) { out.println("chmod: " + argv[i] + F(": No such file")); rc = 1; continue; }
+    if (!LittleFS.exists(p)) { out.println(String(F("chmod: ")) + argv[i] + F(": No such file")); rc = 1; continue; }
     walk(p, rec, [&](const String& q) {
       PermInfo pi = permGet(q);
-      if (s.user != "root" && pi.owner != s.user) { out.println("chmod: " + q + F(": Operation not permitted")); rc = 1; return; }
+      if (s.user != "root" && pi.owner != s.user) { out.println(String(F("chmod: ")) + q + F(": Operation not permitted")); rc = 1; return; }
       int m = parseMode(spec, pi.mode, pi.dir);
-      if (m < 0) { out.println("chmod: invalid mode: " + spec); rc = 2; return; }
+      if (m < 0) { out.println(String(F("chmod: invalid mode: ")) + spec); rc = 2; return; }
       permSet(q, m, "", "");
     });
     if (rc == 2) return 2;
@@ -116,7 +116,7 @@ int cmd_chgrp(ARGS) { (void)in; return chownCommon(s, out, argc, argv, true); }
 int cmd_groups(ARGS) {
   (void)in;
   String u = argc > 1 ? argv[1] : s.user;
-  if (!authUserExists(u)) { out.println("groups: " + u + F(": no such user")); return 1; }
+  if (!authUserExists(u)) { out.println(String(F("groups: ")) + u + F(": no such user")); return 1; }
   out.println(userGroups(u));
   return 0;
 }
@@ -125,7 +125,7 @@ int cmd_groupadd(ARGS) {
   (void)in;
   if (!needRoot(s, out, "groupadd")) return 1;
   if (argc < 2) { out.println(F("usage: groupadd <group>")); return 2; }
-  if (!groupAdd(argv[1])) { out.println("groupadd: cannot add group " + argv[1] + F(" (exists or bad name)")); return 1; }
+  if (!groupAdd(argv[1])) { out.println(String(F("groupadd: cannot add group ")) + argv[1] + F(" (exists or bad name)")); return 1; }
   return 0;
 }
 
@@ -133,7 +133,7 @@ int cmd_groupdel(ARGS) {
   (void)in;
   if (!needRoot(s, out, "groupdel")) return 1;
   if (argc < 2) { out.println(F("usage: groupdel <group>")); return 2; }
-  if (!groupDel(argv[1])) { out.println("groupdel: cannot remove group " + argv[1]); return 1; }
+  if (!groupDel(argv[1])) { out.println(String(F("groupdel: cannot remove group ")) + argv[1]); return 1; }
   return 0;
 }
 
@@ -145,8 +145,8 @@ int cmd_usermod(ARGS) {
     out.println(F("usage: usermod -aG <group> <user>  (add to group)  |  usermod -rG <group> <user>  (remove)"));
     return 2;
   }
-  if (!authUserExists(argv[3])) { out.println("usermod: no such user " + argv[3]); return 1; }
-  if (!groupExists(argv[2])) { out.println("usermod: no such group " + argv[2]); return 1; }
-  groupAddMember(argv[2], argv[3], argv[1] == "-aG");
+  if (!authUserExists(argv[3])) { out.println(String(F("usermod: no such user ")) + argv[3]); return 1; }
+  if (!groupExists(argv[2])) { out.println(String(F("usermod: no such group ")) + argv[2]); return 1; }
+  groupAddMember(argv[2], argv[3], (strcmp_P(argv[1].c_str(), PSTR("-aG")) == 0));
   return 0;
 }

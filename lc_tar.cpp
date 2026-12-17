@@ -67,7 +67,7 @@ static bool addPath(File& out, const String& path, bool verbose, Print& con, con
     return true;
   }
   File f = LittleFS.open(path, "r");
-  if (!f) { con.println("tar: cannot read " + path); return true; }
+  if (!f) { con.println(String(F("tar: cannot read ")) + path); return true; }
   if (!header(out, path, f.size(), false, f.getLastWrite())) return false;
   uint8_t buf[256];
   uint32_t total = 0;
@@ -89,12 +89,12 @@ static bool addPath(File& out, const String& path, bool verbose, Print& con, con
 static int tarCreate(ShellCtx& s, Print& out, const String& file, std::vector<String>& paths, bool verbose) {
   if (!chkWrite(s, out, "tar", file)) return 1;
   File o = LittleFS.open(file, "w");
-  if (!o) { out.println("tar: cannot create " + file); return 1; }
+  if (!o) { out.println(String(F("tar: cannot create ")) + file); return 1; }
   permCreated(s.user, file);
   int count = 0;
   bool ok = true;
   for (auto& p : paths) {
-    if (!LittleFS.exists(p)) { out.println("tar: " + p + F(": No such file")); continue; }
+    if (!LittleFS.exists(p)) { out.println(String(F("tar: ")) + p + F(": No such file")); continue; }
     if (!chkRead(s, out, "tar", p)) continue;
     if (!addPath(o, p, verbose, out, file, count)) { ok = false; break; }
   }
@@ -113,7 +113,7 @@ static int tarCreate(ShellCtx& s, Print& out, const String& file, std::vector<St
 static int tarRead(ShellCtx& s, Print& out, const String& file, const String& dir, bool extract, bool verbose) {
   if (LittleFS.exists(file) && !chkRead(s, out, "tar", file)) return 1;
   File in = LittleFS.open(file, "r");
-  if (!in) { out.println("tar: cannot open " + file); return 1; }
+  if (!in) { out.println(String(F("tar: cannot open ")) + file); return 1; }
   uint8_t h[512];
   int count = 0, rc = 0;
   while (in.read(h, 512) == 512) {
@@ -138,9 +138,9 @@ static int tarRead(ShellCtx& s, Print& out, const String& file, const String& di
       if (verbose) out.printf_P(PSTR("%c %8u %s\n"), isDir ? 'd' : '-', (unsigned)size, name.c_str());
       else out.println(name);
     } else if (!safe) {
-      out.println("tar: skipping unsafe path " + name);
+      out.println(String(F("tar: skipping unsafe path ")) + name);
     } else if (!permCanWrite(s.user, target) && !(isDir && LittleFS.exists(target))) {
-      out.println("tar: " + target + F(": permission denied"));
+      out.println(String(F("tar: ")) + target + F(": permission denied"));
       rc = 1;
     } else if (isDir) {
       if (!LittleFS.exists(target)) { fsMkdirs(target); permCreated(s.user, target); }
@@ -150,7 +150,7 @@ static int tarRead(ShellCtx& s, Print& out, const String& file, const String& di
       bool isNew = !LittleFS.exists(target);
       File o = LittleFS.open(target, "w");
       if (o && isNew) permCreated(s.user, target);
-      if (!o) { out.println("tar: cannot write " + target); rc = 1; }
+      if (!o) { out.println(String(F("tar: cannot write ")) + target); rc = 1; }
       uint8_t buf[256];
       uint32_t left = size;
       while (left) {

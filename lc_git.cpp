@@ -22,18 +22,18 @@ static const char GIT_TMP[] = "/tmp/.git.json";
 struct GitRepo { String repo, branch, sub, commit; };
 struct GitFile { String sha, path; };
 
-static String gitConf(const char* key, const char* def) {
-  File f = LittleFS.open("/etc/git.conf", "r");
+static String gitConf(const char* key, PGM_P def) {
+  File f = LittleFS.open(F("/etc/git.conf"), "r");
   size_t kl = strlen(key);
   while (f && f.available()) {
     String l = f.readStringUntil('\n');
     l.trim();
     if (l.startsWith(key) && l.length() > kl && l[kl] == '=') return l.substring(kl + 1);
   }
-  return String(def);
+  return String(FPSTR(def));
 }
-static String apiBase() { return gitConf("api", "https://api.github.com"); }
-static String rawBase() { return gitConf("raw", "https://raw.githubusercontent.com"); }
+static String apiBase() { return gitConf("api", PSTR("https://api.github.com")); }
+static String rawBase() { return gitConf("raw", PSTR("https://raw.githubusercontent.com")); }
 
 static String urlEnc(const String& p) {
   String o;
@@ -87,11 +87,11 @@ static void jsonScan(File& f, F fn) {
 
 static bool parseRepo(String r, String& out) {
   r.trim();
-  if (r.startsWith("https://github.com/")) r = r.substring(19);
-  else if (r.startsWith("http://github.com/")) r = r.substring(18);
-  else if (r.startsWith("github.com/")) r = r.substring(11);
+  if (r.startsWith(F("https://github.com/"))) r = r.substring(19);
+  else if (r.startsWith(F("http://github.com/"))) r = r.substring(18);
+  else if (r.startsWith(F("github.com/"))) r = r.substring(11);
   if (r.endsWith("/")) r.remove(r.length() - 1);
-  if (r.endsWith(".git")) r.remove(r.length() - 4);
+  if (r.endsWith(F(".git"))) r.remove(r.length() - 4);
   int sl = r.indexOf('/');
   if (sl <= 0 || r.indexOf('/', sl + 1) >= 0 || sl == (int)r.length() - 1) return false;
   for (size_t i = 0; i < r.length(); i++)
@@ -105,10 +105,10 @@ static bool readState(const String& dir, GitRepo& g, std::vector<GitFile>* files
   if (!f) return false;
   while (f.available()) {
     String l = f.readStringUntil('\n');
-    if (l.startsWith("repo=")) g.repo = l.substring(5);
-    else if (l.startsWith("branch=")) g.branch = l.substring(7);
-    else if (l.startsWith("path=")) g.sub = l.substring(5);
-    else if (l.startsWith("commit=")) g.commit = l.substring(7);
+    if (l.startsWith(F("repo="))) g.repo = l.substring(5);
+    else if (l.startsWith(F("branch="))) g.branch = l.substring(7);
+    else if (l.startsWith(F("path="))) g.sub = l.substring(5);
+    else if (l.startsWith(F("commit="))) g.commit = l.substring(7);
     else if (files && l.length() > 41 && l[40] == ' ') files->push_back({l.substring(0, 40), l.substring(41)});
   }
   return g.repo.length() > 0;
@@ -116,8 +116,8 @@ static bool readState(const String& dir, GitRepo& g, std::vector<GitFile>* files
 
 static String findRepoDir(String dir) {
   while (dir.length()) {
-    if (LittleFS.exists((dir == "/" ? String() : dir) + "/" + GIT_STATE)) return dir;
-    if (dir == "/") break;
+    if (LittleFS.exists(((strcmp_P(dir.c_str(), PSTR("/")) == 0) ? String() : dir) + "/" + GIT_STATE)) return dir;
+    if ((strcmp_P(dir.c_str(), PSTR("/")) == 0)) break;
     int sl = dir.lastIndexOf('/');
     dir = sl <= 0 ? String("/") : dir.substring(0, sl);
   }
@@ -149,9 +149,9 @@ static String jsonGetFile(ShellCtx& s, Print& out, const String& url) {
     File f = LittleFS.open(GIT_TMP, "r");
     String msg;
     if (f) {
-      jsonScan(f, [&](const String& k, const String& v, int) { if (k == "message" && !msg.length()) msg = v; });
+      jsonScan(f, [&](const String& k, const String& v, int) { if ((strcmp_P(k.c_str(), PSTR("message")) == 0) && !msg.length()) msg = v; });
     }
-    out.println("git: request failed: " + url + (msg.length() ? " (" + msg + ")" : String()));
+    out.println(String(F("git: request failed: ")) + url + (msg.length() ? " (" + msg + ")" : String()));
     LittleFS.remove(GIT_TMP);
     return String();
   }
@@ -161,17 +161,17 @@ static String jsonGetFile(ShellCtx& s, Print& out, const String& url) {
 // commit sha of a branch ("" = the default branch, filled in)
 static bool remoteCommit(ShellCtx& s, Print& out, GitRepo& g) {
   if (!g.branch.length()) {
-    if (!jsonGetFile(s, out, apiBase() + "/repos/" + g.repo).length()) return false;
+    if (!jsonGetFile(s, out, apiBase() + F("/repos/") + g.repo).length()) return false;
     File f = LittleFS.open(GIT_TMP, "r");
-    jsonScan(f, [&](const String& k, const String& v, int d) { if (d == 1 && k == "default_branch") g.branch = v; });
+    jsonScan(f, [&](const String& k, const String& v, int d) { if (d == 1 && (strcmp_P(k.c_str(), PSTR("default_branch")) == 0)) g.branch = v; });
     f.close();
     if (!g.branch.length()) { out.println(F("git: no default branch?")); return false; }
   }
-  if (!jsonGetFile(s, out, apiBase() + "/repos/" + g.repo + "/branches/" + urlEnc(g.branch)).length()) return false;
+  if (!jsonGetFile(s, out, apiBase() + F("/repos/") + g.repo + F("/branches/") + urlEnc(g.branch)).length()) return false;
   File f = LittleFS.open(GIT_TMP, "r");
   String sha;
   jsonScan(f, [&](const String& k, const String& v, int d) {
-    if (d == 2 && k == "sha" && !sha.length()) sha = v;  // {"name":..,"commit":{"sha":..}}
+    if (d == 2 && (strcmp_P(k.c_str(), PSTR("sha")) == 0) && !sha.length()) sha = v;  // {"name":..,"commit":{"sha":..}}
   });
   f.close();
   if (sha.length() != 40) { out.println(F("git: could not read the branch commit")); return false; }
@@ -181,7 +181,7 @@ static bool remoteCommit(ShellCtx& s, Print& out, GitRepo& g) {
 
 // fetch the file tree of g.commit into /tmp/.git.json; returns blobs under g.sub (paths relative to it)
 static bool remoteTree(ShellCtx& s, Print& out, const GitRepo& g, std::vector<GitFile>& files, uint32_t& bytes) {
-  if (!jsonGetFile(s, out, apiBase() + "/repos/" + g.repo + "/git/trees/" + g.commit + "?recursive=1").length())
+  if (!jsonGetFile(s, out, apiBase() + F("/repos/") + g.repo + F("/git/trees/") + g.commit + F("?recursive=1")).length())
     return false;
   File f = LittleFS.open(GIT_TMP, "r");
   String path, type, sha, pre = g.sub.length() ? g.sub + "/" : String();
@@ -189,14 +189,14 @@ static bool remoteTree(ShellCtx& s, Print& out, const GitRepo& g, std::vector<Gi
   bool truncated = false;
   bytes = 0;
   jsonScan(f, [&](const String& k, const String& v, int d) {
-    if (d == 1 && k == "truncated" && v == "true") truncated = true;
+    if (d == 1 && (strcmp_P(k.c_str(), PSTR("truncated")) == 0) && (strcmp_P(v.c_str(), PSTR("true")) == 0)) truncated = true;
     if (d != 3) return;
-    if (k == "path") path = v;
-    else if (k == "type") type = v;
-    else if (k == "sha") sha = v;
-    else if (k == "size") size = v.toInt();
-    else if (v == "}") {
-      if (type == "blob" && sha.length() == 40 && path.startsWith(pre) && path.length() > pre.length() &&
+    if ((strcmp_P(k.c_str(), PSTR("path")) == 0)) path = v;
+    else if ((strcmp_P(k.c_str(), PSTR("type")) == 0)) type = v;
+    else if ((strcmp_P(k.c_str(), PSTR("sha")) == 0)) sha = v;
+    else if ((strcmp_P(k.c_str(), PSTR("size")) == 0)) size = v.toInt();
+    else if ((strcmp_P(v.c_str(), PSTR("}")) == 0)) {
+      if ((strcmp_P(type.c_str(), PSTR("blob")) == 0) && sha.length() == 40 && path.startsWith(pre) && path.length() > pre.length() &&
           files.size() < 400) {
         files.push_back({sha, path.substring(pre.length())});
         bytes += size;
@@ -214,7 +214,7 @@ static bool remoteTree(ShellCtx& s, Print& out, const GitRepo& g, std::vector<Gi
 static void writeState(const String& dir, const GitRepo& g, const std::vector<GitFile>& files) {
   File f = LittleFS.open(dir + "/" + GIT_STATE, "w");
   if (!f) return;
-  f.print("repo=" + g.repo + "\nbranch=" + g.branch + "\npath=" + g.sub + "\ncommit=" + g.commit + "\n");
+  f.print(String(F("repo=")) + g.repo + "\nbranch=" + g.branch + "\npath=" + g.sub + "\ncommit=" + g.commit + "\n");
   for (auto& x : files) f.print(x.sha + " " + x.path + "\n");
   f.close();
 }
@@ -259,17 +259,17 @@ static int gitSync(ShellCtx& s, Print& out, const String& dir, GitRepo& g, const
       String cur = blobSha(local);
       if (cur == x.sha) { state.push_back(x); kept++; continue; }
       if (!force && (!was || cur != was->sha)) {  // changed here since the last pull: keep the user's version
-        out.println("  skip " + x.path + " (local changes, use git pull -f)");
+        out.println(String(F("  skip ")) + x.path + F(" (local changes, use git pull -f)"));
         if (was) state.push_back(*was);
         skipped++;
         continue;
       }
     }
-    if (!permCanWrite(s.user, local)) { out.println("  " + x.path + ": Permission denied"); failed++; continue; }
+    if (!permCanWrite(s.user, local)) { out.println(String(F("  ")) + x.path + F(": Permission denied")); failed++; continue; }
     int sl = local.lastIndexOf('/');
     fsMkdirs(local.substring(0, sl));
-    String tmp = local.substring(0, sl) + "/.gitdl";
-    out.println((exists ? "  update " : "  new    ") + x.path);
+    String tmp = local.substring(0, sl) + F("/.gitdl");
+    out.println(String(exists ? F("  update ") : F("  new    ")) + x.path);
     out.flush();
     if (netFetchFile(s, out, rawBase() + "/" + g.repo + "/" + g.commit + "/" + urlEnc((g.sub.length() ? g.sub + "/" : String()) + x.path),
                      tmp, true, false) != 0) {
@@ -290,8 +290,8 @@ static int gitSync(ShellCtx& s, Print& out, const String& dir, GitRepo& g, const
     if (findFile(files, w.path) || !safeRel(w.path)) continue;
     String local = dir + "/" + w.path;
     if (!LittleFS.exists(local)) continue;
-    if (!force && blobSha(local) != w.sha) { out.println("  keep " + w.path + " (deleted upstream, changed here)"); continue; }
-    if (permCanDelete(s.user, local) && fsRemove(local)) { permForget(local); out.println("  delete " + w.path); removed++; }
+    if (!force && blobSha(local) != w.sha) { out.println(String(F("  keep ")) + w.path + F(" (deleted upstream, changed here)")); continue; }
+    if (permCanDelete(s.user, local) && fsRemove(local)) { permForget(local); out.println(String(F("  delete ")) + w.path); removed++; }
   }
   writeState(dir, g, state);
   out.printf_P(PSTR("%d downloaded, %d unchanged, %d deleted"), got, kept, removed);
@@ -309,14 +309,14 @@ static void gitUsage(Print& out) {
 }
 
 int cmd_git(ARGS) {
-  if (argc < 2 || argv[1] == "help" || argv[1] == "--help") { gitUsage(out); return argc < 2; }
+  if (argc < 2 || (strcmp_P(argv[1].c_str(), PSTR("help")) == 0) || (strcmp_P(argv[1].c_str(), PSTR("--help")) == 0)) { gitUsage(out); return argc < 2; }
   String sub = argv[1];
-  if (sub == "clone") {
+  if ((strcmp_P(sub.c_str(), PSTR("clone")) == 0)) {
     GitRepo g;
     String repoArg, dirArg;
     for (int i = 2; i < argc; i++) {
-      if (argv[i] == "-b" && i + 1 < argc) g.branch = argv[++i];
-      else if (argv[i] == "-p" && i + 1 < argc) g.sub = argv[++i];
+      if ((strcmp_P(argv[i].c_str(), PSTR("-b")) == 0) && i + 1 < argc) g.branch = argv[++i];
+      else if ((strcmp_P(argv[i].c_str(), PSTR("-p")) == 0) && i + 1 < argc) g.sub = argv[++i];
       else if (!repoArg.length()) repoArg = argv[i];
       else dirArg = argv[i];
     }
@@ -327,11 +327,11 @@ int cmd_git(ARGS) {
     if (!dirArg.length()) dirArg = g.sub.length() ? fsBasename(g.sub) : g.repo.substring(g.repo.indexOf('/') + 1);
     String dir = P(dirArg);
     if (LittleFS.exists(dir) && (!fsIsDir(dir) || LittleFS.openDir(dir).next())) {
-      out.println("git: destination '" + dirArg + "' already exists and is not empty");
+      out.println(String(F("git: destination '")) + dirArg + F("' already exists and is not empty"));
       return 1;
     }
     if (!chkWrite(s, out, "git", dir)) return 1;
-    out.println("Cloning " + g.repo + (g.sub.length() ? " (" + g.sub + ")" : String()) + " into '" + dirArg + "'...");
+    out.println(String(F("Cloning ")) + g.repo + (g.sub.length() ? " (" + g.sub + ")" : String()) + F(" into '") + dirArg + F("'..."));
     bool made = !LittleFS.exists(dir);
     fsMkdirs(dir);
     if (made) permCreated(s.user, dir);
@@ -342,27 +342,27 @@ int cmd_git(ARGS) {
   }
   String dir = findRepoDir(s.cwd);
   if (!dir.length()) { out.println(F("git: not a git lite folder (run git clone first)")); return 1; }
-  if (dir == "/") dir = String();
+  if ((strcmp_P(dir.c_str(), PSTR("/")) == 0)) dir = String();
   GitRepo g;
   std::vector<GitFile> files;
   readState(dir, g, &files);
-  if (sub == "pull") {
+  if ((strcmp_P(sub.c_str(), PSTR("pull")) == 0)) {
     if (!chkWrite(s, out, "git", dir + "/" + GIT_STATE)) return 1;
     return gitSync(s, out, dir, g, files, hasFlag(argc, argv, "-f"));
   }
-  if (sub == "log") {
-    out.println("repo    " + g.repo + "\nbranch  " + g.branch + (g.sub.length() ? "\npath    " + g.sub : String()) +
+  if ((strcmp_P(sub.c_str(), PSTR("log")) == 0)) {
+    out.println(String(F("repo    ")) + g.repo + "\nbranch  " + g.branch + (g.sub.length() ? "\npath    " + g.sub : String()) +
                 "\ncommit  " + g.commit + "\nfiles   " + String(files.size()) + "\nweb     https://github.com/" +
-                g.repo + "/commit/" + g.commit);
+                g.repo + F("/commit/") + g.commit);
     return 0;
   }
-  if (sub == "status") {
-    out.println("On branch " + g.branch + " of " + g.repo + " (" + g.commit.substring(0, 7) + ")");
+  if ((strcmp_P(sub.c_str(), PSTR("status")) == 0)) {
+    out.println(String(F("On branch ")) + g.branch + F(" of ") + g.repo + " (" + g.commit.substring(0, 7) + ")");
     int n = 0;
     for (auto& x : files) {
       String local = dir + "/" + x.path;
-      if (!LittleFS.exists(local)) { out.println("  deleted:  " + x.path); n++; }
-      else if (blobSha(local) != x.sha) { out.println("  modified: " + x.path); n++; }
+      if (!LittleFS.exists(local)) { out.println(String(F("  deleted:  ")) + x.path); n++; }
+      else if (blobSha(local) != x.sha) { out.println(String(F("  modified: ")) + x.path); n++; }
     }
     if (!n) out.println(F("nothing changed here"));
     return 0;

@@ -38,7 +38,7 @@ static int findLine(const String& path, int& end) {
 }
 
 static String homeUser(const String& path) {  // /home/<user>/... -> user
-  if (!path.startsWith("/home/")) return String();
+  if (!path.startsWith(F("/home/"))) return String();
   int e = path.indexOf('/', 6);
   return e < 0 ? path.substring(6) : path.substring(6, e);
 }
@@ -61,25 +61,25 @@ PermInfo permGet(const String& path) {
     p.owner = hu;
     p.group = userGroup(hu);
     p.mode = p.dir ? 0755 : 0644;
-  } else if (path == "/tmp") {
+  } else if ((strcmp_P(path.c_str(), PSTR("/tmp")) == 0)) {
     p.owner = p.group = "root";
     p.mode = 01777;
-  } else if (path.startsWith("/tmp/")) {
+  } else if (path.startsWith(F("/tmp/"))) {
     p.owner = p.group = "root";
     p.mode = p.dir ? 0777 : 0666;
   } else {
     p.owner = p.group = "root";
     p.mode = p.dir ? 0755 : 0644;
-    if (path == "/root" || path == "/etc/passwd" || path == "/etc/ai.conf" || path == "/etc/vnc.conf" || path == "/etc/wifi.conf" ||
-        path == "/etc/ssh/ssh_host_ecdsa_key" || path == "/etc/mqtt.conf")
+    if ((strcmp_P(path.c_str(), PSTR("/root")) == 0) || (strcmp_P(path.c_str(), PSTR("/etc/passwd")) == 0) || (strcmp_P(path.c_str(), PSTR("/etc/ai.conf")) == 0) || (strcmp_P(path.c_str(), PSTR("/etc/vnc.conf")) == 0) || (strcmp_P(path.c_str(), PSTR("/etc/wifi.conf")) == 0) ||
+        (strcmp_P(path.c_str(), PSTR("/etc/ssh/ssh_host_ecdsa_key")) == 0) || (strcmp_P(path.c_str(), PSTR("/etc/mqtt.conf")) == 0))
       p.mode = p.dir ? 0700 : 0600;
-    else if (path.startsWith("/root/")) p.mode = p.dir ? 0700 : 0600;
+    else if (path.startsWith(F("/root/"))) p.mode = p.dir ? 0700 : 0600;
   }
   return p;
 }
 
 bool permAllowed(const String& user, const String& path, char op) {
-  if (user == "root") return true;
+  if ((strcmp_P(user.c_str(), PSTR("root")) == 0)) return true;
   PermInfo p = permGet(path);
   int bit = op == 'r' ? 4 : op == 'w' ? 2 : 1;
   int shift = p.owner == user ? 6 : userInGroup(user, p.group) ? 3 : 0;
@@ -88,7 +88,7 @@ bool permAllowed(const String& user, const String& path, char op) {
 
 // every directory on the way must be searchable
 static bool canReach(const String& user, const String& path) {
-  if (user == "root") return true;
+  if ((strcmp_P(user.c_str(), PSTR("root")) == 0)) return true;
   int i = 0;
   while ((i = path.indexOf('/', i + 1)) > 0)
     if (!permAllowed(user, path.substring(0, i), 'x')) return false;
@@ -98,7 +98,7 @@ static bool canReach(const String& user, const String& path) {
 bool permCanRead(const String& user, const String& path) { return canReach(user, path) && permAllowed(user, path, 'r'); }
 
 bool permCanWrite(const String& user, const String& path) {
-  if (user == "root") return true;
+  if ((strcmp_P(user.c_str(), PSTR("root")) == 0)) return true;
   if (!canReach(user, path)) return false;
   if (LittleFS.exists(path)) return permAllowed(user, path, 'w');
   String d = fsDirname(path);
@@ -106,7 +106,7 @@ bool permCanWrite(const String& user, const String& path) {
 }
 
 bool permCanDelete(const String& user, const String& path) {
-  if (user == "root") return true;
+  if ((strcmp_P(user.c_str(), PSTR("root")) == 0)) return true;
   if (!canReach(user, path)) return false;
   String d = fsDirname(path);
   if (!permAllowed(user, d, 'w')) return false;
@@ -116,7 +116,7 @@ bool permCanDelete(const String& user, const String& path) {
 }
 
 void permCreated(const String& user, const String& path) {
-  if (user == "root" || homeUser(path) == user) return;  // the default already says so
+  if ((strcmp_P(user.c_str(), PSTR("root")) == 0) || homeUser(path) == user) return;  // the default already says so
   int end;
   if (findLine(path, end) >= 0) return;
   bool dir = fsIsDir(path);
@@ -201,7 +201,7 @@ static String groupLine(const String& group) {
   return String();
 }
 
-String userGroup(const String& user) { return user == "root" ? String(F("root")) : String(F("users")); }
+String userGroup(const String& user) { return (strcmp_P(user.c_str(), PSTR("root")) == 0) ? String(F("root")) : String(F("users")); }
 
 bool groupExists(const String& group) { return groupLine(group).length() > 0; }
 
@@ -262,7 +262,7 @@ bool groupAdd(const String& group) {
 }
 
 bool groupDel(const String& group) {
-  if (!groupExists(group) || group == "root" || group == "users") return false;
+  if (!groupExists(group) || (strcmp_P(group.c_str(), PSTR("root")) == 0) || (strcmp_P(group.c_str(), PSTR("users")) == 0)) return false;
   return rewriteGroups(group, nullptr);
 }
 

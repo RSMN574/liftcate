@@ -57,17 +57,17 @@ extern "C" void custom_crash_callback(struct rst_info* ri, uint32_t stack, uint3
 }
 #endif
 
-static const char* excName(uint32_t c) {
+static const __FlashStringHelper* excName(uint32_t c) {
   switch (c) {
-    case 0: return "IllegalInstruction";
-    case 2: return "InstructionFetchError";
-    case 3: return "LoadStoreError";
-    case 6: return "IntegerDivideByZero";
-    case 9: return "LoadStoreAlignment";
-    case 20: return "InstFetchProhibited";
-    case 28: return "LoadProhibited";
-    case 29: return "StoreProhibited";
-    default: return "";
+    case 0: return F("IllegalInstruction");
+    case 2: return F("InstructionFetchError");
+    case 3: return F("LoadStoreError");
+    case 6: return F("IntegerDivideByZero");
+    case 9: return F("LoadStoreAlignment");
+    case 20: return F("InstFetchProhibited");
+    case 28: return F("LoadProhibited");
+    case 29: return F("StoreProhibited");
+    default: return F("");
   }
 }
 
@@ -167,7 +167,7 @@ int cmd_crashlog(ARGS) {
 
 // watchdog [lowmem <bytes>]
 int cmd_watchdog(ARGS) {
-  if (argc >= 3 && argv[1] == "lowmem") {
+  if (argc >= 3 && (strcmp_P(argv[1].c_str(), PSTR("lowmem")) == 0)) {
     if (s.user != "root") { out.println(F("watchdog: only root can change this")); return 1; }
     lowmem = argv[2].toInt();
     fsWriteFile(F("/etc/watchdog.conf"), String(F("lowmem=")) + lowmem + '\n');

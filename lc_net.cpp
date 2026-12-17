@@ -3,17 +3,22 @@
 #include "lc_fs.h"
 #include "lc_shell.h"
 #include "lc_auth.h"
-#include <ESP8266WiFi.h>
+#include "lc_wifi.h"
 #include <time.h>
 #if LC_WITH_MDNS
+#if defined(LC_RP2040)
+#include <SimpleMDNS.h>   // the one ArduinoOTA uses on the Pico
+#elif defined(LC_ESP32)
+#include <ESPmDNS.h>
+#else
 #include <ESP8266mDNS.h>
+#endif
 #endif
 #if LC_WITH_OTA
 #include <ArduinoOTA.h>
 #endif
 #if LC_WITH_HTTPD
-#include <ESP8266WebServer.h>
-#include <Updater.h>
+#include "lc_httpd.h"
 #endif
 #if LC_WITH_TLS
 #include "lc_certs.h"
@@ -46,7 +51,15 @@ static void ntpStart() {
   String tz = fsReadFile("/etc/timezone");
   tz.trim();
   if (!tz.length()) tz = "CST-8";
+#if defined(LC_ESP8266)
   configTime(tz.c_str(), "pool.ntp.org", "time.google.com", "time.stdtime.gov.tw");
+#elif defined(LC_ESP32)
+  configTzTime(tz.c_str(), "pool.ntp.org", "time.google.com", "time.stdtime.gov.tw");
+#else
+  setenv("TZ", tz.c_str(), 1);
+  tzset();
+  NTP.begin("pool.ntp.org", "time.google.com");
+#endif
 }
 
 // ---------------- mdnsd ----------------
@@ -60,8 +73,13 @@ static void mdnsStart() {
 #endif
   }
 }
+#if defined(LC_ESP8266)
 static void mdnsStop() { MDNS.close(); mdnsReady = false; }
 static void mdnsTick() { if (mdnsReady) MDNS.update(); }
+#else  // ESP32 / Pico answer queries from their own task: nothing to poll
+static void mdnsStop() { MDNS.end(); mdnsReady = false; }
+static void mdnsTick() {}
+#endif
 #endif
 
 // ---------------- otad (Arduino IDE / espota network upload) ----------------
@@ -72,7 +90,12 @@ static void otaStart() {
   ArduinoOTA.onStart([]() { klog(F("ota: network update started")); });
   ArduinoOTA.onEnd([]() { klog(F("ota: update finished, rebooting")); });
   ArduinoOTA.onError([](ota_error_t e) { klog(String(F("ota: error ")) + (int)e); });
+#if defined(LC_ESP32)
+  ArduinoOTA.setMdnsEnabled(false);   // mdnsd announces us
+  ArduinoOTA.begin();
+#else
   ArduinoOTA.begin(false);
+#endif
 }
 static void otaTick() { ArduinoOTA.handle(); }
 #endif
@@ -124,7 +147,7 @@ static void webStart() {
   web->on("/update", HTTP_POST,
     []() {
       if (!webAuth(true)) return;
-      web->send(200, "text/plain", uploadOk ? F("OK, rebooting into the new firmware...\n") : String(F("FAILED: ")) + Update.getErrorString() + "\n");
+      web->send(200, "text/plain", uploadOk ? String(F("OK, rebooting into the new firmware...\n")) : String(F("FAILED: error ")) + Update.getError() + "\n");
       if (uploadOk) { klog(F("ota: web upload done, rebooting")); delay(500); ESP.restart(); }
     },
     []() {
@@ -198,9 +221,23 @@ const int serviceCount = sizeof(services) / sizeof(services[0]);
 
 // ---------------- TLS ----------------
 #if LC_WITH_TLS
+#if defined(LC_ESP32)
+static String* trustPem = nullptr;   // WiFiClientSecure keeps the pointer, so it must stay
+LcTls* netNewTls(const String& host, bool insecure, Print& out) {
+  (void)host;
+  auto* c = new LcTls();
+  if (insecure) c->setInsecure();
+  else {
+    if (!trustPem) { trustPem = new String(FPSTR(LC_CA_CERTS)); *trustPem += fsReadFile("/etc/ssl/certs.pem"); }
+    c->setCACert(trustPem->c_str());
+    if (!netTimeValid()) out.println(F("warning: clock not synced yet, certificate check may fail"));
+  }
+  return c;
+}
+#else
 static BearSSL::X509List* trust = nullptr;
-BearSSL::WiFiClientSecure* netNewTls(const String& host, bool insecure, Print& out) {
-  auto* c = new BearSSL::WiFiClientSecure();
+LcTls* netNewTls(const String& host, bool insecure, Print& out) {
+  auto* c = new LcTls();
   if (insecure) c->setInsecure();
   else {
     if (!trust) {
@@ -223,6 +260,7 @@ BearSSL::WiFiClientSecure* netNewTls(const String& host, bool insecure, Print& o
   return c;
 }
 #endif
+#endif
 
 // ---------------- wifi ----------------
 String netApName() {
@@ -243,7 +281,7 @@ void netStartAP() {
 bool netConnect(const String& ssid, const String& pass, bool save, Print* out) {
   if (save) fsWriteFile("/etc/wifi.conf", ssid + "\n" + pass + "\n");
   WiFi.mode(apStarted ? WIFI_AP_STA : WIFI_STA);
-  WiFi.hostname(shellHostname());
+  WiFi.hostname(shellHostname().c_str());
   WiFi.begin(ssid.c_str(), pass.c_str());
   connectStarted = millis();
   klog(String(F("wlan: connecting to '")) + ssid + "'");
@@ -272,7 +310,9 @@ bool netTimeValid() { return time(nullptr) > 1600000000; }
 
 void netInit() {
   WiFi.persistent(false);
+#ifndef LC_RP2040
   WiFi.setAutoReconnect(true);
+#endif
   String conf = fsReadFile("/etc/wifi.conf");
   int nl = conf.indexOf('\n');
   String ssid = nl < 0 ? conf : conf.substring(0, nl);

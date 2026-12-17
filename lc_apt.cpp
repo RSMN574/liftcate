@@ -284,7 +284,7 @@ int cmd_apt(ARGS) {
       n++;
     }
     if (inst) {  // packages installed from local files are not in the index
-      Dir d = LittleFS.openDir(APT_DIR);
+      LcDir d = fsOpenDir(APT_DIR);
       while (d.next()) {
         String f = d.fileName();
         if (!f.endsWith(F(".list"))) continue;

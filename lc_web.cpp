@@ -1,7 +1,7 @@
 // lc_web.cpp : browser apps served by httpd: a terminal (/term) and a file manager (/files)
 #include "lc_config.h"
 #if LC_WITH_HTTPD
-#include <ESP8266WebServer.h>
+#include "lc_httpd.h"
 #include <LittleFS.h>
 #include "lc_perm.h"
 #include "lc_shell.h"
@@ -308,7 +308,7 @@ static void sendDirIndex(const String& url, const String& dir) {
          "a{color:#0969da;text-decoration:none}td{padding:3px 12px 3px 0}.s{color:#656d76;text-align:right}</style></head><body><h2>Index of ");
   h += url;
   h += F("</h2><table><tr><td><a href=../>../</a></td></tr>");
-  Dir d = LittleFS.openDir(dir);
+  LcDir d = fsOpenDir(dir);
   while (d.next() && h.length() < 14000) {
     String n = d.fileName();
     h += F("<tr><td><a href=\"");
@@ -408,7 +408,7 @@ void webSetupApps(ESP8266WebServer& w) {
     if (!safePath(p) || !fsIsDir(p)) { W->send(404, "application/json", "[]"); return; }
     if (!permCanRead(webUser, p)) { W->send(403, "application/json", "[]"); return; }
     String o = "[";
-    Dir d = LittleFS.openDir(p);
+    LcDir d = fsOpenDir(p);
     bool first = true;
     while (d.next()) {
       if (!first) o += ',';

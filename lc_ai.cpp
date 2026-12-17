@@ -12,7 +12,7 @@
 #include "lc_config.h"
 
 #if LC_WITH_AI
-#include <ESP8266WiFi.h>
+#include "lc_wifi.h"
 #include "lc_net.h"
 
 #define AI_HOST "api.anthropic.com"
@@ -114,7 +114,7 @@ namespace {
 // Reads an HTTP/1.1 body, removing chunked transfer encoding, while keeping
 // the rest of the system running.
 struct BodyReader {
-  BearSSL::WiFiClientSecure* c;
+  LcTls* c;
   bool chunked = false;
   long left = 0;   // bytes left in the current chunk
   bool eof = false;
@@ -194,8 +194,8 @@ int cmd_ai(ARGS) {
   if (!effort.length()) effort = "low";
   long maxTokens = mt.length() ? mt.toInt() : 2048;
   if (!system.length())
-    system = F("You are running inside liftcate, a tiny Linux-like OS on an ESP8266 microcontroller "
-               "(80 KB RAM). Your reply is shown on a plain text terminal: answer concisely, without "
+    system = F("You are running inside liftcate, a tiny Linux-like OS on an " LC_CHIP " microcontroller "
+               "(" LC_STR(LC_RAM_KB) " KB RAM). Your reply is shown on a plain text terminal: answer concisely, without "
                "Markdown, in the language of the question.");
 
   String q;
@@ -247,12 +247,12 @@ int cmd_ai(ARGS) {
   body += F("\"}]}");
   prompt = String();
 
-  BearSSL::WiFiClientSecure* c = netNewTls(AI_HOST, insecure, out);
+  LcTls* c = netNewTls(AI_HOST, insecure, out);
   if (!c) return 1;
   c->setTimeout(15000);
   if (!c->connect(AI_HOST, 443)) {
     char e[96];
-    int code = c->getLastSSLError(e, sizeof(e));
+    int code = netTlsError(c, e, sizeof(e));
     out.printf_P(PSTR("ai: cannot connect to " AI_HOST " (%d %s)\n"), code, e);
     if (code) out.println(F("    check the clock (date) or try: ai -k ... (skips certificate check)"));
     delete c;

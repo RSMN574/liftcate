@@ -57,9 +57,13 @@ void heapEnd(int32_t token, int32_t* acct) {
   heapDepth--;
   heapNested = (heapDepth < 8 ? heapStack[heapDepth] : 0) + d;
 }
-#ifndef HOST_MOCK
+#if defined(HOST_MOCK)
+uint32_t staticRam() { return 0; }
+#elif defined(LC_ESP8266)
 extern "C" char _heap_start[];
 uint32_t staticRam() { return (uint32_t)&_heap_start[0] - 0x3FFE8000u; }
+#elif defined(LC_RP2040)
+uint32_t staticRam() { return (uint32_t)&__bss_end__ - 0x20000000u; }  // declared by the Pico core
 #else
 uint32_t staticRam() { return 0; }
 #endif

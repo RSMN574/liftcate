@@ -345,7 +345,7 @@ static bool stepStmt(Job& j, Proc* p) {
     }
     if (j.rep && (w == "top" || w == "watch" || w == "led" || w == "gpio")) {
       if (p->killed) {
-        if (j.rep == 'L') digitalWrite(LED_BUILTIN, HIGH);
+        if (j.rep == 'L') digitalWrite(LED_BUILTIN, !LC_LED_ON);
         j.rep = 0; j.repCmd = String(); j.lastRc = 130; return true;
       }
       if (j.rep == 'G') {
@@ -356,9 +356,9 @@ static bool stepStmt(Job& j, Proc* p) {
         out.print(F("\x1b[2J\x1b[H"));
         out.printf_P(PSTR("Every %.1fs: %s\n\n"), j.repMs / 1000.0f, j.repCmd.c_str());
         jobRunSync(j.repCmd, *j.ctx, out);
-      } else digitalWrite(LED_BUILTIN, j.repLeft & 1);  // active low: even = on
+      } else digitalWrite(LED_BUILTIN, (j.repLeft & 1) ? !LC_LED_ON : LC_LED_ON);  // even = on
       if (j.repLeft && --j.repLeft == 0) {
-        if (j.rep == 'L') digitalWrite(LED_BUILTIN, HIGH);
+        if (j.rep == 'L') digitalWrite(LED_BUILTIN, !LC_LED_ON);
         j.rep = 0; j.repCmd = String(); j.lastRc = 0; return true;
       }
       j.pc--;  // run this statement again

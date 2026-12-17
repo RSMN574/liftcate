@@ -6,7 +6,10 @@
 //  - low-memory watchdog: if free heap stays below `lowmem=` bytes (/etc/watchdog.conf)
 //    for 15 s, the board reboots cleanly instead of crashing somewhere in WiFi code
 #include <Arduino.h>
+#include "lc_config.h"
+#ifdef LC_ESP8266
 #include <user_interface.h>
+#endif
 #include "lc_kernel.h"
 #include "lc_fs.h"
 #include "lc_cmds.h"
@@ -19,7 +22,8 @@ struct CrashRec {
   uint32_t magic, reason, exccause, epc1, excvaddr, depc, failAddr, failSize, uptime, minHeap, sys, n;
   uint32_t addr[MAXADDR];
 };
-#ifndef HOST_MOCK
+#if !defined(HOST_MOCK) && defined(LC_ESP8266)
+#define LC_CRASHREC 1   // the ESP8266 core lets us run code when the board crashes
 static volatile uint32_t* const RTC = (volatile uint32_t*)0x60001200 + 96;
 #else
 static uint32_t rtcMock[96];
@@ -40,7 +44,7 @@ static inline bool codeAddr(uint32_t v) {
   return (v >= 0x40100000 && v < 0x40110000) || (v >= 0x40201000 && v < 0x40300000);
 }
 
-#ifndef HOST_MOCK
+#ifdef LC_CRASHREC
 extern "C" void custom_crash_callback(struct rst_info* ri, uint32_t stack, uint32_t stack_end) {
   volatile uint32_t* r = RTC;
   r[1] = ri->reason; r[2] = ri->exccause; r[3] = ri->epc1; r[4] = ri->excvaddr; r[5] = ri->depc;
@@ -72,6 +76,10 @@ static const __FlashStringHelper* excName(uint32_t c) {
 }
 
 static String reasonText(uint32_t reason, uint32_t exc) {
+#ifndef LC_ESP8266
+  (void)exc;
+  return String(F("reset reason ")) + reason;
+#else
   switch (reason) {
     case REASON_WDT_RST: return F("hardware watchdog (the CPU hung with interrupts off)");
     case REASON_EXCEPTION_RST: return String(F("Exception (")) + exc + ") " + excName(exc);
@@ -79,6 +87,7 @@ static String reasonText(uint32_t reason, uint32_t exc) {
     case 254: return F("abort / panic (often: out of memory)");
     default: return String(F("reset reason ")) + reason;
   }
+#endif
 }
 
 static void appendLog(const String& rec) {
@@ -95,10 +104,8 @@ void wdogBoot() {
   String conf = fsReadFile(F("/etc/watchdog.conf"));
   int at = conf.indexOf(F("lowmem="));
   if (at >= 0) lowmem = conf.substring(at + 7).toInt();
-#ifndef HOST_MOCK
+#ifdef LC_CRASHREC
   rst_info* ri = ESP.getResetInfoPtr();
-#else
-  rst_info* ri = nullptr;
 #endif
   String rec;
   if (RTC[0] == MAGIC) {
@@ -114,13 +121,25 @@ void wdogBoot() {
     for (uint32_t i = 0; i < n; i++) { snprintf_P(b, sizeof(b), PSTR("%08x "), RTC[12 + i]); rec += b; }
     rec += '\n';
     klog(String(F("watchdog: the last boot crashed: ")) + reasonText(RTC[1], RTC[2]) + F(" (see crashlog)"));
-  } else if (ri && ri->reason == REASON_WDT_RST) {
+  }
+#ifdef LC_CRASHREC
+  else if (ri && ri->reason == REASON_WDT_RST) {
     char b[64];
     snprintf_P(b, sizeof(b), PSTR("epc1=0x%08x\n"), ri->epc1);
     rec = String(F("--- crash in ")) + F(LC_NAME " " LC_VERSION) + '\n' + F("reason:  ") + reasonText(ri->reason, 0) + '\n' + b;
     rec += String(F("up ")) + RTC[W_UPTIME] + F(" s, lowest free heap ") + RTC[W_MINHEAP] + F(" bytes\n");
     klog(F("watchdog: the last boot ended in a hardware watchdog reset (see crashlog)"));
   }
+#else
+  else {
+    // no crash hook here: the reset reason is all we know
+    String why = ESP.getResetReason();
+    if (why.indexOf(F("atchdog")) >= 0 || why.indexOf(F("xception")) >= 0 || why.indexOf(F("rownout")) >= 0) {
+      rec = String(F("--- crash in ")) + F(LC_NAME " " LC_VERSION) + '\n' + F("reason:  ") + why + '\n';
+      klog(String(F("watchdog: the last boot ended with: ")) + why + F(" (see crashlog)"));
+    }
+  }
+#endif
   if (rec.length()) { appendLog(rec); crashesLogged++; }
   RTC[0] = 0;
   RTC[W_UPTIME] = 0;

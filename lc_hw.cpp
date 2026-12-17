@@ -1,45 +1,59 @@
 // lc_hw.cpp : GPIO, PWM, tone, servo and I2C helpers plus the gpio, tone, servo, i2c* commands
 #include "lc_hw.h"
 #include "lc_cmds.h"
+#include "lc_hwport.h"
 #if LC_WITH_I2C && !defined(HOST_MOCK)
 #include <Wire.h>
 #endif
-#if LC_WITH_SERVO && !defined(HOST_MOCK)
-#include <Servo.h>
+#if LC_WITH_SERVO && !defined(HOST_MOCK) && !defined(LC_ESP32)
+#include <Servo.h>   // the ESP32 drives servos with its LEDC PWM instead
 #endif
 #if LC_WITH_SPI && !defined(HOST_MOCK)
 #include <SPI.h>
 #endif
 
-static char modes[17];
-static volatile uint32_t rises[16], falls[16];  // edge counters (interrupt)
-static char edges[16];  // what liftcate last set each pin to (0 = untouched)
+// what liftcate last set each pin to (0 = untouched); the extra slot is for pins past
+// LC_NPINS such as the Pico W LED, which sits on the WiFi chip
+static char modes[LC_NPINS + 1];
+static inline char& M(int p) { return modes[p >= 0 && p < LC_NPINS ? p : LC_NPINS]; }
+static volatile uint32_t rises[LC_NPINS], falls[LC_NPINS];  // edge counters (interrupt)
+static char edges[LC_NPINS];
+#ifdef LC_ESP8266
 static const uint8_t DPIN[] PROGMEM = {16, 5, 4, 0, 2, 14, 12, 13, 15};  // NodeMCU D0..D8
+#endif
+#ifdef LC_RP2040
+#define LC_OD OUTPUT_OPENDRAIN
+#else
+#define LC_OD OUTPUT_OPEN_DRAIN
+#endif
 
-bool hwPinOk(int pin) { return pin >= 0 && pin <= 16 && (pin < 6 || pin > 11); }
+bool hwPinOk(int pin) { return portPinOk(pin); }
 
 int hwPin(const String& s0) {
   String s = s0;
   s.toUpperCase();
   int p = -1;
   if (s == F("LED")) p = LED_BUILTIN;
+#ifdef LC_ESP8266
   else if (s.length() == 2 && s[0] == 'D' && isdigit(s[1]) && s[1] <= '8') p = pgm_read_byte(DPIN + s[1] - '0');
+#endif
   else {
     if (s.startsWith(F("GPIO"))) s.remove(0, 4);
+    else if (s.startsWith(F("GP")) || s.startsWith(F("IO"))) s.remove(0, 2);  // Pico GP15, ESP32 IO15
     if (s.length() && isdigit(s[0])) p = s.toInt();
   }
   return hwPinOk(p) ? p : -1;
 }
 
 void hwMode(int pin, char m) {
-  pinMode(pin, m == 'O' ? OUTPUT : m == 'U' ? INPUT_PULLUP : m == 'D' ? OUTPUT_OPEN_DRAIN : INPUT);
-  modes[pin] = m;
+  pinMode(pin, m == 'O' ? OUTPUT : m == 'U' ? INPUT_PULLUP : m == 'D' ? LC_OD : INPUT);
+  M(pin) = m;
 }
 void hwWrite(int pin, int v) {
-  if (modes[pin] != 'O' && modes[pin] != 'D') hwMode(pin, 'O');
+  if (M(pin) != 'O' && M(pin) != 'D') hwMode(pin, 'O');
 #ifdef HOST_MOCK
   // the emulator has no interrupts: count the edges liftcate itself makes
-  if (pin < 16 && edges[pin] && (digitalRead(pin) != 0) != (v != 0)) { if (v) rises[pin]++; else falls[pin]++; }
+  if (portEdgeOk(pin) && edges[pin] && (digitalRead(pin) != 0) != (v != 0)) { if (v) rises[pin]++; else falls[pin]++; }
 #endif
   digitalWrite(pin, v ? HIGH : LOW);
 }
@@ -49,21 +63,52 @@ int hwToggle(int pin) {
   return v;
 }
 void hwPwm(int pin, int duty, int freq) {
-#ifndef HOST_MOCK
+  pinMode(pin, OUTPUT);
+#if defined(HOST_MOCK)
+#elif defined(LC_ESP8266)
+  if (freq > 0) analogWriteFreq(constrain(freq, 100, 40000));
+#elif defined(LC_ESP32)
+  analogWriteResolution(pin, 10);
+  if (freq > 0) analogWriteFrequency(pin, constrain(freq, 10, 40000));
+#elif defined(LC_RP2040)
+  analogWriteRange(1023);
   if (freq > 0) analogWriteFreq(constrain(freq, 100, 40000));
 #endif
-  pinMode(pin, OUTPUT);
   analogWrite(pin, constrain(duty, 0, 1023));
-  modes[pin] = 'P';
+  M(pin) = 'P';
 }
 void hwTone(int pin, int freq, uint32_t ms) {
 #ifndef HOST_MOCK
   if (freq <= 0) noTone(pin);
   else tone(pin, (unsigned)freq, ms);
 #endif
-  modes[pin] = freq > 0 ? 'T' : 'O';
+  M(pin) = freq > 0 ? 'T' : 'O';
 }
 
+#if LC_WITH_SERVO && !defined(HOST_MOCK) && defined(LC_ESP32)
+// 50 Hz LEDC PWM with 14-bit duty: 544-2400 us pulses like the Servo library
+static int8_t servoPin[4] = {-1, -1, -1, -1};
+bool hwServo(int pin, int angle) {
+  int k = -1, freeK = -1;
+  for (int i = 0; i < 4; i++) {
+    if (servoPin[i] == pin) k = i;
+    else if (servoPin[i] < 0 && freeK < 0) freeK = i;
+  }
+  if (angle < 0) {
+    if (k >= 0) { ledcDetach(pin); servoPin[k] = -1; }
+    M(pin) = 'O';
+    return true;
+  }
+  if (k < 0) {
+    if (freeK < 0 || !ledcAttach(pin, 50, 14)) return false;
+    servoPin[freeK] = pin;
+  }
+  uint32_t us = 544 + (uint32_t)constrain(angle, 0, 180) * (2400 - 544) / 180;
+  ledcWrite(pin, us * 16384 / 20000);
+  M(pin) = 'S';
+  return true;
+}
+#else
 #if LC_WITH_SERVO && !defined(HOST_MOCK)
 static Servo* servos[4];
 static int8_t servoPin[4] = {-1, -1, -1, -1};
@@ -77,7 +122,7 @@ bool hwServo(int pin, int angle) {
   }
   if (angle < 0) {
     if (k >= 0) { servos[k]->detach(); delete servos[k]; servos[k] = nullptr; servoPin[k] = -1; }
-    modes[pin] = 'O';
+    M(pin) = 'O';
     return true;
   }
   if (k < 0) {
@@ -89,20 +134,27 @@ bool hwServo(int pin, int angle) {
   }
   servos[k]->write(constrain(angle, 0, 180));
 #endif
-  modes[pin] = angle < 0 ? 'O' : 'S';
+  M(pin) = angle < 0 ? 'O' : 'S';
   return true;
 }
+#endif
 
 void hwReadAll(Print& out) {
+#ifdef LC_ESP8266
   out.println(F(" GPIO  NodeMCU  mode     level   (+r/+f/+b: edge counter on)"));
-  for (int pin = 0; pin <= 16; pin++) {
+#else
+  out.println(F(" GPIO  name     mode     level   (+r/+f/+b: edge counter on)"));
+#endif
+  for (int pin = 0; pin < LC_NPINS; pin++) {
     if (!hwPinOk(pin)) continue;
-    int d = -1;
-    for (int i = 0; i < 9; i++) if (pgm_read_byte(DPIN + i) == pin) d = i;
-    char dn[4] = "  ";
-    if (d >= 0) { dn[0] = 'D'; dn[1] = '0' + d; }
+    char dn[6] = "  ";
+#ifdef LC_ESP8266
+    for (int i = 0; i < 9; i++) if (pgm_read_byte(DPIN + i) == pin) { dn[0] = 'D'; dn[1] = '0' + i; }
+#elif defined(LC_RP2040)
+    snprintf(dn, sizeof dn, "GP%d", pin);
+#endif
     PGM_P m;
-    char md = modes[pin];
+    char md = M(pin);
     if (!md || ((md == 'I' || md == 'U') && hwIsOut(pin)) || (md == 'O' && !hwIsOut(pin))) md = hwIsOut(pin) ? 'O' : 'I';
     switch (md) {
       case 'I': m = PSTR("in"); break;
@@ -118,18 +170,27 @@ void hwReadAll(Print& out) {
     strncpy_P(mb, m, sizeof mb);
     char eg = hwEdgeOf(pin);
     if (eg) { size_t l = strlen(mb); if (l < 7) { mb[l] = '+'; mb[l + 1] = eg == 'R' ? 'r' : eg == 'F' ? 'f' : 'b'; mb[l + 2] = 0; } }
-    out.printf_P(PSTR("%5d  %-7s  %-9s%d%s\n"), pin, dn, mb, digitalRead(pin),
-                 pin == LED_BUILTIN ? " (LED, on when 0)" : pin == 0 ? " (FLASH button)" : pin == 15 ? " (boot: keep low)"
-                 : pin == 1 ? " (TX)" : pin == 3 ? " (RX)" : "");
+    const char* note = pin == LED_BUILTIN ? (LC_LED_ON ? " (LED)" : " (LED, on when 0)") : "";
+#ifdef LC_ESP8266
+    if (!*note) note = pin == 0 ? " (FLASH button)" : pin == 15 ? " (boot: keep low)" : pin == 1 ? " (TX)" : pin == 3 ? " (RX)" : "";
+#elif defined(LC_RP2040)
+    if (!*note) note = pin == 0 ? " (TX)" : pin == 1 ? " (RX)" : pin >= 26 ? " (ADC)" : "";
+#elif defined(LC_ESP32) && defined(CONFIG_IDF_TARGET_ESP32)
+    if (!*note) note = pin == 1 ? " (TX)" : pin == 3 ? " (RX)" : pin == 0 ? " (BOOT button)" : pin >= 34 ? " (input only)" : "";
+#endif
+    out.printf_P(PSTR("%5d  %-7s  %-9s%d%s\n"), pin, dn, mb, digitalRead(pin), note);
   }
-  out.println(F("    A0  A0       adc      ") + String(analogRead(A0)));
+#ifdef LC_RP2040
+  if (LED_BUILTIN >= LC_NPINS) out.printf_P(PSTR("  LED  LED      out      %d (on the WiFi chip)\n"), digitalRead(LED_BUILTIN));
+#endif
+  out.print(F("    A0  A0       adc      ")); out.println(analogRead(A0));
 }
 
 bool hwIsOut(int pin) {
 #ifdef HOST_MOCK
-  return modes[pin] == 'O' || modes[pin] == 'D' || modes[pin] == 'P' || modes[pin] == 'T' || modes[pin] == 'S';
+  return M(pin) == 'O' || M(pin) == 'D' || M(pin) == 'P' || M(pin) == 'T' || M(pin) == 'S';
 #else
-  return pin == 16 ? (GP16E & 1) : ((GPE >> pin) & 1);
+  return portIsOut(pin);
 #endif
 }
 
@@ -137,27 +198,31 @@ bool hwIsOut(int pin) {
 #ifndef HOST_MOCK
 static void IRAM_ATTR edgeIsr(void* arg) {
   int pin = (int)(intptr_t)arg;
-  if (GPI & (1u << pin)) rises[pin]++;
+  if (portIn(pin)) rises[pin]++;
   else falls[pin]++;
 }
 #endif
 bool hwEdge(int pin, char e) {
-  if (pin < 0 || pin > 15) return false;
+  if (!portEdgeOk(pin)) return false;
 #ifndef HOST_MOCK
-  if (e == 'N') detachInterrupt(pin);
-  else if (!edges[pin]) attachInterruptArg(pin, edgeIsr, (void*)(intptr_t)pin, CHANGE);
+  if (e == 'N') detachInterrupt(digitalPinToInterrupt(pin));
+#ifdef LC_RP2040
+  else if (!edges[pin]) attachInterruptParam(pin, edgeIsr, CHANGE, (void*)(intptr_t)pin);
+#else
+  else if (!edges[pin]) attachInterruptArg(digitalPinToInterrupt(pin), edgeIsr, (void*)(intptr_t)pin, CHANGE);
+#endif
 #endif
   edges[pin] = e == 'N' ? 0 : e;
   return true;
 }
-char hwEdgeOf(int pin) { return pin >= 0 && pin < 16 ? edges[pin] : 0; }
+char hwEdgeOf(int pin) { return portEdgeOk(pin) ? edges[pin] : 0; }
 uint32_t hwCount(int pin, char e) {
-  if (pin < 0 || pin > 15) return 0;
+  if (!portEdgeOk(pin)) return 0;
   if (!e) e = edges[pin];
   return e == 'R' ? rises[pin] : e == 'F' ? falls[pin] : rises[pin] + falls[pin];
 }
 void hwCountReset(int pin) {
-  if (pin >= 0 && pin < 16) { rises[pin] = 0; falls[pin] = 0; }
+  if (portEdgeOk(pin)) { rises[pin] = 0; falls[pin] = 0; }
 }
 
 long hwPulse(int pin, int level, uint32_t timeoutUs) {
@@ -171,9 +236,9 @@ long hwPulse(int pin, int level, uint32_t timeoutUs) {
 }
 
 uint32_t hwShift(int data, int clk, uint32_t v, int bits, bool lsb, bool in) {
-  if (modes[clk] != 'O') hwMode(clk, 'O');
-  if (in) { if (modes[data] != 'I' && modes[data] != 'U') hwMode(data, 'I'); }
-  else if (modes[data] != 'O') hwMode(data, 'O');
+  if (M(clk) != 'O') hwMode(clk, 'O');
+  if (in) { if (M(data) != 'I' && M(data) != 'U') hwMode(data, 'I'); }
+  else if (M(data) != 'O') hwMode(data, 'O');
   uint32_t r = 0;
   for (int i = 0; i < bits; i++) {
     int b = lsb ? i : bits - 1 - i;
@@ -193,13 +258,12 @@ uint32_t hwShift(int data, int clk, uint32_t v, int bits, bool lsb, bool in) {
 // ---------------- sensors and LEDs
 #if LC_WITH_SENSORS && !defined(HOST_MOCK)
 // the line is open drain: output register low, then switch the driver on (pull low) or off (released)
-#define OW_LOW(m) (GPES = (m))
-#define OW_REL(m) (GPEC = (m))
-#define OW_IN(m) ((GPI & (m)) != 0)
+#define OW_LOW(m) portOdLow(m)
+#define OW_REL(m) portOdRelease(m)
+#define OW_IN(m) portIn(m)
 static uint32_t owPrep(int pin) {
-  pinMode(pin, INPUT_PULLUP);
-  GPOC = 1u << pin;
-  return 1u << pin;
+  portOdSetup(pin);
+  return pin;  // the helpers below take the pin number
 }
 // how long the line stays at lvl, in us; -1 if longer than maxUs
 static int32_t IRAM_ATTR lineFor(uint32_t m, bool lvl, uint32_t maxUs) {
@@ -213,14 +277,14 @@ static uint32_t dhtAt[2];
 static float dhtT[2], dhtH[2];
 static int8_t dhtPin[2] = {-1, -1};
 int hwDht(int pin, int type, float* t, float* h) {
-  if (pin > 15) return -1;
+  if (!portEdgeOk(pin)) return -1;
   int slot = dhtPin[0] == pin ? 0 : dhtPin[1] == pin ? 1 : (dhtAt[0] <= dhtAt[1] ? 0 : 1);
   if (dhtPin[slot] == pin && millis() - dhtAt[slot] < 2000) { *t = dhtT[slot]; *h = dhtH[slot]; return 0; }  // sensor needs 2 s
   uint32_t m = owPrep(pin);
   uint8_t d[5] = {0};
   OW_LOW(m);
   delay(type == 11 ? 20 : 2);
-  uint32_t ps = xt_rsil(15);
+  uint32_t ps = portIrqOff();
   OW_REL(m);
   bool ok = lineFor(m, true, 100) >= 0 && lineFor(m, false, 100) >= 0 && lineFor(m, true, 100) >= 0;
   for (int i = 0; ok && i < 40; i++) {
@@ -228,7 +292,7 @@ int hwDht(int pin, int type, float* t, float* h) {
     if (lineFor(m, false, 100) < 0 || (hi = lineFor(m, true, 100)) < 0) ok = false;
     else if (hi > 40) d[i / 8] |= 0x80 >> (i % 8);
   }
-  xt_wsr_ps(ps);
+  portIrqOn(ps);
   if (!ok) return -1;
   if ((uint8_t)(d[0] + d[1] + d[2] + d[3]) != d[4]) return -2;
   if (type == 11) { *h = d[0] + d[1] / 10.0f; *t = (d[2] & 0x7F) + d[3] / 10.0f; if (d[2] & 0x80) *t = -*t; }
@@ -241,30 +305,30 @@ int hwDht(int pin, int type, float* t, float* h) {
 static bool owReset(uint32_t m) {
   OW_LOW(m);
   delayMicroseconds(480);
-  uint32_t ps = xt_rsil(15);
+  uint32_t ps = portIrqOff();
   OW_REL(m);
   delayMicroseconds(70);
   bool present = !OW_IN(m);
-  xt_wsr_ps(ps);
+  portIrqOn(ps);
   delayMicroseconds(410);
   return present;
 }
 static void owBit(uint32_t m, int b) {
-  uint32_t ps = xt_rsil(15);
+  uint32_t ps = portIrqOff();
   OW_LOW(m);
   delayMicroseconds(b ? 6 : 60);
   OW_REL(m);
-  xt_wsr_ps(ps);
+  portIrqOn(ps);
   delayMicroseconds(b ? 64 : 10);
 }
 static int owRead(uint32_t m) {
-  uint32_t ps = xt_rsil(15);
+  uint32_t ps = portIrqOff();
   OW_LOW(m);
   delayMicroseconds(3);
   OW_REL(m);
   delayMicroseconds(10);
   int b = OW_IN(m);
-  xt_wsr_ps(ps);
+  portIrqOn(ps);
   delayMicroseconds(53);
   return b;
 }
@@ -279,7 +343,7 @@ static uint8_t crc8(const uint8_t* p, int n) {
   return c;
 }
 int hwDs18b20(int pin, uint8_t (*rom)[8], float* temp, int max) {
-  if (pin > 15) return -1;
+  if (!portEdgeOk(pin)) return -1;
   uint32_t m = owPrep(pin);
   // ROM search: find every device on the wire
   int n = 0, last = 0;
@@ -327,35 +391,35 @@ int hwDs18b20(int pin, uint8_t (*rom)[8], float* temp, int max) {
 
 // WS2812: 0 bit = 0.4 us high, 1 bit = 0.8 us high, 1.25 us per bit, timed with the CPU cycle counter
 static void IRAM_ATTR wsSend(uint32_t m, const uint8_t* p, int n, uint32_t t0, uint32_t t1, uint32_t per) {
-  uint32_t start = esp_get_cycle_count(), c;
-  uint32_t ps = xt_rsil(15);
+  uint32_t start = portCycles(), c;
+  uint32_t ps = portIrqOff();
   for (int i = 0; i < n; i++) {
     uint8_t v = p[i];
     for (int b = 0; b < 8; b++, v <<= 1) {
       uint32_t t = (v & 0x80) ? t1 : t0;
-      while (((c = esp_get_cycle_count()) - start) < per);
-      GPOS = m;
+      while ((((c = portCycles()) - start) & LC_CYCLE_MASK) < per);
+      portHigh(m);
       start = c;
-      while ((esp_get_cycle_count() - start) < t);
-      GPOC = m;
+      while (((portCycles() - start) & LC_CYCLE_MASK) < t);
+      portLow(m);
     }
   }
-  while ((esp_get_cycle_count() - start) < per);
-  xt_wsr_ps(ps);
+  while (((portCycles() - start) & LC_CYCLE_MASK) < per);
+  portIrqOn(ps);
 }
 bool hwNeopixel(int pin, const uint8_t* grb, int n) {
-  if (pin > 15 || n < 1 || n > 256) return false;
-  if (modes[pin] != 'O') hwMode(pin, 'O');
+  if (!portEdgeOk(pin) || n < 1 || n > 256) return false;
+  if (M(pin) != 'O') hwMode(pin, 'O');
   digitalWrite(pin, LOW);
   uint32_t f = ESP.getCpuFreqMHz();
-  wsSend(1u << pin, grb, n * 3, f * 4 / 10, f * 8 / 10, f * 125 / 100);
+  wsSend(pin, grb, n * 3, f * 4 / 10, f * 8 / 10, f * 125 / 100);
   delayMicroseconds(60);  // latch
   return true;
 }
 #else
 int hwDht(int, int, float*, float*) { return -1; }
 int hwDs18b20(int, uint8_t (*)[8], float*, int) { return -1; }
-bool hwNeopixel(int pin, const uint8_t*, int n) { if (pin > 15 || n < 1 || n > 256) return false; modes[pin] = 'O'; return true; }
+bool hwNeopixel(int pin, const uint8_t*, int n) { if (!portEdgeOk(pin) || n < 1 || n > 256) return false; M(pin) = 'O'; return true; }
 #endif
 
 #if LC_WITH_SPI && !defined(HOST_MOCK)
@@ -410,14 +474,26 @@ void hwDeepSleep(uint32_t ms) {
 static bool i2cUp = false;
 static void i2cBegin() {
   if (i2cUp) return;
+#ifdef LC_ESP8266
   int sda = 4, scl = 5;
+#else
+  int sda = SDA, scl = SCL;  // the board's usual I2C pins
+#endif
   String c = fsReadFile(F("/etc/i2c.conf"));
   int i = c.indexOf(F("sda="));
   if (i >= 0) { int p = hwPin(c.substring(i + 4, c.indexOf('\n', i) < 0 ? c.length() : c.indexOf('\n', i))); if (p >= 0) sda = p; }
   i = c.indexOf(F("scl="));
   if (i >= 0) { int p = hwPin(c.substring(i + 4, c.indexOf('\n', i) < 0 ? c.length() : c.indexOf('\n', i))); if (p >= 0) scl = p; }
+#if defined(LC_ESP8266)
   Wire.begin(sda, scl);
   Wire.setClockStretchLimit(1500);
+#elif defined(LC_RP2040)
+  Wire.setSDA(sda);
+  Wire.setSCL(scl);
+  Wire.begin();
+#else
+  Wire.begin(sda, scl);
+#endif
   i2cUp = true;
 }
 int hwI2cScan(uint8_t* found, int max) {
@@ -475,7 +551,7 @@ uint32_t hwWaitStart(int pin, char e) {
   return e == 'H' || e == 'L' ? 0 : hwCount(pin, e);
 }
 int hwWaitSync(int pin, char e, uint32_t ms) {
-  if (e != 'H' && e != 'L' && pin > 15) return 2;
+  if (e != 'H' && e != 'L' && !portEdgeOk(pin)) return 2;
   uint32_t base = hwWaitStart(pin, e), t0 = millis();
   while (!hwWaitDone(pin, e, base)) {
     if (millis() - t0 >= ms) return 1;

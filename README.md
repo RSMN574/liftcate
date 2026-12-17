@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="docs/img/banner.svg" alt="liftcate — a tiny Linux-like OS for the ESP8266" width="100%">
+  <img src="docs/img/banner.svg" alt="liftcate — a tiny Linux-like OS for the ESP8266, ESP32 and Pico W" width="100%">
 </p>
 
 <p align="center">
   <a href="https://github.com/RSMN574/liftcate/actions/workflows/build.yml"><img src="https://github.com/RSMN574/liftcate/actions/workflows/build.yml/badge.svg" alt="build"></a>
   <a href="https://github.com/RSMN574/liftcate/releases/latest"><img src="https://img.shields.io/github/v/release/RSMN574/liftcate?color=39c5cf" alt="release"></a>
-  <img src="https://img.shields.io/badge/platform-ESP8266-3fb950" alt="ESP8266">
+  <img src="https://img.shields.io/badge/platform-ESP8266%20%7C%20ESP32%20%7C%20Pico%20W-3fb950" alt="ESP8266 | ESP32 | Pico W">
   <img src="https://img.shields.io/badge/RAM-80%20KB-d2a8ff" alt="80 KB RAM">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
 </p>
@@ -14,7 +14,7 @@
   <b>English</b> · <a href="README.zh-TW.md">繁體中文</a>
 </p>
 
-**liftcate** turns a $2 ESP8266 board into a little Unix machine. Log in over USB serial, telnet, **SSH** or a **browser terminal** and you get a POSIX-style shell with 100+ commands, real background jobs, `ps`/`top`/`kill`, cron, a `/proc` filesystem, a built-in mini **Python** with classes and generators, an **`apt`** package manager, **scp/sftp/FTP** file transfer, C++ apps, over-the-air updates and an `ai` command that talks to Claude.
+**liftcate** turns a $2 ESP8266 board (or an ESP32, ESP32-S2/S3/C3, Raspberry Pi Pico W or Pico 2 W) into a little Unix machine. Log in over USB serial, telnet, **SSH** or a **browser terminal** and you get a POSIX-style shell with 100+ commands, real background jobs, `ps`/`top`/`kill`, cron, a `/proc` filesystem, a built-in mini **Python** with classes and generators, an **`apt`** package manager, **scp/sftp/FTP** file transfer, C++ apps, over-the-air updates and an `ai` command that talks to Claude.
 
 <p align="center">
   <img src="docs/img/hero.svg" alt="Logging in and running liftfetch" width="720">
@@ -98,10 +98,25 @@ Download from the [latest release](https://github.com/RSMN574/liftcate/releases/
 
 | Flash | Boards | File | Filesystem | What's in it |
 |---|---|---|---|---|
-| **4 MB** | NodeMCU, Wemos D1 mini, most ESP-12E/F | `liftcate-0.8.0-nodemcu-4M.bin` | 2 MB | everything |
-| **16 MB** | Wemos D1 mini Pro | `liftcate-0.8.0-d1minipro-16M.bin` | 14 MB | everything |
-| **2 MB** | ESP-WROOM-02, some ESP-12 modules | `liftcate-0.8.0-generic-2M.bin` | 256 KB | everything except VNC, FTP, SSH, SPI, mDNS (`.local` names) and Arduino IDE network upload, so `ota github` updates still fit (DOUT flash mode) |
-| **1 MB** | ESP-01 / ESP-01S, Sonoff and other 1 MB modules | `liftcate-0.8.0-lite-1M.bin` | 64 KB | no HTTPS / `ai` / mDNS, no OTA (DOUT flash mode) |
+| **4 MB** | NodeMCU, Wemos D1 mini, most ESP-12E/F | `liftcate-0.9.0-nodemcu-4M.bin` | 2 MB | everything |
+| **16 MB** | Wemos D1 mini Pro | `liftcate-0.9.0-d1minipro-16M.bin` | 14 MB | everything |
+| **2 MB** | ESP-WROOM-02, some ESP-12 modules | `liftcate-0.9.0-generic-2M.bin` | 256 KB | everything except VNC, FTP, SSH, SPI, mDNS (`.local` names) and Arduino IDE network upload, so `ota github` updates still fit (DOUT flash mode) |
+| **1 MB** | ESP-01 / ESP-01S, Sonoff and other 1 MB modules | `liftcate-0.9.0-lite-1M.bin` | 64 KB | no HTTPS / `ai` / mDNS, no OTA (DOUT flash mode) |
+
+**Other boards** (new in 0.9.0, tested in the build only so far: please report how it runs):
+
+| Board | File to flash | How | Filesystem | What's missing |
+|---|---|---|---|---|
+| **ESP32** (DevKit, WROOM/WROVER, 4 MB+) | `liftcate-0.9.0-esp32.bin` | `esptool write_flash 0x0` | 128 KB | SSH |
+| **ESP32-S2** (4 MB+) | `liftcate-0.9.0-esp32s2.bin` | `esptool write_flash 0x0` | 128 KB | SSH |
+| **ESP32-S3** (4 MB+) | `liftcate-0.9.0-esp32s3.bin` | `esptool write_flash 0x0` | 128 KB | SSH |
+| **ESP32-C3** (4 MB+) | `liftcate-0.9.0-esp32c3.bin` | `esptool write_flash 0x0` | 128 KB | SSH, VNC, mDNS, Arduino IDE network upload |
+| **Raspberry Pi Pico W** | `liftcate-0.9.0-picow.uf2` | hold BOOTSEL, plug in, copy the file to the RPI-RP2 drive | 1 MB | |
+| **Raspberry Pi Pico 2 W** | `liftcate-0.9.0-pico2w.uf2` | same as Pico W | 2 MB | |
+
+The `-ota.bin` files next to them are for `ota github` and the `/update` page; you don't flash those by hand. On the ESP32 boards the serial console is UART0 (the USB-to-serial chip on most dev boards). The ESP32 builds leave out SSH because its crypto comes from BearSSL, which the ESP32 core doesn't ship; telnet, the browser terminal and FTP work. Pin numbers are the chip's GPIO numbers (`gpio write 2 1`, or `GP2` / `IO2`); the ESP8266 `D1`-style names only exist on the ESP8266.
+
+**Arduino Uno / Nano (ATmega328P)** have 2 KB of RAM, too little for liftcate itself. Support for them is being planned separately.
 
 Not sure how much flash your board has? Run `python -m esptool --port COM3 flash_id` and look at "Detected flash size".
 
@@ -109,7 +124,7 @@ Not sure how much flash your board has? Run `python -m esptool --port COM3 flash
 
 ```bash
 pip install esptool
-python -m esptool --port COM3 write_flash 0x0 liftcate-0.8.0-nodemcu-4M.bin
+python -m esptool --port COM3 write_flash 0x0 liftcate-0.9.0-nodemcu-4M.bin
 ```
 
 Replace `COM3` with your serial port (`/dev/ttyUSB0` on Linux, `/dev/cu.usbserial-*` on macOS). If no port shows up, install the CH340 or CP2102 driver.
@@ -134,6 +149,22 @@ arduino-cli compile -b esp8266:esp8266:nodemcuv2:eesz=4M2M,ip=lm2n --output-dir 
 ```
 
 **PlatformIO:** `pio run -e nodemcuv2 -t upload` (or `-e d1minipro16m`, `-e generic2m`, `-e lite1m`).
+
+**ESP32:** install **esp32 3.3.13** from `https://espressif.github.io/arduino-esp32/package_esp32_index.json` and pick Partition Scheme **Minimal SPIFFS (1.9MB APP with OTA)**:
+
+```bash
+arduino-cli compile -b esp32:esp32:esp32:PartitionScheme=min_spiffs --output-dir build .
+```
+
+For the ESP32-C3 add `--build-property "compiler.cpp.extra_flags=-DLC_WITH_VNC=0 -DLC_WITH_OTA=0 -DLC_WITH_MDNS=0"` so it fits.
+
+**Pico W / Pico 2 W:** install **Raspberry Pi Pico/RP2040/RP2350 6.5.0** from `https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json`, Flash Size **2MB (Sketch: 1MB, FS: 1MB)** for the Pico W:
+
+```bash
+arduino-cli compile -b rp2040:rp2040:rpipicow:flash=2097152_1048576 --output-dir build .
+```
+
+The board-specific bits live in `lc_port.h` / `lc_port.cpp` (chip info, CPU speed, flash, RTC memory, deep sleep) and `lc_hwport.h` (GPIO registers, interrupts, cycle counter).
 
 ## 🧭 Tour
 
@@ -424,7 +455,9 @@ Turn features off in `lc_config.h` to save flash:
 
 ## 🗺️ Roadmap
 
-- [ ] Test reports from more boards (ESP-01, Wemos D1 mini, Sonoff…)
+- [ ] Test reports from more boards (ESP-01, Wemos D1 mini, Sonoff, ESP32, Pico W…)
+- [ ] SSH on the ESP32 (port the crypto to mbedTLS)
+- [ ] Arduino Uno / Nano support
 - [ ] SSH public-key login
 - [ ] One bytecode for Python, BASIC and shell scripts (BASIC done in 0.6.2, shell next)
 - [ ] More `apt` packages (send yours as a pull request)
@@ -436,6 +469,7 @@ Ideas and pull requests are welcome. Please open an [issue](https://github.com/R
 
 ## Versions
 
+- **0.9.0 "meadow"**: runs on the ESP32, ESP32-S2, ESP32-S3, ESP32-C3, Raspberry Pi Pico W and Pico 2 W as well as the ESP8266 (a small hardware layer in `lc_port` / `lc_hwport`); `uname`, `lscpu`, `/proc/cpuinfo` and Python `sys.platform` report the real chip; `ota github` picks the firmware for the board; CI builds all ten firmwares
 - **0.8.0 "pulse"**: `gpio readall` reads the real registers; edge counters (`gpio edge`, `gpio count`), `gpio wait` that does not block, `gpio pulse`, `gpio shiftout` / `shiftin`; `dht`, `ds18b20`, `neopixel`, `spi`; `regs`, register names in `devmem`, `flashread`, `rtcmem`, `deepsleep`; MicroPython-style `machine` (`Pin`, `Signal`, `PWM`, `ADC`, `I2C`, `SPI`, `RTC`, `mem32[...]`), `neopixel`, `dht`, `ds18x20` modules; new BASIC hardware statements; the 2 MB build drops SSH and SPI to keep OTA
 - **0.7.0 "bloom"**: `sed`, `grep` with regular expressions, shell functions and `alias`, `tac`, `cmp`, `paste`, `shuf`, `sha256sum`, `realpath`, `mktemp`, `lscpu`; `gpio readall`, pin names (`D1`), PWM frequency, `tone`, `servo`, I2C tools, also in Python and BASIC; full [reference](docs/REFERENCE.md); `watch` and `led blink` no longer block the board; `$(( $1 + $2 ))` and script exit codes fixed; the 2 MB build drops mDNS and Arduino IDE uploads to keep OTA
 - **0.6.2**: BASIC compiles to the Python bytecode and runs on the same VM (first step of one bytecode for Python, BASIC and shell); about 25% faster

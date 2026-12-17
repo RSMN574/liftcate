@@ -5,7 +5,7 @@
 #include "lc_net.h"
 #include "lc_app.h"
 #include "lc_lpy.h"
-#include <ESP8266WiFi.h>
+#include "lc_wifi.h"
 #include <time.h>
 
 // ---------------- helpers ----------------
@@ -91,7 +91,7 @@ static int cmd_ls(ARGS) {
       continue;
     }
     if (!permCanRead(s.user, p)) { out.println(String(F("ls: cannot open directory '")) + targets[t] + F("': Permission denied")); rc = 2; continue; }
-    Dir d = LittleFS.openDir(p);
+    LcDir d = fsOpenDir(p);
     int col = 0;
     if (p == "/" && (all || true)) {  // virtual mount points
       if (lng) { out.println(F("dr-xr-xr-x        -              \x1b[1;34mdev\x1b[0m/")); out.println(F("dr-xr-xr-x        -              \x1b[1;34mproc\x1b[0m/")); }
@@ -235,7 +235,7 @@ static int cmd_rmdir(ARGS) {
   if (argc < 2) { out.println(F("usage: rmdir <dir>")); return 1; }
   String p = P(argv[1]);
   if (!fsIsDir(p) || p == "/") { out.println(F("rmdir: not a directory")); return 1; }
-  Dir d = LittleFS.openDir(p);
+  LcDir d = fsOpenDir(p);
   if (d.next()) { out.println(F("rmdir: directory not empty")); return 1; }
   if (!chkDelete(s, out, "rmdir", p)) return 1;
   if (!fsRemove(p)) { out.println(F("rmdir: failed")); return 1; }
@@ -258,7 +258,7 @@ static int copyFile(const String& from, const String& to) {
 static int copyTree(const String& from, const String& to) {
   if (!fsIsDir(from)) return copyFile(from, to);
   fsMkdirs(to);
-  Dir d = LittleFS.openDir(from);
+  LcDir d = fsOpenDir(from);
   int rc = 0;
   while (d.next()) rc |= copyTree(fsJoin(from, d.fileName()), fsJoin(to, d.fileName()));
   return rc;
@@ -307,7 +307,7 @@ static int cmd_mv(ARGS) {
 
 static void treeRec(Print& out, const String& path, const String& prefix, int& nd, int& nf, int depth) {
   if (depth > 8) return;
-  Dir d = LittleFS.openDir(path);
+  LcDir d = fsOpenDir(path);
   String names[24];
   bool dirs[24];
   int n = 0;
@@ -346,7 +346,7 @@ static bool globM(const char* p, const char* t) {
 
 static void findRec(Print& out, const String& path, const String& pat, char type, int depth, int& n) {
   if (depth > 10 || n > 500) return;
-  Dir d = LittleFS.openDir(path);
+  LcDir d = fsOpenDir(path);
   while (d.next()) {
     String full = fsJoin(path, d.fileName());
     bool dir = d.isDirectory();
@@ -376,7 +376,7 @@ static int cmd_find(ARGS) {
 static size_t duRec(const String& path) {
   if (!fsIsDir(path)) { File f = LittleFS.open(path, "r"); size_t z = f ? f.size() : 0; if (f) f.close(); return z; }
   size_t t = 0;
-  Dir d = LittleFS.openDir(path);
+  LcDir d = fsOpenDir(path);
   while (d.next()) t += d.isDirectory() ? duRec(fsJoin(path, d.fileName())) : d.fileSize();
   return t;
 }
@@ -384,7 +384,7 @@ static size_t duRec(const String& path) {
 static int cmd_du(ARGS) {
   String p = argc > 1 && !argv[argc - 1].startsWith("-") ? P(argv[argc - 1]) : s.cwd;
   if (fsIsDir(p) && !hasFlag(argc, argv, "-s")) {
-    Dir d = LittleFS.openDir(p);
+    LcDir d = fsOpenDir(p);
     while (d.next())
       if (d.isDirectory()) { String c = fsJoin(p, d.fileName()); out.printf_P(PSTR("%-8s %s\n"), humanSize(duRec(c)).c_str(), c.c_str()); }
   }
@@ -401,7 +401,7 @@ static int cmd_stat(ARGS) {
   out.println(String(F("  File: ")) + p);
   out.printf_P(PSTR("  Size: %u\t\tType: %s\n"), dir || !f ? 0 : (unsigned)f.size(), dir ? "directory" : "regular file");
   if (f) {
-    time_t c = f.getCreationTime(), m = f.getLastWrite();
+    time_t c = fsCtime(f), m = f.getLastWrite();
     if (m > 1600000000) out.print(String(F("Modify: ")) + ctime(&m));
     if (c > 1600000000) out.print(String(F(" Birth: ")) + ctime(&c));
     f.close();
@@ -424,9 +424,9 @@ static int cmd_uname(ARGS) {
   bool a = hasFlag(argc, argv, "-a");
   if (hasFlag(argc, argv, "-n")) { out.println(shellHostname()); return 0; }
   if (hasFlag(argc, argv, "-r")) { out.println(F(LC_VERSION)); return 0; }
-  if (hasFlag(argc, argv, "-m")) { out.println(F("xtensa")); return 0; }
+  if (hasFlag(argc, argv, "-m")) { out.println(F(LC_ARCH)); return 0; }
   if (!a) { out.println(F(LC_NAME)); return 0; }
-  out.printf_P(PSTR("%s %s %s #1 (%s) esp8266 core %s xtensa-lx106 @ %d MHz\n"), LC_NAME, shellHostname().c_str(),
+  out.printf_P(PSTR("%s %s %s #1 (%s) " LC_CORE_NAME " core %s " LC_CPU_NAME " @ %d MHz\n"), LC_NAME, shellHostname().c_str(),
                LC_VERSION, LC_CODENAME, ESP.getCoreVersion().c_str(), ESP.getCpuFreqMHz());
   return 0;
 }
@@ -436,7 +436,7 @@ static int cmd_hostname(ARGS) {
   if (!needRoot(s, out, "hostname")) return 1;
   shellSetHostname(argv[1]);
   fsWriteFile("/etc/hostname", shellHostname() + "\n");
-  WiFi.hostname(shellHostname());
+  WiFi.hostname(shellHostname().c_str());
   out.println(F("hostname set (mDNS/OTA name updates after reboot)"));
   return 0;
 }
@@ -462,7 +462,7 @@ static int cmd_free(ARGS) {
 
 static int cmd_df(ARGS) {
   FSInfo i;
-  LittleFS.info(i);
+  fsInfo(i);
   out.println(F("Filesystem     Size     Used    Avail  Use%  Mounted on"));
   out.printf_P(PSTR("littlefs   %8s %8s %8s  %3u%%  /\n"), humanSize(i.totalBytes).c_str(), humanSize(i.usedBytes).c_str(),
                humanSize(i.totalBytes - i.usedBytes).c_str(),
@@ -478,15 +478,17 @@ static int cmd_true(ARGS) { return 0; }
 static int cmd_false(ARGS) { return 1; }
 static int cmd_nproc(ARGS) { out.println(1); return 0; }
 int cmd_lscpu(ARGS) {
-  out.printf_P(PSTR("Architecture:        xtensa (Tensilica L106, 32-bit)\n"
-                    "Model name:          ESP8266EX\n"
+  out.printf_P(PSTR("Architecture:        " LC_ARCH " (" LC_CPU_NAME ", 32-bit)\n"
+                    "Model name:          " LC_CHIP "\n"
                     "CPU(s):              1\n"
                     "CPU MHz:             %u\n"
                     "Chip ID:             %06x\n"
                     "Flash ID:            %06x\n"
                     "Flash size:          %u KB (%u MHz)\n"
+#ifdef LC_ESP8266
                     "IRAM:                32 KB code + 64 KB cache\n"
-                    "DRAM:                80 KB (free %u)\n"
+#endif
+                    "DRAM:                " LC_STR(LC_RAM_KB) " KB (free %u)\n"
                     "Core / SDK:          %s / %s\n"),
                ESP.getCpuFreqMHz(), ESP.getChipId(), ESP.getFlashChipId(), ESP.getFlashChipRealSize() / 1024,
                ESP.getFlashChipSpeed() / 1000000, ESP.getFreeHeap(), ESP.getCoreVersion().c_str(), ESP.getSdkVersion());
@@ -495,11 +497,7 @@ int cmd_lscpu(ARGS) {
 
 // CPU clock: 160 MHz (default) or 80 MHz to save power; kept in /etc/cpu.conf
 bool cpuSet(int mhz) {
-#ifndef HOST_MOCK
-  return system_update_cpu_freq(mhz);
-#else
-  return mhz == 80 || mhz == 160;
-#endif
+  return lcSetCpuMHz(mhz);
 }
 void cpuApplyConf() {
   int mhz = fsReadFile(F("/etc/cpu.conf")).toInt();
@@ -873,7 +871,7 @@ static int cmd_service(ARGS) {
   if (!needRoot(s, out, "service")) return 1;
   if (argv[2] == "enable" || argv[2] == "disable") {
     serviceSetEnabled(argv[1], argv[2] == "enable");
-    out.println(String(sv->name) + (argv[2] == "enable" ? F(" will start at boot") : F(" will not start at boot (service ") + argv[1] + F(" start runs it now)")));
+    out.println(String(sv->name) + (argv[2] == "enable" ? String(F(" will start at boot")) : String(F(" will not start at boot (service ")) + argv[1] + F(" start runs it now)")));
     return 0;
   }
   if (argv[2] == "stop" || argv[2] == "restart") serviceStop(argv[1]);
@@ -957,7 +955,7 @@ static int cmd_su(ARGS) {
 // ---------------- fun ----------------
 static int cmd_liftfetch(ARGS) {
   FSInfo fi;
-  LittleFS.info(fi);
+  fsInfo(fi);
   static const char l0[] PROGMEM = "\x1b[1;36m   _ _  __ _            _       \x1b[0m";
   static const char l1[] PROGMEM = "\x1b[1;36m  | (_)/ _| |_ ___ __ _| |_ ___ \x1b[0m";
   static const char l2[] PROGMEM = "\x1b[1;36m  | | |  _|  _/ __/ _` |  _/ -_)\x1b[0m";
@@ -972,8 +970,8 @@ static int cmd_liftfetch(ARGS) {
     String(F("Uptime:  ")) + uptimeString(),
     String(F("Procs:   ")) + nj + F(" (cooperative multitasking)"),
     F("Shell:   lsh   Python: lpy"),
-    String(F("CPU:     xtensa-lx106 @ ")) + ESP.getCpuFreqMHz() + F(" MHz"),
-    String(F("Memory:  ")) + (ESP.getFreeHeap() / 1024) + F("K free of 80K"),
+    String(F("CPU:     " LC_CPU_NAME " @ ")) + ESP.getCpuFreqMHz() + F(" MHz"),
+    String(F("Memory:  ")) + (ESP.getFreeHeap() / 1024) + F("K free of " LC_STR(LC_RAM_KB) "K"),
     String(F("Disk:    ")) + humanSize(fi.usedBytes) + " / " + humanSize(fi.totalBytes) + F("   IP: ") +
         (WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : String(F("offline"))),
   };

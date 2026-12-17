@@ -1,7 +1,7 @@
 // lc_shell.h : terminals (serial + telnet), login, line editing, lsh command execution
 #pragma once
 #include <Arduino.h>
-#include <ESP8266WiFi.h>
+#include "lc_wifi.h"
 #include "lc_config.h"
 
 #define LC_MAX_ARGS   24

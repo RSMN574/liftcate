@@ -2,7 +2,7 @@
 // lc_mqtt.h : small MQTT 3.1.1 client (QoS 0) for the `mqtt` command and Python's mqtt module
 #pragma once
 #include <Arduino.h>
-#include <ESP8266WiFi.h>
+#include "lc_wifi.h"
 #include <vector>
 
 struct MqttConf {

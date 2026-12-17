@@ -2,7 +2,7 @@
 #include "lc_kernel.h"
 #include "lc_fs.h"
 #include "lc_shell.h"
-#include <ESP8266WiFi.h>
+#include "lc_wifi.h"
 
 static const char* const procFiles[] = {"cpuinfo", "meminfo", "uptime", "loadavg", "version",
                                         "mounts", "stat", "net"};
@@ -28,7 +28,7 @@ String procfsRead(const String& p, bool& ok) {
   if (!p.startsWith(F("/proc/"))) { ok = false; return String(); }
   String f = p.substring(6);
   if (f == "cpuinfo") {
-    snprintf_P(b, sizeof(b), PSTR("processor\t: 0\nmodel name\t: Tensilica Xtensa LX106 (ESP8266)\ncpu MHz\t\t: %d\n"),
+    snprintf_P(b, sizeof(b), PSTR("processor\t: 0\nmodel name\t: " LC_CPU_NAME " (" LC_CHIP ")\ncpu MHz\t\t: %d\n"),
                ESP.getCpuFreqMHz());
     String s = b;
     snprintf_P(b, sizeof(b), PSTR("chip id\t\t: %06x\nflash id\t: %08x\nflash size\t: %u\nsdk\t\t: %s\n"),
@@ -37,7 +37,7 @@ String procfsRead(const String& p, bool& ok) {
   }
   if (f == "meminfo") {
     snprintf_P(b, sizeof(b), PSTR("MemTotal:  %8u kB\nMemFree:   %8u kB\nMaxBlock:  %8u kB\nHeapFrag:  %8u %%\n"),
-               80, ESP.getFreeHeap() / 1024, ESP.getMaxFreeBlockSize() / 1024, ESP.getHeapFragmentation());
+               LC_RAM_KB, ESP.getFreeHeap() / 1024, ESP.getMaxFreeBlockSize() / 1024, ESP.getHeapFragmentation());
     return b;
   }
   if (f == "uptime") {

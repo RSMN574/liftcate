@@ -8,11 +8,11 @@
 // sent again. One viewer at a time.
 #include "lc_config.h"
 #if LC_WITH_VNC
-#include <ESP8266WiFi.h>
+#include "lc_wifi.h"
 #include <LittleFS.h>
 #include <time.h>
 #include <new>
-#include <bearssl/bearssl.h>
+#include "lc_crypto.h"
 #include "lc_kernel.h"
 #include "lc_fs.h"
 #include "lc_shell.h"
@@ -157,7 +157,7 @@ static void fillMonitor() {
   clearLines(W_MON);
   uint32_t freeH = ESP.getFreeHeap();
   FSInfo fi;
-  LittleFS.info(fi);
+  fsInfo(fi);
   int memPct = 100 - (int)(freeH * 100 / 81920);
   int diskPct = fi.totalBytes ? (int)(fi.usedBytes * 100 / fi.totalBytes) : 0;
   setLine(W_MON, 0, String(F("Host     ")) + shellHostname());
@@ -165,7 +165,7 @@ static void fillMonitor() {
   setLine(W_MON, 2, String(F("Load     ")) + String(loadAvg[0], 2) + ' ' + String(loadAvg[1], 2) + ' ' + String(loadAvg[2], 2));
   setLine(W_MON, 3, String(F("Memory   ")) + (81920 - freeH) / 1024 + F("K used"), memPct, memPct > 75 ? C_BARWARN : C_TEXT);
   setLine(W_MON, 4, String(F("         largest free block ")) + ESP.getMaxFreeBlockSize() / 1024 + 'K', -1, C_DIM);
-  setLine(W_MON, 5, String(F("Disk     ")) + fi.usedBytes / 1024 + '/' + fi.totalBytes / 1024 + 'K', diskPct);
+  setLine(W_MON, 5, String(F("Disk     ")) + (uint32_t)(fi.usedBytes / 1024) + '/' + (uint32_t)(fi.totalBytes / 1024) + 'K', diskPct);
   int rssi = WiFi.RSSI();
   int sig = WiFi.status() == WL_CONNECTED ? constrain(2 * (rssi + 100), 0, 100) : 0;
   setLine(W_MON, 6, String(F("WiFi     ")) + (WiFi.status() == WL_CONNECTED ? WiFi.SSID() : String(F("(not connected)"))), sig);
@@ -186,7 +186,7 @@ static void fillFiles() {
   setLine(W_FILES, 0, filesDir, -1, C_DIM);
   int n = 0;
   if (filesDir != "/") { filesNames[n] = ".."; filesIsDir[n] = true; setLine(W_FILES, 1 + n, "../", -1, C_LINK); n++; }
-  Dir d = LittleFS.openDir(filesDir);
+  LcDir d = fsOpenDir(filesDir);
   int more = 0;
   while (d.next()) {
     if (n >= LINES - 1) { more++; continue; }
@@ -208,8 +208,8 @@ static void fillFiles() {
 static void fillAbout() {
   clearLines(W_ABOUT);
   setLine(W_ABOUT, 0, F(LC_NAME " " LC_VERSION " \"" LC_CODENAME "\""), -1, C_TITLE);
-  setLine(W_ABOUT, 1, F("a tiny Linux-like system for the ESP8266"));
-  setLine(W_ABOUT, 3, String(F("Chip     ESP8266 @ ")) + ESP.getCpuFreqMHz() + F(" MHz, id ") + String(ESP.getChipId(), HEX));
+  setLine(W_ABOUT, 1, F("a tiny Linux-like system for " LC_CHIP));
+  setLine(W_ABOUT, 3, String(F("Chip     " LC_CHIP " @ ")) + ESP.getCpuFreqMHz() + F(" MHz, id ") + String(ESP.getChipId(), HEX));
   setLine(W_ABOUT, 4, String(F("Flash    ")) + (ESP.getFlashChipSize() >> 20) + F(" MB"));
   setLine(W_ABOUT, 5, String(F("Core     ")) + ESP.getCoreVersion());
   setLine(W_ABOUT, 7, F("Click an icon to open it."), -1, C_DIM);
@@ -451,7 +451,7 @@ static int topWin() {
   for (int i = W_COUNT - 1; i >= 0; i--) if (wins[zorder[i]].open) return zorder[i];
   return -1;
 }
-static void raise(int k) {
+static void winRaise(int k) {
   int i = 0;
   while (zorder[i] != k) i++;
   for (; i < W_COUNT - 1; i++) zorder[i] = zorder[i + 1];
@@ -465,7 +465,7 @@ static void openWin(int k) {
   wins[k].open = true;
   if (k == W_TERM) { if (!termPipe()) termStart(); }
   else fillWindow(k);
-  raise(k);
+  winRaise(k);
   if (prev >= 0 && prev != k) markWin(prev);
   if (!was) markDirty(0, SH - TB, SW, TB);
 }
@@ -490,7 +490,7 @@ static void click(int x, int y) {
     int bx = 84;
     for (int k = 0; k < W_COUNT; k++) {
       if (!wins[k].open) continue;
-      if (x >= bx && x < bx + 80) { raise(k); return; }
+      if (x >= bx && x < bx + 80) { winRaise(k); return; }
       bx += 84;
     }
     return;
@@ -498,7 +498,7 @@ static void click(int x, int y) {
   int k = winAt(x, y);
   if (k >= 0) {
     Win& w = wins[k];
-    if (topWin() != k) { int prev = topWin(); raise(k); if (prev >= 0) markWin(prev); }
+    if (topWin() != k) { int prev = topWin(); winRaise(k); if (prev >= 0) markWin(prev); }
     if (y - w.y < TITLE) {
       if (x >= w.x + w.w - 17 && x < w.x + w.w - 5) { closeWin(k); return; }
       V->drag = k;
@@ -558,13 +558,9 @@ static void vncDes(const String& pw, const uint8_t* in, uint8_t* out) {
     for (int b = 0; b < 8; b++) if (c & (1 << b)) r |= 0x80 >> b;
     key[i] = r;
   }
-  br_des_ct_cbcenc_keys ctx;
-  br_des_ct_cbcenc_init(&ctx, key, 8);
   memcpy(out, in, 16);
-  for (int blk = 0; blk < 2; blk++) {
-    uint8_t iv[8] = {0};
-    br_des_ct_cbcenc_run(&ctx, iv, out + blk * 8, 8);
-  }
+  lcDesBlock(key, out);
+  lcDesBlock(key, out + 8);
 }
 
 static void vncFree() {
@@ -827,7 +823,7 @@ void vncTick() {
       put32(b + 4, sizeof(why) - 1);
       c.write((const uint8_t*)"RFB 003.003\n", 12);
       c.write(b, 8);
-      c.write_P(why, sizeof(why) - 1);
+      c.write(why, sizeof(why) - 1);
       c.stop();
       klog(String(F("vncd: not enough memory for a viewer (")) + ESP.getFreeHeap() + F(" bytes free)"));
     } else {

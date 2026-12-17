@@ -260,7 +260,7 @@ static int globExpand(ShellCtx& s, const String& word, String* argv, int argc) {
   String dir = fsResolve(s.cwd, homeOf(s.user), dirPart.length() ? dirPart : String("."));
   String names[LC_MAX_ARGS];
   int n = 0;
-  Dir d = LittleFS.openDir(dir);
+  LcDir d = fsOpenDir(dir);
   while (d.next() && n < LC_MAX_ARGS) {
     String nm = d.fileName();
     if (nm.startsWith(".") && !pat.startsWith(".")) continue;
@@ -828,7 +828,7 @@ static void handleChar(LcSession& s, uint8_t c) {
       String dirPart = sl >= 0 ? word.substring(0, sl + 1) : String();
       String pre = word.substring(sl + 1);
       String dir = fsResolve(s.ctx.cwd, homeOf(s.ctx.user), dirPart.length() ? dirPart : String("."));
-      Dir d = LittleFS.openDir(dir);
+      LcDir d = fsOpenDir(dir);
       while (d.next()) {
         if (d.fileName().startsWith(pre)) {
           match = dirPart + d.fileName() + (d.isDirectory() ? "/" : "");

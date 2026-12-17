@@ -13,7 +13,7 @@ void setup() {
   Serial.println();
   Serial.println();
   klog(F(LC_NAME " version " LC_VERSION " (" LC_CODENAME ")"));
-  klog(String(F("cpu: ESP8266 chip ")) + String(ESP.getChipId(), HEX) + F(" @ ") + ESP.getCpuFreqMHz() + F(" MHz"));
+  klog(String(F("cpu: " LC_CHIP " chip ")) + String(ESP.getChipId(), HEX) + F(" @ ") + ESP.getCpuFreqMHz() + F(" MHz"));
   klog(String(F("mem: ")) + ESP.getFreeHeap() + F(" bytes heap free"));
   klog(String(F("flash: ")) + (ESP.getFlashChipRealSize() / 1024) + F("K, reset reason: ") + ESP.getResetReason());
   procAlloc(P_INIT, F("init"), F("root"), 0);  // pid 1

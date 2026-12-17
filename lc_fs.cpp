@@ -533,9 +533,9 @@ bool fsInit() {
     }
   }
   FSInfo info;
-  LittleFS.info(info);
-  klog(String("fs: LittleFS mounted on / (") + (info.usedBytes / 1024) + "K/" +
-       (info.totalBytes / 1024) + F("K used)"));
+  fsInfo(info);
+  klog(String("fs: LittleFS mounted on / (") + (uint32_t)(info.usedBytes / 1024) + "K/" +
+       (uint32_t)(info.totalBytes / 1024) + F("K used)"));
   fsPopulateDefaults(false);
   return true;
 }
@@ -615,7 +615,7 @@ bool fsRemove(const String& path) {
 bool fsRemoveRecursive(const String& path) {
   if (!fsIsDir(path)) return fsRemove(path);
   for (int guard = 0; guard < 64; guard++) {
-    Dir dir = LittleFS.openDir(path);
+    LcDir dir = fsOpenDir(path);
     if (!dir.next()) break;
     String child = fsJoin(path, dir.fileName());
     if (!fsRemoveRecursive(child)) return false;

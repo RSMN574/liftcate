@@ -8,7 +8,7 @@
 // made on first start and kept in /etc/ssh/ssh_host_ecdsa_key (raw private scalar).
 #include "lc_config.h"
 #if LC_WITH_SSHD
-#include <ESP8266WiFi.h>
+#include "lc_wifi.h"
 #include <LittleFS.h>
 #include <bearssl/bearssl.h>
 #include "lc_kernel.h"
@@ -17,8 +17,15 @@
 #include "lc_shell.h"
 #include "lc_job.h"
 #include "lc_perm.h"
-#ifndef HOST_MOCK
+#include <algorithm>
+#if !defined(HOST_MOCK) && defined(LC_ESP8266)
 #include <StackThunk.h>
+#define LC_THUNK 1   // the ESP8266 runs the key exchange on BearSSL's separate 6 KB stack
+#elif !defined(LC_RP2040) && !defined(HOST_MOCK)  // the Pico core and the host mock have these
+// the other boards have big enough stacks
+static inline void stack_thunk_add_ref() {}
+static inline void stack_thunk_del_ref() {}
+static inline int stack_thunk_get_refcnt() { return 1; }
 #endif
 
 static const uint16_t SSH_PORT = 22;
@@ -184,7 +191,7 @@ extern "C" void sshKexCrypto(KexJob* j) {
     j->ok = br_ecdsa_i15_sign_raw(&br_ec_p256_m15, &br_sha256_vtable, hh, &sk, j->sig) == 64;
   }
 }
-#ifndef HOST_MOCK
+#ifdef LC_THUNK
 make_stack_thunk(sshKexCrypto);
 extern "C" void thunk_sshKexCrypto(KexJob* j);
 static void runKex(KexJob* j) { stack_thunk_add_ref(); thunk_sshKexCrypto(j); stack_thunk_del_ref(); }
@@ -782,7 +789,7 @@ static void sftpRequest(const uint8_t* p, size_t n) {
       size_t cntAt = b.size();
       putU32(b, 0);
       uint32_t cnt = 0;
-      Dir d = LittleFS.openDir(k.hPath[hi]);
+      LcDir d = fsOpenDir(k.hPath[hi]);
       while (d.next() && b.size() < 3500) {
         bool dir = d.isDirectory();
         uint32_t size = dir ? 0 : d.fileSize();

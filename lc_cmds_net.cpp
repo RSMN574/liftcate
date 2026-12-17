@@ -1,18 +1,35 @@
 // lc_cmds_net.cpp : network, OTA and hardware commands
 #include "lc_cmds.h"
 #include "lc_net.h"
-#include <ESP8266WiFi.h>
+#ifdef LC_ESP8266
+#include "lc_wifi.h"
 #include <ESP8266HTTPClient.h>
 #include <ESP8266httpUpdate.h>
+#else
+#include <WiFi.h>
+#include <HTTPClient.h>
+#include <HTTPUpdate.h>
+#define ESPhttpUpdate httpUpdate
+#endif
 #include <StreamString.h>
 
 static const char* encName(uint8_t e) {
   switch (e) {
+#if defined(LC_ESP32)
+    case WIFI_AUTH_OPEN: return "open";
+    case WIFI_AUTH_WEP: return "WEP";
+    case WIFI_AUTH_WPA_PSK: return "WPA";
+    case WIFI_AUTH_WPA2_PSK: return "WPA2";
+    case WIFI_AUTH_WPA_WPA2_PSK: return "WPA/2";
+    case WIFI_AUTH_WPA3_PSK: return "WPA3";
+    case WIFI_AUTH_WPA2_WPA3_PSK: return "WPA2/3";
+#else
     case ENC_TYPE_NONE: return "open";
     case ENC_TYPE_WEP: return "WEP";
     case ENC_TYPE_TKIP: return "WPA";
     case ENC_TYPE_CCMP: return "WPA2";
     case ENC_TYPE_AUTO: return "WPA/2";
+#endif
     default: return "?";
   }
 }
@@ -40,11 +57,11 @@ int cmd_wifi(ARGS) {
     out.flush();
     WiFi.scanNetworks(true);
     int n;
-    while ((n = WiFi.scanComplete()) == WIFI_SCAN_RUNNING) if (!lcSleep(100)) return 130;
+    while ((n = WiFi.scanComplete()) < 0 && n != -2) if (!lcSleep(100)) return 130;
     out.println(F(" #  RSSI  CH  SEC    SSID"));
     for (int i = 0; i < n; i++)
       out.printf_P(PSTR("%2d  %4d  %2d  %-5s  %s\n"), i + 1, WiFi.RSSI(i), WiFi.channel(i),
-                   encName(WiFi.encryptionType(i)), WiFi.SSID(i).c_str());
+                   encName(WiFi.encryptionType(i)), String(WiFi.SSID(i)).c_str());
     WiFi.scanDelete();
     return 0;
   }
@@ -135,7 +152,7 @@ static int httpGet(ShellCtx& s, Print& out, const String& url, const String& out
   WiFiClient plain;
   bool ok;
 #if LC_WITH_TLS
-  std::unique_ptr<BearSSL::WiFiClientSecure> tls;
+  std::unique_ptr<LcTls> tls;
   if (url.startsWith(F("https://"))) {
     tls.reset(netNewTls(hostOf(url), insecure, out));
     if (!tls) return 1;
@@ -215,7 +232,7 @@ int netHttp(const String& method, const String& url, const String& body, const S
   bool ok;
   StreamString msg;
 #if LC_WITH_TLS
-  std::unique_ptr<BearSSL::WiFiClientSecure> tls;
+  std::unique_ptr<LcTls> tls;
   if (url.startsWith(F("https://"))) {
     tls.reset(netNewTls(hostOf(url), false, msg));
     if (!tls) { err = msg; err.trim(); return 1; }
@@ -294,7 +311,14 @@ int cmd_ota(ARGS) {
 }
 
 // Flash sizes map to the firmware files that CI publishes in firmware/.
-static const char* otaVariant() {
+static const char* otaVariant() {  // the manifest key of this board's firmware
+#if defined(LC_ESP32)
+  return CONFIG_IDF_TARGET;   // esp32, esp32s2, esp32s3, esp32c3
+#elif defined(LC_RP2040) && defined(PICO_RP2350)
+  return "pico2w";
+#elif defined(LC_RP2040)
+  return "picow";
+#endif
   uint32_t mb = ESP.getFlashChipSize() >> 20;
   if (mb <= 1) return "1M";
   if (mb == 2) return "2M";
@@ -363,7 +387,7 @@ int otaGithub(Print& out, int argc, String* argv, bool insecure) {
     st = e + 1;
   }
   if (!latest.length() || !file.length()) {
-    out.printf_P(PSTR("ota: the manifest has no firmware for %s flash\n"), otaVariant());
+    out.printf_P(PSTR("ota: the manifest has no firmware for %s\n"), otaVariant());
     restart();
     return 1;
   }
@@ -397,7 +421,7 @@ int otaFlash(Print& out, const String& url, bool insecure) {
   WiFiClient plain;
 #if LC_WITH_TLS
   if (url.startsWith(F("https://"))) {
-    std::unique_ptr<BearSSL::WiFiClientSecure> tls(netNewTls(hostOf(url), insecure, out));
+    std::unique_ptr<LcTls> tls(netNewTls(hostOf(url), insecure, out));
     if (!tls) return 1;
     r = ESPhttpUpdate.update(*tls, url, LC_VERSION);
   } else

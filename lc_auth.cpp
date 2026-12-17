@@ -1,6 +1,9 @@
 #include "lc_auth.h"
 #include "lc_fs.h"
+#include "lc_crypto.h"
+#ifndef LC_ESP32
 #include <Hash.h>
+#endif
 
 #define DEFAULT_ROOT_PASSWORD "liftcate"
 

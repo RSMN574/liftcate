@@ -49,12 +49,78 @@ jobs:
             liftcate-*.bin
             SHA256SUMS
 
-      - name: Attach to release
-        if: startsWith(github.ref, 'refs/tags/v')   # tag push or a release published on GitHub
-        uses: softprops/action-gh-release@v2
+
+  esp32:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: liftcate
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Install ESP32 core 3.3.13
+        run: |
+          U=https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index --additional-urls $U
+          arduino-cli core install esp32:esp32@3.3.13 --additional-urls $U
+      - name: Build ESP32 / S2 / S3 / C3
+        run: |
+          build() {  # name fqbn extra-flags
+            arduino-cli compile -b "$2" --build-property "compiler.cpp.extra_flags=$3" --output-dir "build/$1" liftcate
+            cp "build/$1/liftcate.ino.merged.bin" "liftcate-$1.bin"     # whole flash, write at 0x0
+            cp "build/$1/liftcate.ino.bin" "liftcate-$1-ota.bin"        # app only, for OTA updates
+          }
+          build esp32    esp32:esp32:esp32:PartitionScheme=min_spiffs ""
+          build esp32s2  esp32:esp32:esp32s2:PartitionScheme=min_spiffs ""
+          build esp32s3  esp32:esp32:esp32s3:PartitionScheme=min_spiffs ""
+          build esp32c3  esp32:esp32:esp32c3:PartitionScheme=min_spiffs "-DLC_WITH_VNC=0 -DLC_WITH_OTA=0 -DLC_WITH_MDNS=0"  # RISC-V code is bigger: must stay under 1920 KB
+          ls -l *.bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: liftcate-firmware-esp32
+          path: liftcate-*.bin
+
+  pico:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: liftcate
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Install Raspberry Pi Pico core 6.5.0
+        run: |
+          U=https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json
+          arduino-cli core update-index --additional-urls $U
+          arduino-cli core install rp2040:rp2040@6.5.0 --additional-urls $U
+      - name: Build Pico W / Pico 2 W
+        run: |
+          build() {  # name fqbn
+            arduino-cli compile -b "$2" --output-dir "build/$1" liftcate
+            cp "build/$1/liftcate.ino.uf2" "liftcate-$1.uf2"            # drag onto the RPI-RP2 drive
+            cp "build/$1/liftcate.ino.bin" "liftcate-$1-ota.bin"        # for OTA updates
+          }
+          build picow   rp2040:rp2040:rpipicow:flash=2097152_1048576
+          build pico2w  rp2040:rp2040:rpipico2w:flash=4194304_2097152
+          ls -l liftcate-*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: liftcate-firmware-pico
+          path: liftcate-*
+
+  release:   # a tag push or a release published on GitHub: attach every firmware
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [firmware, esp32, pico]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: cd dist && sha256sum liftcate-* | tee SHA256SUMS
+      - uses: softprops/action-gh-release@v2
         with:
           name: liftcate ${{ github.ref_name }}
-          body_path: liftcate/.github/release-notes/${{ github.ref_name }}.md
+          body_path: .github/release-notes/${{ github.ref_name }}.md
           files: |
-            liftcate-*.bin
-            SHA256SUMS
+            dist/liftcate-*
+            dist/SHA256SUMS

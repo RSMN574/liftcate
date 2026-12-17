@@ -12,7 +12,7 @@
 //   repo=owner/name  branch=main  path=sub/dir  commit=<sha>  then one "<blob sha> <path>" line per file
 // /etc/git.conf may set api= and raw= to use another server (a mirror, or a test server).
 #include "lc_cmds.h"
-#include <bearssl/bearssl.h>
+#include "lc_crypto.h"
 
 int netFetchFile(ShellCtx& s, Print& out, const String& url, const String& path, bool quiet, bool insecure);
 
@@ -239,7 +239,7 @@ static int gitSync(ShellCtx& s, Print& out, const String& dir, GitRepo& g, const
   if (!remoteTree(s, out, g, files, bytes)) return 1;
   if (!files.size()) { out.println(F("git: nothing to download (wrong path?)")); return 1; }
   FSInfo fi;
-  LittleFS.info(fi);
+  fsInfo(fi);
   if (!old.size() && bytes + 8192 > fi.totalBytes - fi.usedBytes) {
     out.printf_P(PSTR("git: needs %s but only %s free\n"), humanSize(bytes).c_str(),
                  humanSize(fi.totalBytes - fi.usedBytes).c_str());
@@ -326,7 +326,7 @@ int cmd_git(ARGS) {
     if (g.sub.indexOf("..") >= 0) { out.println(F("git: bad path")); return 1; }
     if (!dirArg.length()) dirArg = g.sub.length() ? fsBasename(g.sub) : g.repo.substring(g.repo.indexOf('/') + 1);
     String dir = P(dirArg);
-    if (LittleFS.exists(dir) && (!fsIsDir(dir) || LittleFS.openDir(dir).next())) {
+    if (LittleFS.exists(dir) && (!fsIsDir(dir) || fsOpenDir(dir).next())) {
       out.println(String(F("git: destination '")) + dirArg + F("' already exists and is not empty"));
       return 1;
     }

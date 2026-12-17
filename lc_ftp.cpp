@@ -3,7 +3,7 @@
 // Transfers are done a few KB per scheduler tick so the shell stays responsive.
 #include "lc_config.h"
 #if LC_WITH_FTPD
-#include <ESP8266WiFi.h>
+#include "lc_wifi.h"
 #include <LittleFS.h>
 #include "lc_kernel.h"
 #include "lc_fs.h"
@@ -55,7 +55,7 @@ static bool openData() {
   return true;
 }
 
-static String listLine(Dir& d, bool full) {
+static String listLine(LcDir& d, bool full) {
   String n = d.fileName();
   if (!full) return n + "\r\n";
   char b[80];
@@ -78,7 +78,7 @@ static void startList(const String& arg, bool full) {
   if (!fsIsDir(p)) { reply(550, F("No such directory")); return; }
   if (!openData()) return;
   reply(150, F("Here comes the directory listing"));
-  Dir d = LittleFS.openDir(p);
+  LcDir d = fsOpenDir(p);
   while (d.next() && listBuf.length() < 16000) listBuf += listLine(d, full);
   listPos = 0;
   xfer = full ? X_LIST : X_NLST;

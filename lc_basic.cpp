@@ -749,7 +749,7 @@ static void replLine(BasicVM& v, String line) {
     return;
   }
   if (!strcmp_P(c, PSTR("FILES"))) {
-    Dir d = LittleFS.openDir(v.ctx->cwd);
+    LcDir d = fsOpenDir(v.ctx->cwd);
     while (d.next()) if (d.fileName().endsWith(F(".bas"))) v.out->println(d.fileName());
     prompt(v);
     return;

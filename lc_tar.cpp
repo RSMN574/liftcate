@@ -56,7 +56,7 @@ static bool addPath(File& out, const String& path, bool verbose, Print& con, con
     if (path != "/" && !header(out, path, 0, true, 0)) return false;
     if (verbose) con.println(path + "/");
     count++;
-    fs::Dir d = LittleFS.openDir(path);
+    LcDir d = fsOpenDir(path);
     std::vector<String> names;
     while (d.next()) names.push_back(fsJoin(path, d.fileName()));
     for (auto& n : names) {

@@ -47,7 +47,7 @@ static int parseMode(const String& spec, int cur, bool dir) {
 static void walk(const String& p, bool rec, std::function<void(const String&)> fn) {
   fn(p);
   if (!rec || !fsIsDir(p)) return;
-  fs::Dir d = LittleFS.openDir(p);
+  LcDir d = fsOpenDir(p);
   std::vector<String> names;
   while (d.next()) names.push_back(fsJoin(p, d.fileName()));
   for (auto& n : names) walk(n, true, fn);

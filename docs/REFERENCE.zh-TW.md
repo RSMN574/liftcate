@@ -279,6 +279,8 @@ sed 's/([a-z]+) ([0-9]+)/\2=\1/'  # 群組用 ( )，同 sed -E
 
 GPIO 6-11 接著 flash 晶片，不能使用。需要腳位的地方都可以寫 `4`、`D2`、`GPIO4` 或 `LED`。
 
+**其他板子（0.9.0）**：腳位用晶片的 GPIO 編號，也可以寫 `GPIO4`、`IO4`、`GP4`，`LED` 是板子上的 LED。接 flash 或 PSRAM 的腳不能用：ESP32 是 6-11、ESP32-S2/S3 是 26-32、ESP32-C3 是 12-17。I2C 預設用板子的 `SDA`／`SCL`（ESP32 是 21／22，Pico 是 4／5），`A0` 是板子的第一個類比腳（ESP32 GPIO 36，Pico GP26）。`regs` 列出各晶片自己的 GPIO 暫存器（ESP32 的 GPIO 區塊、Pico 的 SIO），`devmem`／`memdump` 只開放該晶片的 RAM、周邊與 flash 範圍。Pico 的 `deepsleep` 是等待後重開機，因為 RP2040 沒有計時喚醒的深度睡眠。`rtcmem` 的 64 格在每塊板子重開後都保留，但只有 ESP 晶片在深度睡眠後還保留。
+
 ### Shell
 
 ```sh

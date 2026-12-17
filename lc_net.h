@@ -13,8 +13,22 @@ void cronStart();
 void cronTick();
 
 #if LC_WITH_TLS
+#if defined(LC_ESP32)
+#include <WiFiClientSecure.h>      // mbedTLS
+typedef WiFiClientSecure LcTls;
+#else
 #include <WiFiClientSecureBearSSL.h>
+typedef BearSSL::WiFiClientSecure LcTls;
+#endif
 // A TLS client that checks the server against our root certificates (or not, if insecure).
 // Returns nullptr (and prints why) if there isn't enough memory. Caller deletes it.
-BearSSL::WiFiClientSecure* netNewTls(const String& host, bool insecure, Print& out);
+LcTls* netNewTls(const String& host, bool insecure, Print& out);
+// the last TLS error code, with its text in buf
+static inline int netTlsError(LcTls* c, char* buf, size_t n) {
+#if defined(LC_ESP32)
+  return c->lastError(buf, n);
+#else
+  return c->getLastSSLError(buf, n);
+#endif
+}
 #endif

@@ -3871,7 +3871,7 @@ static void callBuiltin(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Va
       String p = n ? resolvePath(vm, a[0]) : vm.ctx->cwd;
       if (!fsIsDir(p)) { lfail(vm, F("FileNotFoundError"), String(F("No such directory: ")) + p); return; }
       std::vector<Value> v;
-      Dir d = LittleFS.openDir(p);
+      LcDir d = fsOpenDir(p);
       while (d.next()) v.push_back(mkStr(d.fileName()));
       r = listFrom(std::move(v));
       return;
@@ -4205,7 +4205,7 @@ static void callBuiltin(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Va
       r = mkInt(0);
 #endif
       return;
-    case F_gled: NEED(1); pinMode(LED_BUILTIN, OUTPUT); digitalWrite(LED_BUILTIN, truthy(a[0]) ? LOW : HIGH); return;
+    case F_gled: NEED(1); pinMode(LED_BUILTIN, OUTPUT); digitalWrite(LED_BUILTIN, truthy(a[0]) ? LC_LED_ON : !LC_LED_ON); return;
     case F_isinstance: NEED(2); r = mkBool(typeMatches(vm, a[0], a[1])); return;
     case F_hasattr: case F_getattr: {
       NEED(2);
@@ -4335,7 +4335,15 @@ static void callBuiltin(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Va
       int32_t k = asI(a[0]);
       if (k < 0) { VALERR(F("factorial() not defined for negative values")); return; }
       int64_t f = 1;
-      for (int32_t i = 2; i <= k; i++) { f *= i; if (f > 2147483647LL) { r = mkFloat(tgammaf(k + 1)); return; } }
+      for (int32_t i = 2; i <= k; i++) {
+        f *= i;
+        if (f > 2147483647LL) {  // past int32: carry on in float (inf when too big)
+          float g = (float)f;
+          for (int32_t j = i + 1; j <= k && g < 3.4e38f; j++) g *= j;
+          r = mkFloat(g);
+          return;
+        }
+      }
       r = mkInt((int32_t)f);
       return;
     }
@@ -4457,11 +4465,11 @@ static void callBuiltin(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Va
     }
     case F_uname: {
       std::vector<Value> v;
-      v.push_back(mkStr(F("esp8266")));
+      v.push_back(mkStr(F(LC_CORE_NAME)));
       v.push_back(mkStr(shellHostname()));
       v.push_back(mkStr(F(LC_VERSION)));
       v.push_back(mkStr(F(LC_NAME " " LC_VERSION)));
-      v.push_back(mkStr(F("xtensa-lx106")));
+      v.push_back(mkStr(F(LC_CPU_NAME)));
       r = listFrom(std::move(v), true);
       return;
     }
@@ -4786,7 +4794,7 @@ static void shelfSet(LpyVM& vm, ShelfObj* sh, const Value& key, const Value* v) 
   rf.close();
   if (!v && i < 0) { lfail(vm, F("KeyError"), quoteStr(k)); return; }
   FSInfo fi;
-  LittleFS.info(fi);
+  fsInfo(fi);
   if (fi.totalBytes - fi.usedBytes < val.length() + k.length() + 8192) { lfail(vm, F("OSError"), F("No space left on device")); return; }
   File f = LittleFS.open(sh->path, "a");
   if (!f) { lfail(vm, F("OSError"), F("cannot write the shelf")); return; }
@@ -5049,7 +5057,7 @@ static Value moduleConst(LpyVM& vm, int c) {
       for (int i = 0; i < vm.nargs; i++) v.push_back(mkStr(vm.args[i]));
       return listFrom(std::move(v));
     }
-    case C_platform: return mkStr(F("esp8266"));
+    case C_platform: return mkStr(F(LC_CORE_NAME));
     case C_osname: return mkStr(F(LC_NAME));
     case C_out: return mkStr(F("out"));
     case C_in: return mkStr(F("in"));

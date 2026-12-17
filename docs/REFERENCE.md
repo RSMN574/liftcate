@@ -279,6 +279,8 @@ sed 's/([a-z]+) ([0-9]+)/\2=\1/'  # groups use ( ), like sed -E
 
 GPIO 6-11 are wired to the flash chip and are refused. Everywhere a pin is expected you can write `4`, `D2`, `GPIO4` or `LED`.
 
+**Other boards (0.9.0).** Pins are the chip's GPIO numbers; `GPIO4`, `IO4` and `GP4` also work, and `LED` is the board's LED. The pins wired to flash or PSRAM are refused: ESP32 6-11, ESP32-S2/S3 26-32, ESP32-C3 12-17. I2C defaults to the board's `SDA` / `SCL` pins (ESP32 21 / 22, Pico 4 / 5), `A0` is the board's first analog pin (ESP32 GPIO 36, Pico GP26). `regs` lists each chip's own GPIO registers (ESP32 GPIO block, Pico SIO) and `devmem` / `memdump` allow that chip's RAM, peripheral and flash ranges. `deepsleep` on the Pico waits and then restarts, because the RP2040 has no timer wake-up from deep sleep. `rtcmem` keeps its 64 words across a reset on every board, but only the ESP chips keep them through deep sleep.
+
 ### Shell
 
 ```sh

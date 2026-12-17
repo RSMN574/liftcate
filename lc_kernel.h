@@ -5,8 +5,8 @@
 #include "lc_config.h"
 
 #define LC_NAME      "liftcate"
-#define LC_VERSION "0.8.0"
-#define LC_CODENAME "pulse"
+#define LC_VERSION "0.9.0"
+#define LC_CODENAME "meadow"
 
 // ---- kernel log (dmesg) ----
 void klog(const String& msg);

@@ -3,8 +3,10 @@
 #include "lc_job.h"
 #include "lc_app.h"
 #include <MD5Builder.h>
+#include "lc_crypto.h"
+#ifndef LC_ESP32
 #include <Hash.h>
-#include <bearssl/bearssl_hash.h>
+#endif
 #include <base64.h>
 #include <time.h>
 #include <vector>
@@ -601,7 +603,11 @@ int cmd_base64(ARGS) {
   String text;
   bool dec = hasFlag(argc, argv, "-d");
   if (!getInput(s, out, "base64", fileArg(argc, argv), in, text)) return 1;
+  #if defined(LC_ESP32)
+  if (!dec) { out.println(base64::encode(text)); return 0; }
+#else
   if (!dec) { out.println(base64::encode(text, false)); return 0; }
+#endif
   static const char* T = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   uint32_t acc = 0;
   int bits = 0;

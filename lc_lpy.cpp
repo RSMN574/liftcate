@@ -15,7 +15,7 @@
 // modules: /lib/<name>.py or ./<name>.py), list/dict/set comprehensions, slices with step.
 // async def / await with asyncio (run, sleep, create_task, gather, wait_for, Event, Queue): tasks are
 // green threads that switch when they wait.
-// Library: time math random os os.path sys gpio json re collections string base64 requests mqtt asyncio struct.
+// Library: time math random os os.path sys gpio json re collections string base64 requests mqtt asyncio struct shelve.
 // Not supported: generators that never end, async for / async with, big integers (ints are 32 bit).
 #include "lc_lpy.h"
 #include <vector>
@@ -31,7 +31,7 @@
 // ============================================================ values
 enum VT : uint8_t { T_UNDEF, T_NONE, T_BOOL, T_INT, T_FLOAT, T_FUNC, T_BUILTIN, T_MODULE,
                     T_STR, T_LIST, T_DICT, T_RANGE, T_ITER, T_FILE, T_CLASS, T_INST, T_BOUND,
-                    T_CLOS, T_WRAP, T_SUPER, T_ASYNC };
+                    T_CLOS, T_WRAP, T_SUPER, T_ASYNC, T_SHELF };
 static inline bool isObjT(uint8_t t) { return t >= T_STR; }
 
 struct LObj { int16_t rc = 0; virtual ~LObj() {} };
@@ -150,7 +150,7 @@ static DictObj* newDict(Value& out) { DictObj* d = new DictObj(); out = mkObj(T_
   X(F_aqueue, "asyncio.Queue") X(F_awaitfor, "asyncio.wait_for") X(F_acurrent, "asyncio.current_task") \
   X(F_spack, "struct.pack") X(F_sunpack, "struct.unpack") X(F_sunpackf, "struct.unpack_from") \
   X(F_scalc, "struct.calcsize") X(F_choices, "random.choices") X(F_gauss, "random.gauss") \
-  X(F_hexlify, "base64.hexlify") X(F_unhexlify, "base64.unhexlify")
+  X(F_hexlify, "base64.hexlify") X(F_unhexlify, "base64.unhexlify") X(F_shopen, "shelve.open")
 
 #define LPY_CONSTS(X) \
   X(C_pi, "math.pi") X(C_e, "math.e") X(C_argv, "sys.argv") X(C_platform, "sys.platform") \
@@ -168,7 +168,7 @@ static DictObj* newDict(Value& out) { DictObj* d = new DictObj(); out = mkObj(T_
   X(MD_os, "os") X(MD_sys, "sys") X(MD_gpio, "gpio") X(MD_path, "os.path") X(MD_json, "json") \
   X(MD_re, "re") X(MD_coll, "collections") X(MD_string, "string") X(MD_b64, "base64") \
   X(MD_requests, "requests") X(MD_gc, "gc") X(MD_mqtt, "mqtt") \
-  X(MD_asyncio, "asyncio") X(MD_struct, "struct")
+  X(MD_asyncio, "asyncio") X(MD_struct, "struct") X(MD_shelve, "shelve")
 
 #define LPY_METHODS(X) \
   X(M_append, "append") X(M_pop, "pop") X(M_insert, "insert") X(M_remove, "remove") \
@@ -196,7 +196,7 @@ static DictObj* newDict(Value& out) { DictObj* d = new DictObj(); out = mkObj(T_
   X(M_fromkeys, "fromkeys") X(M_elements, "elements") X(M_extendleft, "extendleft") X(M_rotate, "rotate") \
   X(M_asdict, "_asdict") X(M_set, "set") X(M_isset, "is_set") X(M_wait, "wait") X(M_put, "put") \
   X(M_putnw, "put_nowait") X(M_getnw, "get_nowait") X(M_qsize, "qsize") X(M_empty, "empty") X(M_done, "done") \
-  X(M_result, "result") X(M_cancel, "cancel") X(M_cancelled, "cancelled")
+  X(M_result, "result") X(M_cancel, "cancel") X(M_cancelled, "cancelled") X(M_sync, "sync")
 
 #define X_ENUM(id, s) id,
 #define X_STR(id, s) s "|"
@@ -297,6 +297,22 @@ struct AsyncObj : LObj {
 };
 #define AS(v) ((AsyncObj*)(v).u.o)
 
+// shelve: a dict that lives in a file on flash. Only a 32-bit hash and a file offset per key stay in
+// RAM, so a program can keep far more data than fits in memory (the ESP8266 has no MMU, so this is
+// the honest replacement for swap). The file is a log of records: 'S' key value / 'D' key, values
+// as JSON; it is compacted when more than half of it is old records.
+struct ShelfObj : LObj {
+  String path;
+  bool ro = false, closed = false;
+  std::vector<uint32_t> h, off;  // index: key hash -> record offset
+  uint32_t size = 0, waste = 0;
+};
+#define SH(v) ((ShelfObj*)(v).u.o)
+struct LpyVM;
+static bool shelfGet(LpyVM& vm, ShelfObj* sh, const Value& key, Value& r);
+static void shelfSet(LpyVM& vm, ShelfObj* sh, const Value& key, const Value* v);
+static void shelfKeys(LpyVM& vm, ShelfObj* sh, std::vector<Value>& keys, std::vector<Value>* vals);
+
 class MqttClient;
 struct LpyVM {
   MqttClient* mqtt = nullptr;  // mqtt.connect() of this program, closed when it ends
@@ -379,6 +395,7 @@ static const __FlashStringHelper* typeName(const Value& v) {
     case T_MODULE: return F("module");
     case T_FILE: return F("file");
     case T_ITER: return F("iterator");
+    case T_SHELF: return F("Shelf");
     case T_ASYNC: {
       uint8_t k = AS(v)->kind;
       return k == AK_CORO ? F("coroutine") : k == AK_TASK ? F("Task") : k == AK_EVENT ? F("Event") : k == AK_QUEUE ? F("Queue") : F("awaitable");
@@ -741,6 +758,7 @@ static bool toVec(LpyVM& vm, const Value& v, std::vector<Value>& out) {
     }
     case T_LIST: out = LST(v)->v; return true;
     case T_DICT: out = DCT(v)->k; return true;
+    case T_SHELF: shelfKeys(vm, SH(v), out, nullptr); return !vm.err;
     case T_RANGE: {
       RangeObj* r = (RangeObj*)v.u.o;
       int32_t n = rangeLen(r);
@@ -2357,6 +2375,10 @@ static bool arith(LpyVM& vm, uint8_t op, const Value& a, const Value& b, Value& 
         for (auto& x : LST(b)->v) if (eqv(x, a)) { f = true; break; }
       } else if (b.t == T_DICT) {
         f = dictFind(DCT(b), a) >= 0;
+      } else if (b.t == T_SHELF) {
+        Value tmp;
+        f = shelfGet(vm, SH(b), a, tmp);
+        if (vm.err) return false;
       } else if (b.t == T_INST) {
         Value rr, aa = a;
         if (dunder(vm, b, "__contains__", &aa, 1, rr)) f = truthy(rr);
@@ -2484,6 +2506,9 @@ static void getIndex(LpyVM& vm, const Value& o, const Value& idx, Value& r) {
       lfail(vm, F("KeyError"), toRepr(idx));
       return;
     }
+    case T_SHELF:
+      if (!shelfGet(vm, SH(o), idx, r) && !vm.err) lfail(vm, F("KeyError"), toRepr(idx));
+      return;
     case T_INST: {
       Value ii = idx;
       if (dunder(vm, o, "__getitem__", &ii, 1, r)) return;
@@ -2507,6 +2532,7 @@ static void setIndex(LpyVM& vm, const Value& o, const Value& idx, const Value& v
     return;
   }
   if (o.t == T_DICT) { dictSet(DCT(o), idx, v); return; }
+  if (o.t == T_SHELF) { shelfSet(vm, SH(o), idx, &v); return; }
   if (o.t == T_INST) {
     Value a2[2] = {idx, v}, r;
     if (dunder(vm, o, "__setitem__", a2, 2, r)) return;
@@ -2516,6 +2542,7 @@ static void setIndex(LpyVM& vm, const Value& o, const Value& idx, const Value& v
 
 static void delIndex(LpyVM& vm, const Value& o, const Value& idx) {
   int32_t i;
+  if (o.t == T_SHELF) { shelfSet(vm, SH(o), idx, nullptr); return; }
   if (o.t == T_LIST && !LST(o)->tuple) {
     if (normIndex(vm, idx, LST(o)->v.size(), i, F("list"))) LST(o)->v.erase(LST(o)->v.begin() + i);
     return;
@@ -3479,6 +3506,7 @@ static void taskCancel(AsyncObj* t) {
   t->frames.shrink_to_fit(); t->stack.shrink_to_fit();
 }
 static void asyncioCall(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Value& r);
+static void shelfOpen(LpyVM& vm, Value* a, int n, Value& r);
 static void structCall(LpyVM& vm, int id, Value* a, int n, Value& r);
 
 static void callBuiltin(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Value& r) {
@@ -3501,6 +3529,7 @@ static void callBuiltin(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Va
       if (a[0].t == T_STR) r = mkInt(u8len(SSTR(a[0])));
       else if (a[0].t == T_LIST) r = mkInt(LST(a[0])->v.size());
       else if (a[0].t == T_DICT) r = mkInt(DCT(a[0])->k.size());
+      else if (a[0].t == T_SHELF) r = mkInt(SH(a[0])->off.size());
       else if (a[0].t == T_RANGE) r = mkInt(rangeLen((RangeObj*)a[0].u.o));
       else if (a[0].t == T_INST && dunder(vm, a[0], "__len__", nullptr, 0, r)) return;
       else if (a[0].t == T_INST && INST(a[0])->cls.t == T_CLASS && !CLS(INST(a[0])->cls)->fields.empty()) r = mkInt(CLS(INST(a[0])->cls)->fields.size());
@@ -4179,6 +4208,7 @@ static void callBuiltin(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Va
       asyncioCall(vm, id, a, n, kw, r);
       return;
     case F_spack: case F_sunpack: case F_sunpackf: case F_scalc: structCall(vm, id, a, n, r); return;
+    case F_shopen: shelfOpen(vm, a, n, r); return;
     case F_choices: {
       NEED(1);
       std::vector<Value> pop, w;
@@ -4235,6 +4265,207 @@ static void callBuiltin(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Va
     }
   }
   TYPEERR(F("not callable"));
+}
+
+// ---- shelve
+static uint32_t shHash(const String& k) {
+  uint32_t h = 2166136261u;
+  for (size_t i = 0; i < k.length(); i++) { h ^= (uint8_t)k[i]; h *= 16777619u; }
+  return h;
+}
+static bool shKey(LpyVM& vm, const Value& k, String& out) {
+  if (k.t != T_STR) { TYPEERR(F("shelve keys must be strings")); return false; }
+  out = SSTR(k);
+  if (out.length() > 250) { VALERR(F("shelve key too long (250 max)")); return false; }
+  return true;
+}
+static bool shOk(LpyVM& vm, ShelfObj* sh) {
+  if (sh->closed) { VALERR(F("invalid operation on closed shelf")); return false; }
+  return true;
+}
+// reads the record at off; returns false at the end / on damage
+static bool shRead(File& f, uint32_t off, char& kind, String& key, String* val, uint32_t& next) {
+  if (!f.seek(off)) return false;
+  uint8_t hdr[7];
+  if (f.read(hdr, 7) != 7) return false;
+  kind = hdr[0];
+  uint32_t kl = hdr[1] | hdr[2] << 8, vl = hdr[3] | hdr[4] << 8 | (uint32_t)hdr[5] << 16 | (uint32_t)hdr[6] << 24;
+  if ((kind != 'S' && kind != 'D') || kl > 250 || vl > 60000) return false;
+  key = String();
+  key.reserve(kl);
+  for (uint32_t i = 0; i < kl; i++) { int c = f.read(); if (c < 0) return false; key += (char)c; }
+  if (val) {
+    *val = String();
+    if (!val->reserve(vl)) return false;
+    char buf[64];
+    uint32_t left = vl;
+    while (left) {
+      int n = f.read((uint8_t*)buf, left < sizeof buf ? left : sizeof buf);
+      if (n <= 0) return false;
+      val->concat(buf, n);
+      left -= n;
+    }
+  }
+  next = off + 7 + kl + vl;
+  return true;
+}
+static int shFind(ShelfObj* sh, File& f, const String& key) {
+  uint32_t h = shHash(key);
+  for (size_t i = 0; i < sh->h.size(); i++) {
+    if (sh->h[i] != h) continue;
+    char k; String kk; uint32_t nx;
+    if (shRead(f, sh->off[i], k, kk, nullptr, nx) && kk == key) return i;
+  }
+  return -1;
+}
+static void shelfOpen(LpyVM& vm, Value* a, int n, Value& r) {
+  if (n < 1) { TYPEERR(F("shelve.open(filename, flag='c')")); return; }
+  String path = resolvePath(vm, a[0]);
+  String flag = n > 1 ? toStr(a[1]) : String('c');
+  ShelfObj* sh = new ShelfObj();
+  Value sv = mkObj(T_SHELF, sh);
+  sh->path = path;
+  sh->ro = flag == "r";
+  const String& u = vm.ctx->user;
+  bool exists = LittleFS.exists(path);
+  if (exists && fsIsDir(path)) { lfail(vm, F("IsADirectoryError"), path); return; }
+  if (!exists && (sh->ro || flag == "w")) { lfail(vm, F("FileNotFoundError"), String(F("No such file: ")) + path); return; }
+  if (sh->ro ? !permCanRead(u, path) : !permCanWrite(u, path) || (exists && !permCanRead(u, path))) {
+    lfail(vm, F("PermissionError"), F("Permission denied"));
+    return;
+  }
+  if (flag == "n" || !exists) {
+    File f = LittleFS.open(path, "w");
+    if (!f) { lfail(vm, F("OSError"), String(F("cannot create ")) + path); return; }
+    f.close();
+    if (!exists) permCreated(u, path);
+  } else {
+    File f = LittleFS.open(path, "r");
+    uint32_t off = 0, total = f.size();
+    char k; String key; uint32_t nx;
+    while (off < total && shRead(f, off, k, key, nullptr, nx)) {
+      uint32_t h = shHash(key);
+      int found = -1;
+      for (size_t i = 0; i < sh->h.size(); i++) {
+        if (sh->h[i] != h) continue;
+        char k2; String kk; uint32_t n2;
+        uint32_t keep = off;
+        if (shRead(f, sh->off[i], k2, kk, nullptr, n2) && kk == key) { found = i; }
+        f.seek(keep);
+        if (found >= 0) break;
+      }
+      if (found >= 0) {
+        char k2; String kk; uint32_t n2;
+        shRead(f, sh->off[found], k2, kk, nullptr, n2);
+        sh->waste += n2 - sh->off[found];
+        if (k == 'S') sh->off[found] = off;
+        else { sh->h.erase(sh->h.begin() + found); sh->off.erase(sh->off.begin() + found); sh->waste += nx - off; }
+      } else if (k == 'S') {
+        if (sh->h.size() >= 4000) { lfail(vm, F("MemoryError"), F("shelf has too many keys (4000 max)")); return; }
+        sh->h.push_back(h);
+        sh->off.push_back(off);
+      } else sh->waste += nx - off;
+      off = nx;
+      if ((sh->h.size() & 63) == 0) yield();
+    }
+    sh->size = off;  // a damaged tail is ignored (and overwritten by the next compaction)
+    if (off < total) sh->waste += total - off;
+  }
+  r = sv;
+}
+static bool shelfGet(LpyVM& vm, ShelfObj* sh, const Value& key, Value& r) {
+  String k;
+  if (!shOk(vm, sh) || !shKey(vm, key, k)) return false;
+  File f = LittleFS.open(sh->path, "r");
+  if (!f) { lfail(vm, F("OSError"), F("shelf file is gone")); return false; }
+  int i = shFind(sh, f, k);
+  if (i < 0) return false;
+  char kind; String kk, val; uint32_t nx;
+  if (!shRead(f, sh->off[i], kind, kk, &val, nx)) { lfail(vm, F("MemoryError"), F("cannot read value")); return false; }
+  f.close();
+  return jsonLoads(vm, val, r);
+}
+static void shelfCompact(ShelfObj* sh) {
+  String tmp = sh->path + "~";
+  File in = LittleFS.open(sh->path, "r"), out = LittleFS.open(tmp, "w");
+  if (!in || !out) return;
+  uint32_t pos = 0;
+  std::vector<uint32_t> noff;
+  for (size_t i = 0; i < sh->off.size(); i++) {
+    char k; String key; uint32_t nx;
+    if (!shRead(in, sh->off[i], k, key, nullptr, nx)) return;
+    uint32_t len = nx - sh->off[i];
+    in.seek(sh->off[i]);
+    uint8_t buf[128];
+    uint32_t left = len;
+    while (left) {
+      int n = in.read(buf, left < sizeof buf ? left : sizeof buf);
+      if (n <= 0 || out.write(buf, n) != (size_t)n) { out.close(); LittleFS.remove(tmp); return; }
+      left -= n;
+    }
+    noff.push_back(pos);
+    pos += len;
+    yield();
+  }
+  in.close();
+  out.close();
+  LittleFS.remove(sh->path);
+  LittleFS.rename(tmp, sh->path);
+  sh->off = noff;
+  sh->size = pos;
+  sh->waste = 0;
+}
+// v == nullptr: delete
+static void shelfSet(LpyVM& vm, ShelfObj* sh, const Value& key, const Value* v) {
+  String k;
+  if (!shOk(vm, sh) || !shKey(vm, key, k)) return;
+  if (sh->ro) { lfail(vm, F("PermissionError"), F("shelf is read-only")); return; }
+  String val;
+  if (v) { jsonDump(vm, val, *v, -1, 0); if (vm.err) return; }
+  if (val.length() > 60000) { VALERR(F("value too large for a shelf")); return; }
+  File rf = LittleFS.open(sh->path, "r");
+  int i = rf ? shFind(sh, rf, k) : -1;
+  uint32_t oldLen = 0;
+  if (i >= 0) { char kd; String kk; uint32_t nx; shRead(rf, sh->off[i], kd, kk, nullptr, nx); oldLen = nx - sh->off[i]; }
+  rf.close();
+  if (!v && i < 0) { lfail(vm, F("KeyError"), quoteStr(k)); return; }
+  FSInfo fi;
+  LittleFS.info(fi);
+  if (fi.totalBytes - fi.usedBytes < val.length() + k.length() + 8192) { lfail(vm, F("OSError"), F("No space left on device")); return; }
+  File f = LittleFS.open(sh->path, "a");
+  if (!f) { lfail(vm, F("OSError"), F("cannot write the shelf")); return; }
+  uint8_t hdr[7] = {(uint8_t)(v ? 'S' : 'D'), (uint8_t)k.length(), (uint8_t)(k.length() >> 8),
+                    (uint8_t)val.length(), (uint8_t)(val.length() >> 8), (uint8_t)(val.length() >> 16), 0};
+  uint32_t at = sh->size;
+  bool ok = f.write(hdr, 7) == 7 && f.write((const uint8_t*)k.c_str(), k.length()) == k.length() &&
+            f.write((const uint8_t*)val.c_str(), val.length()) == val.length();
+  f.close();
+  if (!ok) { lfail(vm, F("OSError"), F("No space left on device")); return; }
+  uint32_t recLen = 7 + k.length() + val.length();
+  sh->size += recLen;
+  if (i >= 0) sh->waste += oldLen;
+  if (!v) {
+    sh->waste += recLen;
+    sh->h.erase(sh->h.begin() + i);
+    sh->off.erase(sh->off.begin() + i);
+  } else if (i >= 0) sh->off[i] = at;
+  else {
+    if (sh->h.size() >= 4000) { lfail(vm, F("MemoryError"), F("shelf has too many keys (4000 max)")); return; }
+    sh->h.push_back(shHash(k));
+    sh->off.push_back(at);
+  }
+  if (sh->waste > 16384 && sh->waste > sh->size / 2) shelfCompact(sh);
+}
+static void shelfKeys(LpyVM& vm, ShelfObj* sh, std::vector<Value>& keys, std::vector<Value>* vals) {
+  if (!shOk(vm, sh)) return;
+  if (sh->off.size() > 2000) { lfail(vm, F("MemoryError"), F("too many keys for a list, use get() / in")); return; }
+  File f = LittleFS.open(sh->path, "r");
+  for (auto o : sh->off) {
+    char k; String key, val; uint32_t nx;
+    if (!shRead(f, o, k, key, vals ? &val : nullptr, nx)) { lfail(vm, F("OSError"), F("shelf file is damaged")); return; }
+    keys.push_back(mkStr(key));
+    if (vals) { Value x; if (!jsonLoads(vm, val, x)) return; vals->push_back(x); }
+  }
 }
 
 // struct: pack/unpack binary data. Byte strings are str here (one char per byte).
@@ -4518,6 +4749,47 @@ static void callMethod(LpyVM& vm, Value& o, uint16_t nm, Value* a, int n, const 
     bool handled;
     asyncMethod(vm, o, m, a, n, r, handled);
     if (handled) return;
+  }
+  if (o.t == T_SHELF) {
+    ShelfObj* sh = SH(o);
+    switch (m) {
+      case M_get: if (n < 1) break; if (!shelfGet(vm, sh, a[0], r) && !vm.err) r = n > 1 ? a[1] : Value(); return;
+      case M_pop:
+        if (n < 1) break;
+        if (!shelfGet(vm, sh, a[0], r)) { if (!vm.err) { if (n > 1) r = a[1]; else lfail(vm, F("KeyError"), toRepr(a[0])); } return; }
+        shelfSet(vm, sh, a[0], nullptr);
+        return;
+      case M_setdefault:
+        if (n < 1) break;
+        if (!shelfGet(vm, sh, a[0], r) && !vm.err) { r = n > 1 ? a[1] : Value(); shelfSet(vm, sh, a[0], &r); }
+        return;
+      case M_keys: case M_values: case M_items: {
+        std::vector<Value> k, v;
+        shelfKeys(vm, sh, k, m == M_keys ? nullptr : &v);
+        if (vm.err) return;
+        if (m == M_keys) { r = listFrom(std::move(k)); return; }
+        if (m == M_values) { r = listFrom(std::move(v)); return; }
+        std::vector<Value> it;
+        for (size_t i = 0; i < k.size(); i++) { std::vector<Value> p2{k[i], v[i]}; it.push_back(listFrom(std::move(p2), true)); }
+        r = listFrom(std::move(it));
+        return;
+      }
+      case M_update: {
+        if (n < 1 || a[0].t != T_DICT) break;
+        DictObj* d = DCT(a[0]);
+        for (size_t i = 0; i < d->k.size() && !vm.err; i++) shelfSet(vm, sh, d->k[i], &d->v[i]);
+        return;
+      }
+      case M_clear: {
+        if (!shOk(vm, sh)) return;
+        File f = LittleFS.open(sh->path, "w");
+        f.close();
+        sh->h.clear(); sh->off.clear(); sh->size = sh->waste = 0;
+        return;
+      }
+      case M_close: sh->closed = true; sh->h.clear(); sh->off.clear(); sh->h.shrink_to_fit(); sh->off.shrink_to_fit(); return;
+      case M_sync: return;
+    }
   }
   if (o.t == T_LIST && LST(o)->set) {
     ListObj* l = LST(o);
@@ -5099,7 +5371,7 @@ static int moduleByName(const char* nm) {
   if (m >= 0) return m;
   static const char* const AL[] = {"machine", "gpio", "utime", "time", "ujson", "json", "ure", "re",
                                    "urequests", "requests", "uos", "os", "urandom", "random",
-                                   "ucollections", "collections", "uasyncio", "asyncio", "ustruct", "struct", "ubinascii", "base64", "usys", "sys",
+                                   "ucollections", "collections", "uasyncio", "asyncio", "ustruct", "struct", "dbm", "shelve", "btree", "shelve", "ubinascii", "base64", "usys", "sys",
                                    "binascii", "base64", "ustring", "string",
                                    "umqtt.simple", "mqtt", "umqtt", "mqtt"};
   for (size_t i = 0; i < sizeof(AL) / sizeof(AL[0]); i += 2)
@@ -5415,9 +5687,9 @@ static bool iterNext(LpyVM& vm, IterObj* it, Value& next) {
 static bool makeIter(LpyVM& vm, const Value& v, Value& out) {
   if (v.t == T_ITER) { out = v; return true; }
   Value src = v;
-  if (v.t == T_FILE) {
+  if (v.t == T_FILE || v.t == T_SHELF) {
     std::vector<Value> lines;
-    toVec(vm, v, lines);
+    if (!toVec(vm, v, lines)) return false;
     src = listFrom(std::move(lines));
   } else if (v.t == T_INST) {
     ClassObj* c = INST(v)->cls.t == T_CLASS ? CLS(INST(v)->cls) : nullptr;

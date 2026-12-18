@@ -6,11 +6,13 @@ test/cases/<name>.txt into telnet, then compares the screen with test/cases/<nam
   python3 test/run.py BIN --update [name]  write the .out files from this run
 
 Case files: one command per line, optionally "seconds|command" to wait longer for the output.
-Files in test/cases/files/ are uploaded to /root first. The emulator listens on ports 23 and 80,
-so it needs root (sudo) on most systems. Every case starts from a freshly formatted flash.
+Files in test/cases/files/ are uploaded to /root first. The emulator's ports are shifted by 7000
+(telnet 7023, web 7080, ssh 7022), so no root is needed and a real sshd on port 22 is no problem.
+Every case starts from a freshly formatted flash.
 """
 import os, re, socket, subprocess, sys, tempfile, time, base64, urllib.request
 
+SHIFT = 7000
 HERE = os.path.dirname(os.path.abspath(__file__))
 CASES = os.path.join(HERE, 'cases')
 
@@ -39,13 +41,13 @@ def wait_port(port, secs):
 
 
 def upload(path, data):
-    req = urllib.request.Request('http://127.0.0.1/api/save?p=' + path, data=data, method='POST')
+    req = urllib.request.Request('http://127.0.0.1:%d/api/save?p=' % (80 + SHIFT) + path, data=data, method='POST')
     req.add_header('Authorization', 'Basic ' + base64.b64encode(b'root:liftcate').decode())
     urllib.request.urlopen(req, timeout=10).read()
 
 
 def session(lines):
-    s = socket.create_connection(('127.0.0.1', 23), timeout=3)
+    s = socket.create_connection(('127.0.0.1', 23 + SHIFT), timeout=3)
     out = b''
 
     def rd(t):
@@ -85,13 +87,13 @@ def run_case(binary, name):
     for f in os.listdir(bindir):        # a fresh flash for every case
         if '-littlefs' in f or '-spiffs' in f:
             os.remove(os.path.join(bindir, f))
-    if wait_port(23, 0.5):
-        return 'port 23 is busy: is another emulator running?\n'
+    if wait_port(23 + SHIFT, 0.5):
+        return 'port %d is busy' % (23 + SHIFT) + ': is another emulator running?\n'
     work = tempfile.mkdtemp()
     log = open(os.path.join(work, 'serial.log'), 'wb')
 
     def start():
-        return subprocess.Popen([binary, '-f'], cwd=work, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+        return subprocess.Popen([binary, '-f', '-s', str(SHIFT)], cwd=work, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
 
     def stop(p):
         p.terminate()  # the emulator saves the flash file when it exits
@@ -101,7 +103,7 @@ def run_case(binary, name):
             p.kill()
     # first boot formats the flash; telnetd is off by default, so turn it on and boot again
     p = start()
-    if not wait_port(80, 30):
+    if not wait_port(80 + SHIFT, 30):
         stop(p)
         return 'emulator did not start:\n' + open(os.path.join(work, 'serial.log'), errors='replace').read()[-2000:]
     time.sleep(1)
@@ -109,7 +111,7 @@ def run_case(binary, name):
     stop(p)
     p = start()
     try:
-        if not wait_port(23, 30) or not wait_port(80, 10):
+        if not wait_port(23 + SHIFT, 30) or not wait_port(80 + SHIFT, 10):
             return 'emulator did not start:\n' + open(os.path.join(work, 'serial.log'), errors='replace').read()[-2000:]
         time.sleep(1)
         files = os.path.join(CASES, 'files')

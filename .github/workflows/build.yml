@@ -64,7 +64,7 @@ jobs:
       - name: Build the emulator (liftcate as a Linux program)
         run: bash liftcate/test/host/build.sh ~/.arduino15/packages/esp8266/hardware/esp8266/3.1.2 emu
       - name: Regression tests
-        run: sudo python3 liftcate/test/run.py ~/.arduino15/packages/esp8266/hardware/esp8266/3.1.2/tests/host/bin/liftcate/liftcate
+        run: python3 liftcate/test/run.py ~/.arduino15/packages/esp8266/hardware/esp8266/3.1.2/tests/host/bin/liftcate/liftcate
 
   esp32:
     runs-on: ubuntu-latest

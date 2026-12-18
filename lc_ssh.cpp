@@ -10,7 +10,16 @@
 #if LC_WITH_SSHD
 #include "lc_wifi.h"
 #include <LittleFS.h>
+#if defined(LC_ESP32)
+#include "lc_crypto.h"          // sha256 wrappers
+#include <mbedtls/ecp.h>
+#include <mbedtls/ecdsa.h>
+#include <mbedtls/aes.h>
+#include <mbedtls/md.h>
+#include <esp_random.h>
+#else
 #include <bearssl/bearssl.h>
+#endif
 #include "lc_kernel.h"
 #include "lc_fs.h"
 #include "lc_auth.h"
@@ -98,6 +107,96 @@ static void sha256(const void* d, size_t n, uint8_t out[32]) {
 
 // ---------------------------------------------------------------- host key
 static uint8_t hostSk[32], hostPub[65];
+// ---------------------------------------------------------------- the four primitives sshd needs
+// BearSSL on the ESP8266 and the Pico, mbedTLS on the ESP32 (its core has no BearSSL)
+#if defined(LC_ESP32)
+static int mbRng(void*, unsigned char* p, size_t n) { esp_fill_random(p, n); return 0; }
+static bool p256Pub(const uint8_t sk[32], uint8_t pub[65]) {
+  mbedtls_ecp_group g; mbedtls_mpi d; mbedtls_ecp_point q; size_t n = 0;
+  mbedtls_ecp_group_init(&g); mbedtls_mpi_init(&d); mbedtls_ecp_point_init(&q);
+  bool ok = !mbedtls_ecp_group_load(&g, MBEDTLS_ECP_DP_SECP256R1) && !mbedtls_mpi_read_binary(&d, sk, 32) &&
+            !mbedtls_ecp_mul(&g, &q, &d, &g.G, mbRng, nullptr) &&
+            !mbedtls_ecp_point_write_binary(&g, &q, MBEDTLS_ECP_PF_UNCOMPRESSED, &n, pub, 65) && n == 65;
+  mbedtls_ecp_point_free(&q); mbedtls_mpi_free(&d); mbedtls_ecp_group_free(&g);
+  return ok;
+}
+// X25519: out = scalar * point (point == nullptr: the base point)
+static bool x25519(uint8_t out[32], const uint8_t scalar[32], const uint8_t* point) {
+  uint8_t k[32], u[32];
+  memcpy(k, scalar, 32);
+  k[0] &= 248; k[31] &= 127; k[31] |= 64;   // clamp (RFC 7748)
+  mbedtls_ecp_group g; mbedtls_mpi d; mbedtls_ecp_point p, r;
+  mbedtls_ecp_group_init(&g); mbedtls_mpi_init(&d); mbedtls_ecp_point_init(&p); mbedtls_ecp_point_init(&r);
+  bool ok = !mbedtls_ecp_group_load(&g, MBEDTLS_ECP_DP_CURVE25519) && !mbedtls_mpi_read_binary_le(&d, k, 32);
+  if (ok && point) {
+    memcpy(u, point, 32);
+    u[31] &= 127;
+    ok = !mbedtls_mpi_read_binary_le(&p.MBEDTLS_PRIVATE(X), u, 32) && !mbedtls_mpi_lset(&p.MBEDTLS_PRIVATE(Z), 1);
+  }
+  ok = ok && !mbedtls_ecp_mul(&g, &r, &d, point ? &p : &g.G, mbRng, nullptr) &&
+       !mbedtls_mpi_write_binary_le(&r.MBEDTLS_PRIVATE(X), out, 32);
+  mbedtls_ecp_point_free(&r); mbedtls_ecp_point_free(&p); mbedtls_mpi_free(&d); mbedtls_ecp_group_free(&g);
+  memset(k, 0, sizeof k);
+  return ok;
+}
+static bool p256Sign(const uint8_t sk[32], const uint8_t hash[32], uint8_t sig[64]) {
+  mbedtls_ecp_group g; mbedtls_mpi d, r, s;
+  mbedtls_ecp_group_init(&g); mbedtls_mpi_init(&d); mbedtls_mpi_init(&r); mbedtls_mpi_init(&s);
+  bool ok = !mbedtls_ecp_group_load(&g, MBEDTLS_ECP_DP_SECP256R1) && !mbedtls_mpi_read_binary(&d, sk, 32) &&
+            !mbedtls_ecdsa_sign(&g, &r, &s, &d, hash, 32, mbRng, nullptr) &&
+            !mbedtls_mpi_write_binary(&r, sig, 32) && !mbedtls_mpi_write_binary(&s, sig + 32, 32);
+  mbedtls_mpi_free(&s); mbedtls_mpi_free(&r); mbedtls_mpi_free(&d); mbedtls_ecp_group_free(&g);
+  return ok;
+}
+struct AesKey { mbedtls_aes_context c; bool init = false; };
+static void aesSetKey(AesKey& a, const uint8_t key[16]) {
+  if (a.init) mbedtls_aes_free(&a.c);
+  mbedtls_aes_init(&a.c); mbedtls_aes_setkey_enc(&a.c, key, 128); a.init = true;
+}
+struct MacKey { uint8_t k[32]; };
+static void macSetKey(MacKey& m, const uint8_t key[32]) { memcpy(m.k, key, 32); }
+static void hmac256(const MacKey& m, const uint8_t* a, size_t an, const uint8_t* b, size_t bn, uint8_t out[32]) {
+  mbedtls_md_context_t c;
+  mbedtls_md_init(&c);
+  mbedtls_md_setup(&c, mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), 1);
+  mbedtls_md_hmac_starts(&c, m.k, 32);
+  mbedtls_md_hmac_update(&c, a, an);
+  mbedtls_md_hmac_update(&c, b, bn);
+  mbedtls_md_hmac_finish(&c, out);
+  mbedtls_md_free(&c);
+}
+#else
+static bool p256Pub(const uint8_t sk[32], uint8_t pub[65]) {
+  br_ec_private_key k = {BR_EC_secp256r1, (unsigned char*)sk, 32};
+  br_ec_public_key pk;
+  uint8_t buf[BR_EC_KBUF_PUB_MAX_SIZE];
+  if (br_ec_compute_pub(&br_ec_p256_m15, &pk, buf, &k) != 65) return false;
+  memcpy(pub, pk.q, 65);
+  return true;
+}
+static bool x25519(uint8_t out[32], const uint8_t scalar[32], const uint8_t* point) {
+  const br_ec_impl* ec = &br_ec_c25519_m15;
+  if (!point) return ec->mulgen(out, scalar, 32, BR_EC_curve25519) == 32;
+  memcpy(out, point, 32);
+  return ec->mul(out, 32, scalar, 32, BR_EC_curve25519);
+}
+static bool p256Sign(const uint8_t sk[32], const uint8_t hash[32], uint8_t sig[64]) {
+  br_ec_private_key k = {BR_EC_secp256r1, (unsigned char*)sk, 32};
+  return br_ecdsa_i15_sign_raw(&br_ec_p256_m15, &br_sha256_vtable, hash, &k, sig) == 64;
+}
+struct AesKey { br_aes_ct_ctr_keys k; };
+static void aesSetKey(AesKey& a, const uint8_t key[16]) { br_aes_ct_ctr_init(&a.k, key, 16); }
+struct MacKey { br_hmac_key_context k; };
+static void macSetKey(MacKey& m, const uint8_t key[32]) { br_hmac_key_init(&m.k, &br_sha256_vtable, key, 32); }
+static void hmac256(const MacKey& m, const uint8_t* a, size_t an, const uint8_t* b, size_t bn, uint8_t out[32]) {
+  br_hmac_context c;
+  br_hmac_init(&c, &m.k, 0);
+  br_hmac_update(&c, a, an);
+  br_hmac_update(&c, b, bn);
+  br_hmac_out(&c, out);
+}
+#endif
+
 static bool hostKeyReady = false;
 
 static void randomBytes(uint8_t* p, size_t n) {
@@ -126,11 +225,7 @@ static bool loadHostKey() {
   } else {
     for (int i = 0; i < 32; i++) hostSk[i] = strtoul(hex.substring(2 * i, 2 * i + 2).c_str(), nullptr, 16);
   }
-  br_ec_private_key sk = {BR_EC_secp256r1, hostSk, 32};
-  br_ec_public_key pk;
-  uint8_t buf[BR_EC_KBUF_PUB_MAX_SIZE];
-  if (br_ec_compute_pub(&br_ec_p256_m15, &pk, buf, &sk) != 65) return false;
-  memcpy(hostPub, pk.q, 65);
+  if (!p256Pub(hostSk, hostPub)) return false;
   hostKeyReady = true;
   return true;
 }
@@ -175,10 +270,8 @@ extern "C" void sshKexCrypto(KexJob* j) {
   if (j->step == 1) {
     uint8_t x[32];
     randomBytes(x, 32);
-    const br_ec_impl* ec = &br_ec_c25519_m15;
-    j->ok = ec->mulgen(j->qs, x, 32, BR_EC_curve25519) == 32;
-    memcpy(j->k, j->qc, 32);
-    j->ok = j->ok && ec->mul(j->k, 32, x, 32, BR_EC_curve25519);
+    j->ok = x25519(j->qs, x, nullptr);
+    j->ok = j->ok && x25519(j->k, x, j->qc);
     uint8_t z = 0;
     for (int i = 0; i < 32; i++) z |= j->k[i];
     if (!z) j->ok = false;  // contributory check (RFC 7748)
@@ -187,8 +280,7 @@ extern "C" void sshKexCrypto(KexJob* j) {
     sha256(j->hashIn, j->hashLen, j->h);
     uint8_t hh[32];
     sha256(j->h, 32, hh);  // ecdsa-sha2-nistp256 signs SHA-256(H)
-    br_ec_private_key sk = {BR_EC_secp256r1, hostSk, 32};
-    j->ok = br_ecdsa_i15_sign_raw(&br_ec_p256_m15, &br_sha256_vtable, hh, &sk, j->sig) == 64;
+    j->ok = p256Sign(hostSk, hh, j->sig);
   }
 }
 #ifdef LC_THUNK
@@ -202,31 +294,36 @@ static void runKex(KexJob* j) { sshKexCrypto(j); }
 // ---------------------------------------------------------------- per-direction cipher state
 struct CipherDir {
   bool on = false;
-  br_aes_ct_ctr_keys aes;
+  AesKey aes;
   uint8_t ctr[16];
-  br_hmac_key_context mac;
+  MacKey mac;
   uint32_t seq = 0;
 };
 static void ctrXor(CipherDir& d, uint8_t* p, size_t len) {  // len is a multiple of 16
+#if defined(LC_ESP32)
+  uint8_t ks[16];
+  for (; len; len -= 16, p += 16) {
+    mbedtls_aes_crypt_ecb(&d.aes.c, MBEDTLS_AES_ENCRYPT, d.ctr, ks);
+    for (int i = 0; i < 16; i++) p[i] ^= ks[i];
+    for (int i = 15; i >= 0 && !++d.ctr[i]; i--) {}  // 128-bit big-endian counter
+  }
+#else
   while (len) {
     uint32_t cc = getU32(d.ctr + 12);
     uint64_t room = 0x100000000ULL - cc;
     size_t blocks = len / 16;
     if (blocks > room) blocks = room;
-    uint32_t next = br_aes_ct_ctr_run(&d.aes, d.ctr, cc, p, blocks * 16);
+    uint32_t next = br_aes_ct_ctr_run(&d.aes.k, d.ctr, cc, p, blocks * 16);
     d.ctr[12] = next >> 24; d.ctr[13] = next >> 16; d.ctr[14] = next >> 8; d.ctr[15] = next;
     if (next == 0) for (int i = 11; i >= 0 && !++d.ctr[i]; i--) {}  // carry into the upper 96 bits
     p += blocks * 16;
     len -= blocks * 16;
   }
+#endif
 }
 static void macOf(CipherDir& d, const uint8_t* p, size_t n, uint8_t out[32]) {
-  br_hmac_context c;
-  br_hmac_init(&c, &d.mac, 0);
   uint8_t s[4] = {(uint8_t)(d.seq >> 24), (uint8_t)(d.seq >> 16), (uint8_t)(d.seq >> 8), (uint8_t)d.seq};
-  br_hmac_update(&c, s, 4);
-  br_hmac_update(&c, p, n);
-  br_hmac_out(&c, out);
+  hmac256(d.mac, s, 4, p, n, out);
 }
 
 // ---------------------------------------------------------------- connection state
@@ -414,12 +511,12 @@ static void onEcdhInit(const uint8_t* p, size_t n) {
   deriveKey(kmp, j->h, 'E', mc);
   deriveKey(kmp, j->h, 'F', ms);
   delete j;
-  br_aes_ct_ctr_init(&k.nin.aes, kc, 16);
+  aesSetKey(k.nin.aes, kc);
   memcpy(k.nin.ctr, ivc, 16);
-  br_hmac_key_init(&k.nin.mac, &br_sha256_vtable, mc, 32);
-  br_aes_ct_ctr_init(&k.nout.aes, kss, 16);
+  macSetKey(k.nin.mac, mc);
+  aesSetKey(k.nout.aes, kss);
   memcpy(k.nout.ctr, ivs, 16);
-  br_hmac_key_init(&k.nout.mac, &br_sha256_vtable, ms, 32);
+  macSetKey(k.nout.mac, ms);
   Bytes nk;
   nk.push_back(MSG_NEWKEYS);
   sendPacket(nk);

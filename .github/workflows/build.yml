@@ -72,7 +72,7 @@ jobs:
           build esp32    esp32:esp32:esp32:PartitionScheme=min_spiffs ""
           build esp32s2  esp32:esp32:esp32s2:PartitionScheme=min_spiffs ""
           build esp32s3  esp32:esp32:esp32s3:PartitionScheme=min_spiffs ""
-          build esp32c3  esp32:esp32:esp32c3:PartitionScheme=min_spiffs "-DLC_WITH_VNC=0 -DLC_WITH_OTA=0 -DLC_WITH_MDNS=0"  # RISC-V code is bigger: must stay under 1920 KB
+          build esp32c3  esp32:esp32:esp32c3:PartitionScheme=min_spiffs "-DLC_WITH_FTPD=0 -DLC_WITH_OTA=0 -DLC_WITH_MDNS=0"  # RISC-V code is bigger: must stay under 1920 KB (sftp/scp replace FTP)
           ls -l *.bin
       - uses: actions/upload-artifact@v4
         with:

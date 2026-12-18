@@ -14,9 +14,6 @@
 #ifndef LC_WITH_FTPD
 #define LC_WITH_FTPD  1   // FTP server on port 21 (~ +8 KB)
 #endif
-#if defined(ARDUINO_ARCH_ESP32) && !defined(LC_WITH_SSHD)
-#define LC_WITH_SSHD  0   // sshd's crypto is BearSSL, which the ESP32 core does not ship (it has mbedTLS)
-#endif
 #ifndef LC_WITH_SSHD
 #define LC_WITH_SSHD  1   // SSH server on port 22: shell, exec, scp, sftp (~ +25 KB, more without TLS)
 #endif

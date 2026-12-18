@@ -1,12 +1,12 @@
 # read by `ota github` on the board: latest version and one file per board
-version=0.9.1
-1M=liftcate-0.9.1-lite-1M.bin
-2M=liftcate-0.9.1-generic-2M.bin
-4M=liftcate-0.9.1-nodemcu-4M.bin
-16M=liftcate-0.9.1-d1minipro-16M.bin
-esp32=liftcate-0.9.1-esp32-ota.bin
-esp32s2=liftcate-0.9.1-esp32s2-ota.bin
-esp32s3=liftcate-0.9.1-esp32s3-ota.bin
-esp32c3=liftcate-0.9.1-esp32c3-ota.bin
-picow=liftcate-0.9.1-picow-ota.bin
-pico2w=liftcate-0.9.1-pico2w-ota.bin
+version=0.10.0
+1M=liftcate-0.10.0-lite-1M.bin
+2M=liftcate-0.10.0-generic-2M.bin
+4M=liftcate-0.10.0-nodemcu-4M.bin
+16M=liftcate-0.10.0-d1minipro-16M.bin
+esp32=liftcate-0.10.0-esp32-ota.bin
+esp32s2=liftcate-0.10.0-esp32s2-ota.bin
+esp32s3=liftcate-0.10.0-esp32s3-ota.bin
+esp32c3=liftcate-0.10.0-esp32c3-ota.bin
+picow=liftcate-0.10.0-picow-ota.bin
+pico2w=liftcate-0.10.0-pico2w-ota.bin

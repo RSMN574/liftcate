@@ -12,6 +12,7 @@
 //   repo=owner/name  branch=main  path=sub/dir  commit=<sha>  then one "<blob sha> <path>" line per file
 // /etc/git.conf may set api= and raw= to use another server (a mirror, or a test server).
 #include "lc_cmds.h"
+#if LC_WITH_GIT
 #include "lc_crypto.h"
 
 int netFetchFile(ShellCtx& s, Print& out, const String& url, const String& path, bool quiet, bool insecure);
@@ -370,3 +371,4 @@ int cmd_git(ARGS) {
   gitUsage(out);
   return 1;
 }
+#endif  // LC_WITH_GIT

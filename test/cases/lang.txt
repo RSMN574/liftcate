@@ -1,0 +1,6 @@
+root
+liftcate
+3|python demo.py
+python -c "print(sum(range(101)))"
+3|basic demo.bas
+exit

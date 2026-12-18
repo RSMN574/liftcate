@@ -13,6 +13,10 @@ class JobOut : public Print {
  public:
   int8_t tty = -1;
   int16_t ttyPid = 0;
+  String logFile;          // services and cron jobs: output goes to this file instead
+  String pending;
+  ~JobOut() { flushLog(); }
+  void flushLog();
   size_t write(uint8_t c) override;
   size_t write(const uint8_t* b, size_t n) override;
 };
@@ -36,6 +40,9 @@ struct Job {
   String readVar;
   bool readWait = false;
   bool childWait = false;  // paused for a child (script, function): take its exit code
+  bool again = false, quit = false;  // run the statement again later / exit the script
+  Proc* self = nullptr;    // the process running this job (not set for sync jobs)
+  int16_t pend = -1;       // bytecode scripts: statement to run again (top, watch, wait...)
   // repeating commands (top, watch, led blink) run as job steps so they never block the scheduler
   char rep = 0;            // 'T' top, 'W' watch, 'L' led blink, 'G' gpio wait
   uint16_t repLeft = 0, repMs = 2000;
@@ -47,11 +54,22 @@ struct Job {
   JobOut jout;
   Print* out = nullptr;
   bool sync = false;       // runs inline (inside $(...), &&, time), may block
-  LpyVM* py = nullptr;
+  LpyVM* py = nullptr;     // PYTHON, or a SHELL script compiled to bytecode
   BasicVM* bas = nullptr;
 };
 
 extern Job* curJob;
+
+// Shell scripts with if/while/for run on the lpy VM (one bytecode for Python, BASIC and lsh):
+// their control flow is compiled to bytecode, each command calls back here through module _sh.
+bool shbcExec(int idx, bool cond);  // false: the job pauses (sleep, child, read...)
+void shbcAssign(const String& name, const String& expr);   // NAME=$((expr))
+bool shbcTest(String a, const String& op, String b);       // [ a op b ]; false: use the full shell
+void shbcOk();                                             // true / :
+bool shbcQuit(int& code);
+int shbcRc();
+void shbcWords(int idx, std::vector<String>& out);
+void shbcSet(const String& var, const String& val);
 extern int16_t lastBgPid;
 
 // Start a job process. shared != nullptr: run in that context (foreground);

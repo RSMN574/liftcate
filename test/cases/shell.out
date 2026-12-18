@@ -1,0 +1,83 @@
+liftcate X.Y.Z liftcate pts/0
+
+liftcate login: root
+Password:
+
+  Welcome to liftcate!
+  Type 'help' to see available commands.
+
+root@liftcate:~# sh control.sh A B
+start A 2
+i=1
+i=3
+four
+five
+n1
+n2
+n3
+item a
+item b
+item c
+item d
+got x
+hello nick
+rc=3
+13
+14
+23
+24
+after sleep
+false rc 1
+py 42
+bg
+x=3
+lsh: :: command not found
+root@liftcate:~# echo rc=$?
+rc=7
+root@liftcate:~# export LSH_BYTECODE=0
+root@liftcate:~# sh control.sh A B
+start A 2
+i=1
+i=3
+four
+five
+n1
+n2
+n3
+item a
+item b
+item c
+item d
+got x
+hello nick
+rc=3
+13
+14
+23
+24
+after sleep
+false rc 1
+py 42
+bg
+x=3
+lsh: :: command not found
+root@liftcate:~# unset LSH_BYTECODE
+root@liftcate:~# echo one two | wc -w
+2
+root@liftcate:~# X=5; echo $((X * 3 + 1))
+16
+root@liftcate:~# for f in 1 2 3; do echo -n $f; done; echo
+123
+root@liftcate:~# alias ll='ls -l'
+root@liftcate:~# greet() { echo hi $1; }
+root@liftcate:~# greet there
+hi there
+root@liftcate:~# mkdir -p /tmp/d && cd /tmp/d && echo abc > a.txt && cat a.txt | tr a-z A-Z
+ABC
+root@liftcate:/tmp/d# sed 's/b/B/' a.txt
+aBc
+root@liftcate:/tmp/d# grep -c b a.txt
+1
+root@liftcate:/tmp/d# cd /root
+root@liftcate:~# exit
+logout

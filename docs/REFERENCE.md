@@ -126,6 +126,8 @@ echo "args: $@"
 
 Run a script with `sh script.sh args`, `source script.sh` (or `. script.sh`, runs in the current shell), or by name if it is executable on the path (`/bin`). A file starting with `#!/bin/python` runs with Python, `#!/bin/basic` with BASIC. Scripts and Python programs are jobs: they can run in the background and are listed in `ps` and `top`.
 
+A script that uses `if`, `while`, `until` or `for` is compiled to the same bytecode as Python and BASIC: the control flow runs on the VM and each command is a call back into the shell, so commands, aliases, functions, `read`, `sleep`, `top` and background jobs behave as before. `NAME=$((expr))` and `[ a op b ]` with numbers, words or `$variables` run directly without the full command parser, which makes counting loops about 4 times faster. `export LSH_BYTECODE=0` switches back to the statement interpreter.
+
 ### Keys
 
 Tab completes commands and file names, Up/Down browse the history (`history`), Ctrl-C stops the job, Ctrl-Z suspends it (`fg`, `bg`), Ctrl-D logs out.
@@ -212,8 +214,9 @@ sed 's/([a-z]+) ([0-9]+)/\2=\1/'  # groups use ( ), like sed -E
 | `jobs`, `fg`, `bg`, `wait` | job control |
 | `kill`, `killall`, `pidof` | `kill [-9\|-STOP\|-CONT] pid...`, `killall name` |
 | `nohup` | `nohup cmd &` keeps running after logout |
-| `service` | `service name start\|stop\|restart\|status\|enable\|disable` (telnetd, ftpd, sshd, httpd, vncd, crond, ntpd) |
-| `crontab` | `crontab -l`, `crontab -e` (min hour day month weekday command) |
+| `service` | `service name start\|stop\|restart\|status\|enable\|disable` (telnetd, ftpd, sshd, httpd, vncd, crond, ntpd, svcd, and your own in `/etc/services/`; `log` for yours) |
+| `crontab` | `crontab -l`, `crontab -e` (min hour day month weekday command; `@reboot @hourly @daily @weekly @monthly @yearly @every N`) |
+| `rules` | `rules` shows `/etc/rules.conf` and its values, `rules check` evaluates it, `rules run` also runs what is due |
 
 ### System
 
@@ -537,7 +540,9 @@ Errors name the BASIC line: `?division by zero in line 25`.
 | `/etc/passwd`, `/etc/shadow`, `/etc/group`, `/etc/perms` | users, password hashes, groups, file permissions |
 | `/etc/services.conf` | `disabled=telnetd ftpd vncd` |
 | `/etc/rc.local` | shell script run at boot |
-| `/etc/crontab` | scheduled commands |
+| `/etc/crontab` | scheduled commands; each run is logged in `/var/log/cron.log` |
+| `/etc/services/<name>.conf` | your services: `exec=`, `user=`, `restart=always\|on-failure\|no`, `delay=` seconds, `enabled=yes\|no`; output in `/var/log/<name>.log`; given up after 5 exits in a minute |
+| `/etc/rules.conf` | `interval N`, `let NAME[n] = command` (the n-th number it prints), `when A op B [and\|or ...] do command`; built-in values `hour minute weekday uptime heap`; actions are logged in `/var/log/rules.log` |
 | `/etc/motd` | message after login |
 | `/etc/cpu.conf` | `80` or `160` (written by `cpufreq`) |
 | `/etc/watchdog.conf` | `lowmem=2500`: reboot when free memory stays below it |

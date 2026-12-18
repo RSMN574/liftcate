@@ -1,0 +1,18 @@
+root
+liftcate
+echo 'echo started; exit 3' > /root/fail.sh
+printf 'exec = sh /root/fail.sh\nrestart = on-failure\ndelay = 1\n' > /etc/services/fail.conf
+10|service fail start
+service fail status
+grep -v '^--' /var/log/fail.log
+grep -c 'exited with code 3' /var/log/fail.log
+service fail enable
+grep enabled /etc/services/fail.conf
+echo 25 > /tmp/v
+7|printf 'interval 1\nlet x = cat /tmp/v\nwhen x > 30 do echo hot\nwhen x <= 30 do echo cool\n' > /etc/rules.conf
+3|echo 35 > /tmp/v
+3|grep -v '^--' /var/log/rules.log
+4|printf '@every 2 echo cron says hi\n' > /etc/crontab
+grep -q 'cron says hi' /var/log/cron.log && echo cron ran
+grep -q 'exit 0' /var/log/cron.log && echo exit code logged
+exit

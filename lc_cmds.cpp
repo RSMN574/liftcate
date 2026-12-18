@@ -6,6 +6,7 @@
 #include "lc_app.h"
 #include "lc_lpy.h"
 #include "lc_wifi.h"
+#include "lc_svc.h"
 #include <time.h>
 
 // ---------------- helpers ----------------
@@ -862,10 +863,15 @@ static int cmd_service(ARGS) {
     for (int i = 0; i < serviceCount; i++)
       out.printf_P(PSTR(" [ %s ]  %-8s %s\n"), services[i].pid ? "+" : "-", services[i].name,
                    serviceEnabled(services[i].name) ? "" : "(disabled at boot)");
+    usvcList(out);
     return 0;
   }
-  if (argc < 3) { out.println(F("usage: service <name> start|stop|restart|status|enable|disable")); return 1; }
+  if (argc < 3) { out.println(F("usage: service <name> start|stop|restart|status|enable|disable|log")); return 1; }
   Service* sv = findService(argv[1]);
+  if (!sv && usvcExists(argv[1])) {  // one of yours: /etc/services/<name>.conf
+    if (argv[2] != "status" && argv[2] != "log" && !needRoot(s, out, "service")) return 1;
+    return usvcCommand(argv[1], argv[2], out);
+  }
   if (!sv) { out.println(String(F("service: unknown service ")) + argv[1]); return 1; }
   if (argv[2] == "status") { out.println(String(sv->name) + (sv->pid ? F(" is running") : F(" is stopped"))); return sv->pid ? 0 : 3; }
   if (!needRoot(s, out, "service")) return 1;
@@ -877,6 +883,11 @@ static int cmd_service(ARGS) {
   if (argv[2] == "stop" || argv[2] == "restart") serviceStop(argv[1]);
   if (argv[2] == "start" || argv[2] == "restart") serviceStart(argv[1]);
   return 0;
+}
+
+static int cmd_rules(ARGS) {
+  if (argc > 1 && argv[1] == "run" && !needRoot(s, out, "rules")) return 1;
+  return rulesCommand(argc > 1 ? argv[1] : String(), out);
 }
 
 static int cmd_crontab(ARGS) {
@@ -1050,7 +1061,7 @@ const BuiltinCmd commands[] PROGMEM = {
   {"sync", cmd_sync}, {"nproc", cmd_nproc}, {"lscpu", cmd_lscpu}, {"cpufreq", cmd_cpufreq}, {"logger", cmd_logger},
   {"ps", cmd_ps}, {"top", cmd_top}, {"meminfo", cmd_meminfo}, {"crashlog", cmd_crashlog}, {"tar", cmd_tar}, {"chmod", cmd_chmod}, {"chown", cmd_chown}, {"chgrp", cmd_chgrp}, {"groups", cmd_groups}, {"groupadd", cmd_groupadd}, {"groupdel", cmd_groupdel}, {"usermod", cmd_usermod}, {"backup", cmd_backup}, {"restore", cmd_restore}, {"watchdog", cmd_watchdog}, {"devmem", cmd_devmem}, {"memdump", cmd_memdump}, {"regs", cmd_regs}, {"flashread", cmd_flashread}, {"rtcmem", cmd_rtcmem}, {"deepsleep", cmd_deepsleep}, {"kill", cmd_kill}, {"killall", cmd_killall}, {"pidof", cmd_pidof},
   {"jobs", cmd_jobs}, {"fg", cmd_fg}, {"bg", cmd_bg}, {"nohup", cmd_nohup}, {"service", cmd_service},
-  {"crontab", cmd_crontab},
+  {"crontab", cmd_crontab}, {"rules", cmd_rules},
   {"whoami", cmd_whoami}, {"id", cmd_id}, {"who", cmd_who}, {"passwd", cmd_passwd}, {"useradd", cmd_useradd},
   {"userdel", cmd_userdel}, {"su", cmd_su},
   {"ifconfig", cmd_ifconfig}, {"ip", cmd_ifconfig}, {"wifi", cmd_wifi}, {"nslookup", cmd_nslookup},
@@ -1058,7 +1069,10 @@ const BuiltinCmd commands[] PROGMEM = {
 #if LC_WITH_VNC
   {"vncpasswd", cmd_vncpasswd},
 #endif
-  {"ai", cmd_ai}, {"apt", cmd_apt}, {"apt-get", cmd_apt}, {"git", cmd_git},
+  {"ai", cmd_ai}, {"apt", cmd_apt}, {"apt-get", cmd_apt},
+#if LC_WITH_GIT
+  {"git", cmd_git},
+#endif
   {"gpio", cmd_gpio}, {"adc", cmd_adc}, {"led", cmd_led}, {"tone", cmd_tone}, {"servo", cmd_servo},
   {"i2cdetect", cmd_i2cdetect}, {"i2cget", cmd_i2cget}, {"i2cset", cmd_i2cset}, {"spi", cmd_spi},
 #if LC_WITH_SENSORS
@@ -1075,7 +1089,7 @@ static const char HELP[] PROGMEM =
   "           hexdump base64 md5sum sha1sum sha256sum xargs yes seq basename dirname realpath mktemp\n"
   "shell      sh source read test [ expr true false which export unset env alias unalias\n"
   "           history clear sleep time watch exit logout\n"
-  "processes  ps top kill killall pidof jobs fg bg wait nohup service crontab\n"
+  "processes  ps top kill killall pidof jobs fg bg wait nohup service crontab rules\n"
   "system     uname hostname uptime free meminfo df mount dmesg crashlog watchdog date cal sync nproc lscpu cpufreq\n"
   "           logger reboot poweroff mkfs liftfetch\n"
   "low level  devmem memdump regs flashread rtcmem deepsleep\n"

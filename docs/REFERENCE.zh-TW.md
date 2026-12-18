@@ -126,6 +126,8 @@ echo "args: $@"
 
 用 `sh script.sh 參數`、`source script.sh`（或 `. script.sh`，在目前的 shell 裡執行）執行，放在 `/bin` 的腳本可以直接打名稱。開頭是 `#!/bin/python` 的檔案用 Python 執行，`#!/bin/basic` 用 BASIC。腳本和 Python 程式都是「工作」，可以放背景，`ps`、`top` 看得到。
 
+有 `if`、`while`、`until`、`for` 的腳本會編譯成和 Python、BASIC 同一種位元組碼：流程控制在虛擬機上跑，每個指令再呼叫回 shell，所以指令、alias、函式、`read`、`sleep`、`top`、背景工作都和以前一樣。`NAME=$((運算式))` 和 `[ a 運算子 b ]`（數字、文字或 `$變數`）直接執行、不經過完整的指令解析，計數迴圈快約 4 倍。`export LSH_BYTECODE=0` 可改回逐行直譯。
+
 ### 按鍵
 
 Tab 補完指令和檔名、上下鍵翻歷史（`history`）、Ctrl-C 停止、Ctrl-Z 暫停（`fg`、`bg`）、Ctrl-D 登出。
@@ -212,8 +214,9 @@ sed 's/([a-z]+) ([0-9]+)/\2=\1/'  # 群組用 ( )，同 sed -E
 | `jobs`、`fg`、`bg`、`wait` | 工作控制 |
 | `kill`、`killall`、`pidof` | `kill [-9\|-STOP\|-CONT] pid...`、`killall 名稱` |
 | `nohup` | `nohup 指令 &` 登出後繼續執行 |
-| `service` | `service 名稱 start\|stop\|restart\|status\|enable\|disable`（telnetd、ftpd、sshd、httpd、vncd、crond、ntpd） |
-| `crontab` | `crontab -l`、`crontab -e`（分 時 日 月 星期 指令） |
+| `service` | `service 名稱 start\|stop\|restart\|status\|enable\|disable`（telnetd、ftpd、sshd、httpd、vncd、crond、ntpd、svcd，以及 `/etc/services/` 裡自己的服務；自己的服務還有 `log`） |
+| `crontab` | `crontab -l`、`crontab -e`（分 時 日 月 星期 指令；`@reboot @hourly @daily @weekly @monthly @yearly @every 秒數`） |
+| `rules` | `rules` 顯示 `/etc/rules.conf` 與目前數值，`rules check` 只計算，`rules run` 也執行該跑的動作 |
 
 ### 系統
 
@@ -537,7 +540,9 @@ while True:
 | `/etc/passwd`、`/etc/shadow`、`/etc/group`、`/etc/perms` | 使用者、密碼雜湊、群組、檔案權限 |
 | `/etc/services.conf` | `disabled=telnetd ftpd vncd` |
 | `/etc/rc.local` | 開機時執行的 shell 腳本 |
-| `/etc/crontab` | 排程指令 |
+| `/etc/crontab` | 排程指令；每次執行記在 `/var/log/cron.log` |
+| `/etc/services/名稱.conf` | 自己的服務：`exec=`、`user=`、`restart=always\|on-failure\|no`、`delay=` 秒、`enabled=yes\|no`；輸出在 `/var/log/名稱.log`；1 分鐘內結束 5 次就放棄 |
+| `/etc/rules.conf` | `interval 秒數`、`let 名稱[n] = 指令`（輸出的第 n 個數字）、`when A 運算子 B [and\|or ...] do 指令`；內建 `hour minute weekday uptime heap`；動作記在 `/var/log/rules.log` |
 | `/etc/motd` | 登入後的訊息 |
 | `/etc/cpu.conf` | `80` 或 `160`（`cpufreq` 寫入） |
 | `/etc/watchdog.conf` | `lowmem=2500`：可用記憶體一直低於此值就重開機 |

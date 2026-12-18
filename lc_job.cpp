@@ -7,13 +7,24 @@
 #include "lc_fs.h"
 #include "lc_lpy.h"
 #include "lc_perm.h"
+#include "lc_svc.h"
 
 Job* curJob = nullptr;
 int16_t lastBgPid = 0;
 
 // ---------------- output ----------------
 size_t JobOut::write(uint8_t c) { return write(&c, 1); }
+void JobOut::flushLog() {
+  if (!pending.length() || !logFile.length()) return;
+  logAppend(logFile, pending);
+  pending = String();
+}
 size_t JobOut::write(const uint8_t* b, size_t n) {
+  if (logFile.length()) {
+    for (size_t i = 0; i < n; i++) if (b[i] != '\r') pending += (char)b[i];
+    if (pending.length() > 200 || (n && b[n - 1] == '\n')) flushLog();
+    return n;
+  }
   if (tty == -2) { consoleOut().write(b, n); return n; }
   if (tty < 0 || tty >= sessionCount) return n;
   LcSession& s = sessions[tty];
@@ -176,8 +187,10 @@ static bool compile(Job& j, const String& prog, String& err) {
 static Proc* spawnChild(Job& j, Proc* p, const String& prog, const String& name, bool share,
                         const String* args, int nargs, Job::Engine eng = Job::SHELL) {
   int tty = p ? p->tty : -1;
-  return jobSpawn(prog, name, share ? j.ctx : nullptr, *j.ctx, p ? p->pid : 1, tty,
-                  p ? p->fg : false, args, nargs, eng);
+  Proc* c = jobSpawn(prog, name, share ? j.ctx : nullptr, *j.ctx, p ? p->pid : 1, tty,
+                     p ? p->fg : false, args, nargs, eng);
+  if (c && c->job) c->job->jout.logFile = j.jout.logFile;  // a service's python app logs too
+  return c;
 }
 
 static int runScriptFile(Job& j, Proc* p, const String& path, int argc, String* argv, bool share,
@@ -198,8 +211,28 @@ static int runScriptFile(Job& j, Proc* p, const String& path, int argc, String* 
   return 0;
 }
 
+// the words of "for VAR in words...", with results of expansions like $(ls) split at spaces
+static void forWords(Job& j, const String& items, std::vector<String>& words) {
+  String argv[LC_MAX_ARGS];
+  String rf, ri; bool ap;
+  int n = tokenize(*j.ctx, items, argv, rf, ap, ri);
+  for (int k = 0; k < n; k++) {
+    String a = argv[k];
+    a.replace('\n', ' ');
+    int i = 0;
+    while (i < (int)a.length()) {
+      while (i < (int)a.length() && a[i] == ' ') i++;
+      int e = a.indexOf(' ', i);
+      if (e < 0) e = a.length();
+      if (e > i) words.push_back(a.substring(i, e));
+      i = e;
+    }
+  }
+}
+
 // Executes the statement at pc. Returns false when the job must pause.
 void topScreen(Print& out);
+static bool execSimple(Job& j, Proc* p, String stmt, String w, String rest);
 static bool stepStmt(Job& j, Proc* p) {
   String stmt = j.st[j.pc];
   String rest;
@@ -237,23 +270,8 @@ static bool stepStmt(Job& j, Proc* p) {
       var = firstWord(rest, &items);
       String inw = firstWord(items, &items);
       if (inw != "in") { out.println(F("lsh: for: expected 'for VAR in ...'")); j.pc = j.jmp[j.pc] + 1; return true; }
-      String argv[LC_MAX_ARGS];
-      String rf, ri; bool ap;
-      int n = tokenize(*j.ctx, items, argv, rf, ap, ri);
-      // word-split results of expansions like $(ls)
       std::vector<String> words;
-      for (int k = 0; k < n; k++) {
-        String a = argv[k];
-        a.replace('\n', ' ');
-        int i = 0;
-        while (i < (int)a.length()) {
-          while (i < (int)a.length() && a[i] == ' ') i++;
-          int e = a.indexOf(' ', i);
-          if (e < 0) e = a.length();
-          if (e > i) words.push_back(a.substring(i, e));
-          i = e;
-        }
-      }
+      forWords(j, items, words);
       int16_t& it = j.iter[j.pc];
       it = j.resume ? it + 1 : 0;
       j.resume = false;
@@ -275,6 +293,16 @@ static bool stepStmt(Job& j, Proc* p) {
   }
 
   j.pc++;
+  bool cont = execSimple(j, p, stmt, w, rest);
+  if (j.again) { j.again = false; j.pc--; }
+  if (j.quit) { j.quit = false; j.pc = j.st.size(); }
+  return cont;
+}
+
+// Runs one command statement (not if/while/for...). Returns false when the job must pause; sets
+// j.again to run the same statement again later, j.quit for exit.
+static bool execSimple(Job& j, Proc* p, String stmt, String w, String rest) {
+  Print& out = *j.out;
   // background: cmd &
   if (stmt.endsWith("&") && !stmt.endsWith("&&")) {
     String cmd = stmt.substring(0, stmt.length() - 1);
@@ -361,7 +389,7 @@ static bool stepStmt(Job& j, Proc* p) {
         if (j.rep == 'L') digitalWrite(LED_BUILTIN, !LC_LED_ON);
         j.rep = 0; j.repCmd = String(); j.lastRc = 0; return true;
       }
-      j.pc--;  // run this statement again
+      j.again = true;  // run this statement again
       p->wakeAt = millis() + j.repMs;
       if (!p->wakeAt) p->wakeAt = 1;
       p->state = 'S';
@@ -381,14 +409,14 @@ static bool stepStmt(Job& j, Proc* p) {
     if (w == "return" && j.nargs > 0) w = "exit";  // return [n] from a function
     if (w == "exit" && (j.nargs > 0 || j.sync || !p || !p->fg)) {
       j.lastRc = rest.length() ? expandWord(*j.ctx, rest).toInt() : j.lastRc;
-      j.pc = j.st.size();
+      j.quit = true;
       return true;
     }
     if (w == "wait") {
       if (!p) return true;
       for (int i = 0; i < LC_MAX_PROCS; i++)
         if (procs[i].pid && procs[i].ppid == p->pid && procs[i].type == P_JOB) {
-          j.pc--;  // check again later
+          j.again = true;  // check again later
           if (j.sync) { lcIdle(); return true; }
           p->wakeAt = millis() + 50;
           p->state = 'S';
@@ -488,6 +516,187 @@ static bool stepStmt(Job& j, Proc* p) {
   return true;
 }
 
+// ---------------- bytecode ----------------
+// A script with if/while/for becomes lpy source: the control flow is Python, every command and
+// condition is a call into _sh with its statement number (the commands still run through
+// execSimple / shellExecStatement, so aliases, functions, top, read, sleep... behave the same).
+//   while [ $i -lt 9 ]; do i=$((i+1)); done   ->  while _sh.t(0,'$i','-lt','9'):
+//                                                  pass
+//                                                  _sh.a('i','i+1')
+static bool hasControl(const Job& j) {
+  for (auto& s : j.st) {
+    String w = firstWord(s);
+    if (w == "if" || w == "while" || w == "until" || w == "for") return true;
+  }
+  return false;
+}
+
+// Two forms run without the full shell (no tokenizing, pipelines, redirections): they make most
+// of the work of counting loops. NAME=$((expr)) and [ a op b ] with plain words or $variables.
+static bool arithAssign(const String& s, String* name, String* expr) {
+  int eq = s.indexOf('=');
+  if (eq <= 0 || !s.endsWith("))") || s.substring(eq + 1, eq + 4) != "$((") return false;
+  for (int k = 0; k < eq; k++)
+    if (!(isalpha((unsigned char)s[k]) || s[k] == '_' || (k && isdigit((unsigned char)s[k])))) return false;
+  String e = s.substring(eq + 4, s.length() - 2);
+  for (unsigned k = 0; k < e.length(); k++) {
+    char c = e[k];
+    if (!isalnum((unsigned char)c) && !strchr("_ +-*/%()<>=!&|$#?", c)) return false;
+    if (c == '$' && k + 1 < e.length() && e[k + 1] == '(') return false;
+  }
+  if (name) *name = s.substring(0, eq);
+  if (expr) *expr = e;
+  return true;
+}
+static bool simpleTest(const String& s, String* a, String* op, String* b) {
+  if (!s.startsWith("[ ") || !s.endsWith(" ]")) return false;
+  String t[3], r = s.substring(2, s.length() - 2);
+  r.trim();
+  for (int k = 0; k < 3; k++) {
+    t[k] = firstWord(r, &r);
+    if (!t[k].length()) return false;
+    for (unsigned c = 0; c < t[k].length(); c++)
+      if (!isalnum((unsigned char)t[k][c]) && !strchr("_${}\"-.:", t[k][c])) return false;
+  }
+  if (r.length() || t[0][0] == '-' || t[2][0] == '-') return false;
+  static const char* const ops[] = {"-eq", "-ne", "-lt", "-le", "-gt", "-ge", "=", "!=", "=="};
+  bool ok = false;
+  for (auto o : ops) if (t[1] == o) ok = true;
+  if (!ok) return false;
+  if (a) { *a = t[0]; *op = t[1]; *b = t[2]; }
+  return true;
+}
+
+// appends one line: ind spaces, then the template with each '#' replaced by the next argument
+static void put(String& py, int ind, PGM_P t, const String& a = String(), const String& b = String(),
+                const String& c = String(), const String& d = String()) {
+  const String* v[] = {&a, &b, &c, &d};
+  int k = 0;
+  while (ind-- > 0) py += ' ';
+  for (char ch; (ch = pgm_read_byte(t)); t++)
+    if (ch == '#' && k < 4) py += *v[k++];
+    else py += ch;
+  py += '\n';
+}
+
+static bool toBytecode(const Job& j, String& py) {
+  py = F("import _sh\n");
+  int ind = 0, ifs = 0;
+  for (size_t i = 0; i < j.st.size(); i++) {
+    String rest, w = firstWord(j.st[i], &rest), n(i), x, y, z;
+    String cond = "_sh.c(" + n + ")";  // conditions never pause: they are expressions
+    if (simpleTest(rest, &x, &y, &z)) { String t; put(t, 0, PSTR("_sh.t(#,'#','#','#')"), n, x, y, z); t.trim(); cond = t; }
+    if (rest == "true" || rest == ":") cond = F("_sh.y()");
+    if (w == "if" || w == "while" || w == "until") {
+      put(py, ind, w == "if" ? PSTR("if #:") : w == "while" ? PSTR("while #:") : PSTR("while not #:"), cond);
+      put(py, ++ind, PSTR("pass"));
+      if (w == "if") ifs++;
+    } else if (w == "elif" || w == "else") {
+      if (!ifs) return false;
+      put(py, ind - 1, w == "elif" ? PSTR("elif #:") : PSTR("else:"), cond);
+      put(py, ind, PSTR("pass"));
+    } else if (w == "fi" || w == "done") {
+      if (w == "fi" && !ifs--) return false;
+      ind--;
+    } else if (w == "then" || w == "do") {
+    } else if (w == "for") {
+      String items, var = firstWord(rest, &items);
+      if (firstWord(items, &items) != "in" || !var.length()) return false;
+      for (unsigned k = 0; k < var.length(); k++)
+        if (!isalnum((unsigned char)var[k]) && var[k] != '_') return false;
+      put(py, ind, PSTR("for __f# in _sh.w(#):"), n, n);
+      put(py, ++ind, PSTR("_sh.v('#', __f#)"), var, n);
+    } else if (w == "break" || w == "continue") {
+      put(py, ind, PSTR("#"), w);
+    } else if (arithAssign(j.st[i], &x, &y)) {
+      put(py, ind, PSTR("_sh.a('#','#')"), x, y);
+    } else {
+      put(py, ind, PSTR("_sh.x(#)"), n);
+    }
+    if (ind < 0) return false;
+  }
+  if (ind || ifs) return false;
+  py += F("_sh.end()\n");
+  return true;
+}
+
+bool shbcExec(int idx, bool cond) {
+  Job* jp = curJob;
+  if (!jp || idx < 0 || idx >= (int)jp->st.size()) return true;
+  Job& j = *jp;
+  Proc* p = j.sync ? nullptr : j.self;
+  String rest, w = firstWord(j.st[idx], &rest);
+  if (cond) {  // the condition of if / elif / while / until
+    j.lastRc = shellExecStatement(*j.ctx, rest, *j.out);
+    return true;
+  }
+  String stmt = j.st[idx];
+  if (w.length()) {
+    String a = aliasGet(w);
+    if (a.length()) { stmt = a + ' ' + rest; w = firstWord(stmt, &rest); }
+  }
+  if (w == "local" && rest.length()) { stmt = rest; w = firstWord(stmt, &rest); }
+  for (;;) {
+    bool cont = execSimple(j, p, stmt, w, rest);
+    if (j.again) {
+      j.again = false;
+      if (cont) continue;  // sync wait: it already idled
+      j.pend = idx;        // jobStep runs it again when the job wakes up
+    }
+    if (cont) envSet("?", String(j.lastRc));
+    return cont;
+  }
+}
+void shbcAssign(const String& name, const String& e) {
+  if (!curJob) return;
+  envSet(name, String(shellArith(*curJob->ctx, e)));
+  curJob->lastRc = 0;
+  envSet("?", "0");
+}
+void shbcOk() { if (curJob) curJob->lastRc = 0; }
+bool shbcTest(String a, const String& op, String b) {
+  if (!curJob) return false;
+  String* w[2] = {&a, &b};
+  for (auto x : w) {  // "$x" or $x; an empty unquoted word or a number test on text: the full shell
+    bool q = x->length() >= 2 && x->startsWith("\"") && x->endsWith("\"");
+    if (q) *x = x->substring(1, x->length() - 1);
+    if (x->indexOf('"') >= 0) return false;
+    *x = expandWord(*curJob->ctx, *x);
+    if (!q && !x->length()) return false;
+    if (op[0] == '-') {
+      const char* c = x->c_str();
+      if (*c == '-') c++;
+      if (!*c) return false;
+      for (; *c; c++) if (!isdigit((unsigned char)*c)) return false;
+    }
+  }
+  bool r;
+  if (op[0] != '-') r = (a == b) == (op != "!=");
+  else {
+    long x = a.toInt(), y = b.toInt();
+    char c1 = op[1], c2 = op[2];
+    r = c1 == 'e' ? x == y : c1 == 'n' ? x != y : c1 == 'l' ? (c2 == 't' ? x < y : x <= y) : (c2 == 't' ? x > y : x >= y);
+  }
+  curJob->lastRc = r ? 0 : 1;
+  return true;
+}
+bool shbcQuit(int& code) {
+  if (!curJob || !curJob->quit) return false;
+  curJob->quit = false;
+  code = curJob->lastRc;
+  return true;
+}
+int shbcRc() { return curJob ? curJob->lastRc : 0; }
+void shbcWords(int idx, std::vector<String>& out) {
+  if (!curJob || idx < 0 || idx >= (int)curJob->st.size()) return;
+  String items;
+  firstWord(curJob->st[idx], &items);  // for
+  firstWord(items, &items);            // VAR
+  firstWord(items, &items);            // in
+  forWords(*curJob, items, out);
+}
+void shbcSet(const String& var, const String& val) { envSet(var, val); }
+
 // ---------------- public ----------------
 static Job* newJob(const String& prog, ShellCtx* shared, const ShellCtx& base, const String* args,
                    int nargs, Job::Engine engine, String& err) {
@@ -510,6 +719,10 @@ static Job* newJob(const String& prog, ShellCtx* shared, const ShellCtx& base, c
     return j;
   }
   if (!compile(*j, prog, err)) { delete j; return nullptr; }
+  if (hasControl(*j) && envGet(F("LSH_BYTECODE")) != "0") {
+    String py, perr;
+    if (toBytecode(*j, py)) j->py = lpyCreate(py, perr);  // on any problem: the statement interpreter
+  }
   return j;
 }
 
@@ -551,6 +764,7 @@ Proc* jobSpawn(const String& prog, const String& name, ShellCtx* shared, const S
 
 void jobStep(Proc& p) {
   Job& j = *p.job;
+  j.self = &p;
   Job* saved = curJob;
   curJob = &j;
   uint32_t t0 = millis();
@@ -570,6 +784,19 @@ void jobStep(Proc& p) {
     j.childWait = false;
     j.lastRc = p.exitCode;
     envSet("?", String(j.lastRc));
+  }
+  if (j.py) {  // a script compiled to bytecode
+    int rc = -1;
+    if (j.pend >= 0 && !p.killed) {  // top / watch / gpio wait / wait: one more round
+      int idx = j.pend;
+      j.pend = -1;
+      if (!shbcExec(idx, false)) { if (p.waitPid) { p.exitCode = 0; j.childWait = true; } curJob = saved; return; }
+    }
+    if (p.state == 'R' && !p.waitPid) rc = lpyRunBasic(j.py, *j.ctx, *j.out, &p, LC_SLICE_MS);
+    if (p.waitPid) { p.exitCode = 0; j.childWait = true; }
+    curJob = saved;
+    if (rc >= 0) procExit(&p, rc);
+    return;
   }
   int n = 0;
   while (p.pid && !p.killed && p.state == 'R' && !p.waitPid) {
@@ -593,6 +820,12 @@ int jobRunSync(const String& prog, ShellCtx& ctx, Print& out, const String* args
   j->out = &out;
   Job* saved = curJob;
   curJob = j;
+  if (j->py) {
+    int rc = lpyRunBasic(j->py, ctx, out, nullptr, 0);
+    curJob = saved;
+    jobDestroy(j);
+    return rc;
+  }
   uint32_t t0 = millis();
   while (j->pc < (int)j->st.size() && !lcKilled()) {
     stepStmt(*j, nullptr);

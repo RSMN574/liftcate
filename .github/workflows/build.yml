@@ -36,7 +36,7 @@ jobs:
           }
           build nodemcu-4M   esp8266:esp8266:nodemcuv2:eesz=4M2M,ip=lm2n,xtal=160 ""
           build d1minipro-16M esp8266:esp8266:d1_mini_pro:eesz=16M14M,ip=lm2n,xtal=160 ""
-          build generic-2M   esp8266:esp8266:generic:eesz=2M256,FlashMode=dout,ip=lm2n,xtal=160 "-DLC_WITH_VNC=0 -DLC_WITH_FTPD=0 -DLC_WITH_MDNS=0 -DLC_WITH_OTA=0 -DLC_WITH_SSHD=0 -DLC_WITH_SPI=0"  # must stay under 896 KB for OTA
+          build generic-2M   esp8266:esp8266:generic:eesz=2M256,FlashMode=dout,ip=lm2n,xtal=160 "-DLC_WITH_VNC=0 -DLC_WITH_FTPD=0 -DLC_WITH_MDNS=0 -DLC_WITH_OTA=0 -DLC_WITH_SSHD=0 -DLC_WITH_SPI=0 -DLC_WITH_SVC=0 -DLC_WITH_GIT=0"  # must stay under 896 KB for OTA
           build lite-1M      esp8266:esp8266:generic:eesz=1M64,FlashMode=dout,ip=lm2n,xtal=160 "-DLC_WITH_TLS=0 -DLC_WITH_MDNS=0"
 
       - name: Sizes
@@ -49,6 +49,22 @@ jobs:
             liftcate-*.bin
             SHA256SUMS
 
+
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: liftcate
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Install ESP8266 core 3.1.2
+        run: |
+          arduino-cli core update-index --additional-urls https://arduino.esp8266.com/stable/package_esp8266com_index.json
+          arduino-cli core install esp8266:esp8266@3.1.2 --additional-urls https://arduino.esp8266.com/stable/package_esp8266com_index.json
+      - name: Build the emulator (liftcate as a Linux program)
+        run: bash liftcate/test/host/build.sh ~/.arduino15/packages/esp8266/hardware/esp8266/3.1.2 emu
+      - name: Regression tests
+        run: sudo python3 liftcate/test/run.py ~/.arduino15/packages/esp8266/hardware/esp8266/3.1.2/tests/host/bin/liftcate/liftcate
 
   esp32:
     runs-on: ubuntu-latest
@@ -72,7 +88,7 @@ jobs:
           build esp32    esp32:esp32:esp32:PartitionScheme=min_spiffs ""
           build esp32s2  esp32:esp32:esp32s2:PartitionScheme=min_spiffs ""
           build esp32s3  esp32:esp32:esp32s3:PartitionScheme=min_spiffs ""
-          build esp32c3  esp32:esp32:esp32c3:PartitionScheme=min_spiffs "-DLC_WITH_FTPD=0 -DLC_WITH_OTA=0 -DLC_WITH_MDNS=0"  # RISC-V code is bigger: must stay under 1920 KB (sftp/scp replace FTP)
+          build esp32c3  esp32:esp32:esp32c3:PartitionScheme=min_spiffs "-DLC_WITH_FTPD=0 -DLC_WITH_OTA=0 -DLC_WITH_MDNS=0 -DLC_WITH_GIT=0"  # RISC-V code is bigger: must stay under 1920 KB (sftp/scp replace FTP)
           ls -l *.bin
       - uses: actions/upload-artifact@v4
         with:
@@ -108,7 +124,7 @@ jobs:
 
   release:   # a tag push or a release published on GitHub: attach every firmware
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [firmware, esp32, pico]
+    needs: [firmware, esp32, pico, tests]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

@@ -86,6 +86,30 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統，0.9.0 起也能跑在 **
 
 ---
 
+## 0.10.0 "harvest"：統一位元組碼、自訂服務、規則自動化
+
+- **shell 腳本也跑統一位元組碼**：有 `if`／`while`／`until`／`for` 的腳本會編譯成和 Python、BASIC 一樣的位元組碼，在同一個虛擬機執行。指令、alias、函式、`read`、`sleep`、`top`、背景工作照舊。`i=$((i+1))` 和 `[ $i -lt 100 ]` 這類常見寫法直接執行、不經過完整的指令解析，計數迴圈在模擬器上快約 4 倍。要用舊的直譯器：`export LSH_BYTECODE=0`。
+- Python 與 BASIC 的模組呼叫（`time.sleep`、`gpio.write`⋯）會記住查找結果，BASIC 測試程式在模擬器上從 87 ms 變成 6 ms。
+- **自己的背景服務**：在 `/etc/services/名稱.conf` 寫
+  ```
+  exec = python /root/logger.py
+  restart = on-failure     # always | on-failure | no
+  delay = 5                # 幾秒後重開
+  enabled = yes            # 開機自動啟動
+  ```
+  `service 名稱 start|stop|restart|status|enable|disable|log`。程式結束會自動重開，1 分鐘內結束 5 次就放棄（避免一直重開）；輸出寫到 `/var/log/名稱.log`。
+- **規則自動化（不用寫程式）**：`/etc/rules.conf`
+  ```
+  let temp = dht 4                   # 指令輸出的第一個數字
+  let hum[2] = dht 4                 # [2] 取第二個數字
+  when temp > 30 do gpio write 5 1   # 溫度 > 30 開風扇（條件「變成成立」時執行一次）
+  when temp < 28 do gpio write 5 0
+  when hour >= 22 and heap > 8000 do led off
+  ```
+  每 5 秒檢查一次（`interval 秒數` 可改）。內建數值 `hour minute weekday uptime heap`。`rules` 顯示規則與目前數值，`rules check` 只計算不執行。執行紀錄在 `/var/log/rules.log`。
+- **cron 加強**：支援 `@reboot @hourly @daily @weekly @monthly @yearly @every 秒數`；每次執行的時間、輸出、結束碼都記在 `/var/log/cron.log`。紀錄檔超過 16 KB 會換成 `.log.1`。
+- **自動化回歸測試**：`test/run.py` 在電腦上模擬一塊 ESP8266（用 ESP8266 核心的 host 模擬），透過 telnet 跑 shell、Python、BASIC、服務、規則、cron 的測試，GitHub CI 每次推送都會跑。
+
 ## 0.9.0 "meadow"：支援更多板子
 
 - 新增 **ESP32、ESP32-S2、ESP32-S3、ESP32-C3、Raspberry Pi Pico W、Pico 2 W** 的韌體，同一份原始碼透過 `lc_port.h`／`lc_port.cpp`／`lc_hwport.h` 這層硬體抽象編給每塊板子。
@@ -196,21 +220,21 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統，0.9.0 起也能跑在 **
 
 | Flash | 板子 | 韌體檔 | 檔案系統 | 內容 |
 |---|---|---|---|---|
-| **4 MB** | NodeMCU、Wemos D1 mini、大部分 ESP-12E/F | `firmware/liftcate-0.9.1-nodemcu-4M.bin` | 2 MB | 全部功能 |
-| **16 MB** | Wemos D1 mini Pro | `firmware/liftcate-0.9.1-d1minipro-16M.bin` | 14 MB | 全部功能 |
-| **2 MB** | ESP-WROOM-02、部分 ESP-12 模組 | `firmware/liftcate-0.9.1-generic-2M.bin` | 256 KB | 沒有 VNC、FTP、SSH、SPI、mDNS（`.local` 名稱）和 Arduino IDE 網路上傳，`ota github` 更新才放得下（DOUT 模式） |
-| **1 MB** | ESP-01 / ESP-01S、Sonoff 等 | `firmware/liftcate-0.9.1-lite-1M.bin` | 64 KB | 沒有 HTTPS／`ai`／mDNS（DOUT 模式） |
+| **4 MB** | NodeMCU、Wemos D1 mini、大部分 ESP-12E/F | `firmware/liftcate-0.10.0-nodemcu-4M.bin` | 2 MB | 全部功能 |
+| **16 MB** | Wemos D1 mini Pro | `firmware/liftcate-0.10.0-d1minipro-16M.bin` | 14 MB | 全部功能 |
+| **2 MB** | ESP-WROOM-02、部分 ESP-12 模組 | `firmware/liftcate-0.10.0-generic-2M.bin` | 256 KB | 沒有 VNC、FTP、SSH、SPI、git 精簡版、自訂服務與規則（svcd）、mDNS（`.local` 名稱）和 Arduino IDE 網路上傳，`ota github` 更新才放得下（DOUT 模式） |
+| **1 MB** | ESP-01 / ESP-01S、Sonoff 等 | `firmware/liftcate-0.10.0-lite-1M.bin` | 64 KB | 沒有 HTTPS／`ai`／mDNS（DOUT 模式） |
 
 **其他板子（0.9.0 新增）：**
 
 | 板子 | 韌體檔 | 燒錄方式 | 檔案系統 | 少了什麼 |
 |---|---|---|---|---|
-| **ESP32**（DevKit、WROOM／WROVER，4 MB 以上） | `firmware/liftcate-0.9.1-esp32.bin` | `esptool write_flash 0x0` | 128 KB | |
-| **ESP32-S2**（4 MB 以上） | `firmware/liftcate-0.9.1-esp32s2.bin` | `esptool write_flash 0x0` | 128 KB | |
-| **ESP32-S3**（4 MB 以上） | `firmware/liftcate-0.9.1-esp32s3.bin` | `esptool write_flash 0x0` | 128 KB | |
-| **ESP32-C3**（4 MB 以上） | `firmware/liftcate-0.9.1-esp32c3.bin` | `esptool write_flash 0x0` | 128 KB | FTP（改用 scp／sftp）、mDNS、Arduino IDE 網路上傳 |
-| **Raspberry Pi Pico W** | `firmware/liftcate-0.9.1-picow.uf2` | 按住 BOOTSEL 插上 USB，把檔案拖進 RPI-RP2 磁碟 | 1 MB | |
-| **Raspberry Pi Pico 2 W** | `firmware/liftcate-0.9.1-pico2w.uf2` | 同 Pico W | 2 MB | |
+| **ESP32**（DevKit、WROOM／WROVER，4 MB 以上） | `firmware/liftcate-0.10.0-esp32.bin` | `esptool write_flash 0x0` | 128 KB | |
+| **ESP32-S2**（4 MB 以上） | `firmware/liftcate-0.10.0-esp32s2.bin` | `esptool write_flash 0x0` | 128 KB | |
+| **ESP32-S3**（4 MB 以上） | `firmware/liftcate-0.10.0-esp32s3.bin` | `esptool write_flash 0x0` | 128 KB | |
+| **ESP32-C3**（4 MB 以上） | `firmware/liftcate-0.10.0-esp32c3.bin` | `esptool write_flash 0x0` | 128 KB | FTP（改用 scp／sftp）、mDNS、Arduino IDE 網路上傳、git（0.10.0 起） |
+| **Raspberry Pi Pico W** | `firmware/liftcate-0.10.0-picow.uf2` | 按住 BOOTSEL 插上 USB，把檔案拖進 RPI-RP2 磁碟 | 1 MB | |
+| **Raspberry Pi Pico 2 W** | `firmware/liftcate-0.10.0-pico2w.uf2` | 同 Pico W | 2 MB | |
 
 - 檔名有 `-ota` 的是給 `ota github` 和 `/update` 網頁用的，不用手動燒。
 - ESP32 的序列終端機在 UART0，也就是大部分開發板上的 USB 轉序列晶片。
@@ -224,7 +248,7 @@ liftcate 是跑在 **ESP8266** 上的類 Linux 系統，0.9.0 起也能跑在 **
 
 ```powershell
 pip install esptool
-python -m esptool --port COM3 write_flash 0x0 firmware\liftcate-0.9.1-nodemcu-4M.bin
+python -m esptool --port COM3 write_flash 0x0 firmware\liftcate-0.10.0-nodemcu-4M.bin
 ```
 
 - `COM3` 換成你的序列埠，可以在「裝置管理員 → 連接埠 (COM 和 LPT)」查到。找不到的話，先裝 CH340 或 CP2102 驅動。
@@ -240,7 +264,7 @@ python -m esptool --port COM3 write_flash 0x0 firmware\liftcate-0.9.1-nodemcu-4M
 4. 選擇開發板與設定：
    - 4 MB 板子：開發板選 **NodeMCU 1.0**，Flash Size 選 **4MB (FS:2MB OTA:~1019KB)**，lwIP Variant 選 **v2 Lower Memory (no features)**。
    - 16 MB 板子：開發板選 **LOLIN(WEMOS) D1 mini Pro**，Flash Size 選 **16MB (FS:14MB OTA:~1019KB)**。
-   - 2 MB 板子：開發板選 **Generic ESP8266 Module**，Flash Mode 選 **DOUT**，Flash Size 選 **2MB (FS:256KB OTA:~896KB)**，並在 `lc_config.h` 把 `LC_WITH_VNC`、`LC_WITH_FTPD`、`LC_WITH_MDNS`、`LC_WITH_OTA`、`LC_WITH_SSHD`、`LC_WITH_SPI` 改成 0，韌體才小於 896 KB、之後能 OTA 更新。
+   - 2 MB 板子：開發板選 **Generic ESP8266 Module**，Flash Mode 選 **DOUT**，Flash Size 選 **2MB (FS:256KB OTA:~896KB)**，並在 `lc_config.h` 把 `LC_WITH_VNC`、`LC_WITH_FTPD`、`LC_WITH_MDNS`、`LC_WITH_OTA`、`LC_WITH_SSHD`、`LC_WITH_SPI`、`LC_WITH_SVC`、`LC_WITH_GIT` 改成 0，韌體才小於 896 KB、之後能 OTA 更新。
    - 1 MB 板子（ESP-01）：開發板選 **Generic ESP8266 Module**，Flash Size 選 **1MB (FS:64KB OTA:~470KB)**，並把 `lc_config.h` 裡的 `LC_WITH_TLS` 和 `LC_WITH_MDNS` 改成 0。
 5. 上傳。
 
@@ -257,7 +281,7 @@ pio run -e lite1m -t upload        # 1 MB 精簡版
 
 ### 方法 D：ESP32 與 Pico W 自己編譯
 
-- **ESP32**：開發板管理員網址加 `https://espressif.github.io/arduino-esp32/package_esp32_index.json`，安裝 **esp32 3.3.13**，Partition Scheme 選 **Minimal SPIFFS (1.9MB APP with OTA)**。ESP32-C3 要在 `lc_config.h` 把 `LC_WITH_FTPD`、`LC_WITH_OTA`、`LC_WITH_MDNS` 改成 0 才放得下。
+- **ESP32**：開發板管理員網址加 `https://espressif.github.io/arduino-esp32/package_esp32_index.json`，安裝 **esp32 3.3.13**，Partition Scheme 選 **Minimal SPIFFS (1.9MB APP with OTA)**。ESP32-C3 要在 `lc_config.h` 把 `LC_WITH_FTPD`、`LC_WITH_OTA`、`LC_WITH_MDNS`、`LC_WITH_GIT` 改成 0 才放得下。
 - **Pico W／Pico 2 W**：網址加 `https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json`，安裝 **Raspberry Pi Pico/RP2040/RP2350 6.5.0**，Pico W 的 Flash Size 選 **2MB (Sketch: 1MB, FS: 1MB)**，Pico 2 W 選 **4MB (Sketch: 2MB, FS: 2MB)**。
 
 ## 3. 第一次開機
@@ -550,6 +574,8 @@ ai config                        # 查看目前設定
 | `LC_WITH_SERVO` | `servo` | 2 KB |
 | `LC_WITH_SENSORS` | `dht`、`ds18b20`、`neopixel` 與 Python 模組 | 6 KB |
 | `LC_WITH_SPI` | `spi` 與 `gpio.spi` | 4 KB |
+| `LC_WITH_GIT` | git 精簡版 | 8 KB |
+| `LC_WITH_SVC` | svcd：自訂服務與規則 | 8 KB |
 
 0.2.0 也改用 lwIP 的低記憶體版本，又省了約 10 KB。
 
@@ -595,6 +621,8 @@ ai config                        # 查看目前設定
 | `lc_cmds*.cpp` | 內建指令 |
 | `lc_procfs.cpp` | `/proc` 與 `/dev` |
 | `lc_cron.cpp` | crond |
+| `lc_svc.*` | svcd：自訂服務與 /etc/rules.conf 規則 |
+| `test/` | 模擬器回歸測試（`test/run.py`，CI 會跑） |
 | `lc_net.*` | WiFi、telnetd、ntpd、mDNS、OTA、httpd、TLS |
 | `lc_web.cpp` | 瀏覽器終端機、檔案管理、程式編輯器 |
 | `lc_vnc.cpp`、`lc_font.h` | VNC 桌面與 7×12 字型 |
@@ -608,6 +636,7 @@ ai config                        # 查看目前設定
 
 ## 版本
 
+- 0.10.0 "harvest"：shell 腳本改跑統一位元組碼（計數迴圈快約 4 倍）；Python／BASIC 模組呼叫加快；`/etc/services/*.conf` 自訂服務（開機啟動、自動重開）；`/etc/rules.conf` 規則自動化；cron `@hourly` 等與 `/var/log/cron.log`；GitHub CI 跑模擬器回歸測試
 - 0.9.1：ESP32、S2、S3、C3 支援 SSH、scp、sftp（加密改用 mbedTLS）；ESP32-C3 加回 VNC，改拿掉 FTP
 - 0.9.0 "meadow"：支援 ESP32、ESP32-S2／S3／C3、Raspberry Pi Pico W、Pico 2 W；uname／lscpu／cpuinfo 顯示實際晶片；ota github 依板子挑韌體；CI 一次編出 10 種韌體
 - 0.8.0 "pulse"：gpio 讀真實暫存器、邊緣計數、gpio wait、pulse、shiftout／shiftin；dht、ds18b20、neopixel、spi；regs、flashread、rtcmem、deepsleep；相容 MicroPython 的 machine、neopixel、dht、ds18x20；BASIC 硬體指令；2 MB 版拿掉 SSH 與 SPI

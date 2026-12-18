@@ -32,7 +32,9 @@
 | 🧰 **Linux tools** | `grep` with regular expressions, `sed`, `sort`, `uniq`, `cut`, `tr`, `paste`, `tac`, `diff`, `cmp`, `xargs`, `tar`, `find`, `sha256sum`, `lscpu` and 150 more commands |
 | 🔌 **GPIO and hardware** | `gpio readall` from the real registers, pin names like `D1`, PWM with frequency, edge counters and `gpio wait`, pulse timing, shift registers, `tone`, `servo`, I2C tools, SPI, DHT11/22, DS18B20, WS2812 NeoPixel, `adc`; the same from Python (with MicroPython-style `machine.Pin`) and BASIC |
 | 🔬 **Low level** | `devmem` with register names, `regs`, `memdump`, `flashread`, RTC memory, deep sleep, `cpufreq` |
-| ⚙️ **Multitasking** | cooperative scheduler, `cmd &`, `jobs/fg/bg`, Ctrl-C / Ctrl-Z, `ps`, live `top` with CPU % and memory per process, `meminfo`, `kill`, `cron` |
+| ⚙️ **Multitasking** | cooperative scheduler, `cmd &`, `jobs/fg/bg`, Ctrl-C / Ctrl-Z, `ps`, live `top` with CPU % and memory per process, `meminfo`, `kill`, `cron` with `@reboot` / `@hourly` / `@daily` and a log of every run |
+| 🔁 **Your own services** | `/etc/services/<name>.conf`: start at boot, restart when they exit, output to `/var/log/<name>.log`, `service <name> start\|stop\|status\|log` |
+| 🤖 **Rules without code** | `/etc/rules.conf`: `let temp = dht 4` and `when temp > 30 do gpio write 5 1` |
 | 🐍 **Mini Python (`lpy`)** | compiler + bytecode VM: classes and inheritance, closures, lambdas, generators, decorators, sets, `*args/**kwargs`, comprehensions, f-strings, `async`/`await` with `asyncio`, plus `json`, `re`, `struct`, `collections`, `shelve`, `math`, `random`, `os`, `time`, `gpio` and more |
 | 📦 **`apt` packages** | `apt update`, `apt search`, `apt install cowsay` with dependencies, `apt upgrade`, `apt remove`, from a package repo on GitHub |
 | 🔐 **SSH, scp, sftp** | `ssh root@liftcate.local`, `scp file root@board:/tmp/`, `sftp`, remote commands; curve25519 + AES-CTR + HMAC-SHA256 with an ECDSA host key |
@@ -98,21 +100,21 @@ Download from the [latest release](https://github.com/RSMN574/liftcate/releases/
 
 | Flash | Boards | File | Filesystem | What's in it |
 |---|---|---|---|---|
-| **4 MB** | NodeMCU, Wemos D1 mini, most ESP-12E/F | `liftcate-0.9.1-nodemcu-4M.bin` | 2 MB | everything |
-| **16 MB** | Wemos D1 mini Pro | `liftcate-0.9.1-d1minipro-16M.bin` | 14 MB | everything |
-| **2 MB** | ESP-WROOM-02, some ESP-12 modules | `liftcate-0.9.1-generic-2M.bin` | 256 KB | everything except VNC, FTP, SSH, SPI, mDNS (`.local` names) and Arduino IDE network upload, so `ota github` updates still fit (DOUT flash mode) |
-| **1 MB** | ESP-01 / ESP-01S, Sonoff and other 1 MB modules | `liftcate-0.9.1-lite-1M.bin` | 64 KB | no HTTPS / `ai` / mDNS, no OTA (DOUT flash mode) |
+| **4 MB** | NodeMCU, Wemos D1 mini, most ESP-12E/F | `liftcate-0.10.0-nodemcu-4M.bin` | 2 MB | everything |
+| **16 MB** | Wemos D1 mini Pro | `liftcate-0.10.0-d1minipro-16M.bin` | 14 MB | everything |
+| **2 MB** | ESP-WROOM-02, some ESP-12 modules | `liftcate-0.10.0-generic-2M.bin` | 256 KB | everything except VNC, FTP, SSH, SPI, git lite, your own services and rules (`svcd`), mDNS (`.local` names) and Arduino IDE network upload, so `ota github` updates still fit (DOUT flash mode) |
+| **1 MB** | ESP-01 / ESP-01S, Sonoff and other 1 MB modules | `liftcate-0.10.0-lite-1M.bin` | 64 KB | no HTTPS / `ai` / mDNS, no OTA (DOUT flash mode) |
 
 **Other boards** (new in 0.9.0, tested in the build only so far: please report how it runs):
 
 | Board | File to flash | How | Filesystem | What's missing |
 |---|---|---|---|---|
-| **ESP32** (DevKit, WROOM/WROVER, 4 MB+) | `liftcate-0.9.1-esp32.bin` | `esptool write_flash 0x0` | 128 KB | |
-| **ESP32-S2** (4 MB+) | `liftcate-0.9.1-esp32s2.bin` | `esptool write_flash 0x0` | 128 KB | |
-| **ESP32-S3** (4 MB+) | `liftcate-0.9.1-esp32s3.bin` | `esptool write_flash 0x0` | 128 KB | |
-| **ESP32-C3** (4 MB+) | `liftcate-0.9.1-esp32c3.bin` | `esptool write_flash 0x0` | 128 KB | FTP (use scp / sftp), mDNS, Arduino IDE network upload |
-| **Raspberry Pi Pico W** | `liftcate-0.9.1-picow.uf2` | hold BOOTSEL, plug in, copy the file to the RPI-RP2 drive | 1 MB | |
-| **Raspberry Pi Pico 2 W** | `liftcate-0.9.1-pico2w.uf2` | same as Pico W | 2 MB | |
+| **ESP32** (DevKit, WROOM/WROVER, 4 MB+) | `liftcate-0.10.0-esp32.bin` | `esptool write_flash 0x0` | 128 KB | |
+| **ESP32-S2** (4 MB+) | `liftcate-0.10.0-esp32s2.bin` | `esptool write_flash 0x0` | 128 KB | |
+| **ESP32-S3** (4 MB+) | `liftcate-0.10.0-esp32s3.bin` | `esptool write_flash 0x0` | 128 KB | |
+| **ESP32-C3** (4 MB+) | `liftcate-0.10.0-esp32c3.bin` | `esptool write_flash 0x0` | 128 KB | FTP (use scp / sftp), mDNS, Arduino IDE network upload, git (since 0.10.0) |
+| **Raspberry Pi Pico W** | `liftcate-0.10.0-picow.uf2` | hold BOOTSEL, plug in, copy the file to the RPI-RP2 drive | 1 MB | |
+| **Raspberry Pi Pico 2 W** | `liftcate-0.10.0-pico2w.uf2` | same as Pico W | 2 MB | |
 
 The `-ota.bin` files next to them are for `ota github` and the `/update` page; you don't flash those by hand. On the ESP32 boards the serial console is UART0 (the USB-to-serial chip on most dev boards). On the ESP32 boards SSH uses the chip's own mbedTLS (with hardware AES and SHA) instead of BearSSL. Pin numbers are the chip's GPIO numbers (`gpio write 2 1`, or `GP2` / `IO2`); the ESP8266 `D1`-style names only exist on the ESP8266.
 
@@ -124,7 +126,7 @@ Not sure how much flash your board has? Run `python -m esptool --port COM3 flash
 
 ```bash
 pip install esptool
-python -m esptool --port COM3 write_flash 0x0 liftcate-0.9.1-nodemcu-4M.bin
+python -m esptool --port COM3 write_flash 0x0 liftcate-0.10.0-nodemcu-4M.bin
 ```
 
 Replace `COM3` with your serial port (`/dev/ttyUSB0` on Linux, `/dev/cu.usbserial-*` on macOS). If no port shows up, install the CH340 or CP2102 driver.
@@ -156,7 +158,7 @@ arduino-cli compile -b esp8266:esp8266:nodemcuv2:eesz=4M2M,ip=lm2n --output-dir 
 arduino-cli compile -b esp32:esp32:esp32:PartitionScheme=min_spiffs --output-dir build .
 ```
 
-For the ESP32-C3 add `--build-property "compiler.cpp.extra_flags=-DLC_WITH_FTPD=0 -DLC_WITH_OTA=0 -DLC_WITH_MDNS=0"` so it fits.
+For the ESP32-C3 add `--build-property "compiler.cpp.extra_flags=-DLC_WITH_FTPD=0 -DLC_WITH_OTA=0 -DLC_WITH_MDNS=0 -DLC_WITH_GIT=0"` so it fits.
 
 **Pico W / Pico 2 W:** install **Raspberry Pi Pico/RP2040/RP2350 6.5.0** from `https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json`, Flash Size **2MB (Sketch: 1MB, FS: 1MB)** for the Pico W:
 
@@ -293,6 +295,27 @@ service ftpd disable            # do not start at boot
 top                             # live; meminfo shows memory per service
 ```
 
+### Services, rules and cron
+
+```sh
+# /etc/services/logger.conf: a background program that starts at boot and restarts when it exits
+exec = python /root/logger.py
+restart = on-failure        # always | on-failure | no
+delay = 5
+enabled = yes
+```
+```sh
+service logger start; service logger status; service logger log
+```
+```sh
+# /etc/rules.conf: checked every 5 seconds, a rule runs once each time its condition becomes true
+let temp = dht 4                      # the first number the command prints
+when temp > 30 do gpio write 5 1      # fan on
+when temp < 28 do gpio write 5 0      # fan off
+when hour >= 22 and heap > 8000 do led off
+```
+`rules` shows the rules and the current values, `rules check` evaluates them now without running anything. In `/etc/crontab`, `@reboot`, `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly` and `@every 30` (seconds) work next to the five time fields; every run, its output and its exit code go to `/var/log/cron.log`. Logs move to `<name>.log.1` at 16 KB.
+
 The crash handler saves the reason and stack in RTC memory, which survives the reset, and the next boot writes it to `/var/log/crash.log`. If free memory stays very low for 15 s, the board reboots cleanly (all services start again) instead of hanging. Set the limit with `lowmem=` in `/etc/watchdog.conf`.
 
 ### Packages (`apt`)
@@ -413,6 +436,8 @@ Turn features off in `lc_config.h` to save flash:
 | `LC_WITH_SERVO` | `servo` | ~2 KB |
 | `LC_WITH_SENSORS` | `dht`, `ds18b20`, `neopixel` and their Python modules | ~6 KB |
 | `LC_WITH_SPI` | `spi` and `gpio.spi` | ~4 KB |
+| `LC_WITH_GIT` | git lite | ~8 KB |
+| `LC_WITH_SVC` | `svcd`: your services in `/etc/services/` and `/etc/rules.conf` | ~8 KB |
 
 `LC_WITH_MDNS` and `LC_WITH_OTA` only save flash when both are off (Arduino OTA uses mDNS).
 
@@ -431,7 +456,7 @@ Turn features off in `lc_config.h` to save flash:
 | `lc_main.cpp` | boot sequence and main loop |
 | `lc_kernel.*` | process table, scheduler, services, dmesg |
 | `lc_shell.*` | terminals, login, line editor, parsing and expansion |
-| `lc_job.*` | script interpreter (if/for/while, background jobs) |
+| `lc_job.*` | shell scripts: compiled to the shared bytecode (or interpreted), background jobs |
 | `lc_lpy.*` | mini Python compiler and VM (asyncio, struct, shelve) |
 | `lc_basic.*` | BASIC: editor and compiler to the Python bytecode |
 | `lc_hw.*` | GPIO, PWM, edge counters, tone, servo, I2C, SPI, DHT, DS18B20, NeoPixel, RTC memory, deep sleep (commands shared with Python and BASIC) |
@@ -451,6 +476,8 @@ Turn features off in `lc_config.h` to save flash:
 | `lc_apt.cpp`, `packages/` | package manager and the package repo |
 | `lc_ai.cpp` | `ai` command |
 | `lc_app.h`, `app_*.cpp` | C++ app API and examples |
+| `lc_cron.cpp`, `lc_svc.*` | crond; svcd: your services and `/etc/rules.conf` rules |
+| `test/` | regression tests on the emulated board (`test/run.py`, run in CI) |
 | `lc_config.h` | feature flags |
 
 ## 🗺️ Roadmap
@@ -458,7 +485,8 @@ Turn features off in `lc_config.h` to save flash:
 - [ ] Test reports from more boards (ESP-01, Wemos D1 mini, Sonoff, ESP32, Pico W…)
 - [x] SSH on the ESP32 (0.9.1)
 - [ ] SSH public-key login
-- [ ] One bytecode for Python, BASIC and shell scripts (BASIC done in 0.6.2, shell next)
+- [x] One bytecode for Python, BASIC and shell scripts (BASIC in 0.6.2, shell scripts in 0.10.0)
+- [x] Regression tests in CI on an emulated board (0.10.0)
 - [ ] More `apt` packages (send yours as a pull request)
 - [x] MQTT client (0.4.0)
 - [x] `lpy` classes, lambdas and generators (0.3.0)
@@ -468,6 +496,7 @@ Ideas and pull requests are welcome. Please open an [issue](https://github.com/R
 
 ## Versions
 
+- **0.10.0 "harvest"**: shell scripts with `if` / `while` / `for` run on the same bytecode VM as Python and BASIC (counting loops about 4x faster in the emulator; `LSH_BYTECODE=0` uses the old interpreter); module calls in Python and BASIC are cached (a BASIC benchmark went from 87 ms to 6 ms in the emulator); your own services in `/etc/services/*.conf` that start at boot and restart when they exit; automation rules in `/etc/rules.conf`; cron `@hourly` / `@daily` / `@weekly` / `@monthly` / `@yearly` and `/var/log/cron.log`; regression tests run in GitHub CI on the emulated board
 - **0.9.1**: SSH, scp and sftp on the ESP32, S2, S3 and C3 (crypto on mbedTLS); VNC back on the ESP32-C3, which drops FTP instead
 - **0.9.0 "meadow"**: runs on the ESP32, ESP32-S2, ESP32-S3, ESP32-C3, Raspberry Pi Pico W and Pico 2 W as well as the ESP8266 (a small hardware layer in `lc_port` / `lc_hwport`); `uname`, `lscpu`, `/proc/cpuinfo` and Python `sys.platform` report the real chip; `ota github` picks the firmware for the board; CI builds all ten firmwares
 - **0.8.0 "pulse"**: `gpio readall` reads the real registers; edge counters (`gpio edge`, `gpio count`), `gpio wait` that does not block, `gpio pulse`, `gpio shiftout` / `shiftin`; `dht`, `ds18b20`, `neopixel`, `spi`; `regs`, register names in `devmem`, `flashread`, `rtcmem`, `deepsleep`; MicroPython-style `machine` (`Pin`, `Signal`, `PWM`, `ADC`, `I2C`, `SPI`, `RTC`, `mem32[...]`), `neopixel`, `dht`, `ds18x20` modules; new BASIC hardware statements; the 2 MB build drops SSH and SPI to keep OTA

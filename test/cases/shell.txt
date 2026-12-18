@@ -1,0 +1,18 @@
+root
+liftcate
+3|sh control.sh A B
+echo rc=$?
+export LSH_BYTECODE=0
+3|sh control.sh A B
+unset LSH_BYTECODE
+echo one two | wc -w
+X=5; echo $((X * 3 + 1))
+for f in 1 2 3; do echo -n $f; done; echo
+alias ll='ls -l'
+greet() { echo hi $1; }
+greet there
+mkdir -p /tmp/d && cd /tmp/d && echo abc > a.txt && cat a.txt | tr a-z A-Z
+sed 's/b/B/' a.txt
+grep -c b a.txt
+cd /root
+exit

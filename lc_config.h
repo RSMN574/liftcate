@@ -42,6 +42,12 @@
 #ifndef LC_WITH_SPI
 #define LC_WITH_SPI   1   // spi command and gpio.spi (HSPI: SCK 14, MISO 12, MOSI 13)
 #endif
+#ifndef LC_WITH_GIT
+#define LC_WITH_GIT   1   // git lite: clone / pull from GitHub (~ +8 KB)
+#endif
+#ifndef LC_WITH_SVC
+#define LC_WITH_SVC   1   // svcd: your services (/etc/services/*.conf) and rules (/etc/rules.conf) (~ +8 KB)
+#endif
 #ifndef LC_WITH_WGET
 #define LC_WITH_WGET  1   // wget / curl over http       (~ +20 KB)
 #endif

@@ -113,6 +113,7 @@ void procExit(Proc* p, int code) {
     parent->exitCode = code;
   }
   shellOnProcExit(*p);
+  if (p->type == P_JOB) { svcProcExit(pid, code); cronProcExit(pid, code); }
   if (p->job) { jobDestroy(p->job); p->job = nullptr; }
   p->pid = 0;
   p->cmd = String();

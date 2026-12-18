@@ -1,0 +1,23 @@
+liftcate X.Y.Z liftcate pts/0
+
+liftcate login: root
+Password:
+
+  Welcome to liftcate!
+  Type 'help' to see available commands.
+
+root@liftcate:~# python demo.py
+dist 5.0
+squares [0, 4, 16]
+{"a": 1, "b": [1, 2]}
+[0, 10, 20]
+caught division by zero
+X-Y 003.1    7|
+root@liftcate:~# python -c "print(sum(range(101)))"
+5050
+root@liftcate:~# basic demo.bas
+SUM55
+LIFT8
+IN SUB
+root@liftcate:~# exit
+logout

@@ -107,7 +107,7 @@ struct Arith {
   bool eat(const char* t) {
     ws();
     int n = strlen(t);
-    if (e.substring(i, i + n) == t) { i += n; return true; }
+    if (!strncmp(e.c_str() + i, t, n)) { i += n; return true; }
     return false;
   }
   long atom() {
@@ -165,6 +165,8 @@ struct Arith {
   long andd() { long v = cmp(); while (eat("&&")) { long r = cmp(); v = v && r; } return v; }
   long orr() { long v = andd(); while (eat("||")) { long r = andd(); v = v || r; } return v; }
 };
+
+long shellArith(ShellCtx& s, const String& e) { Arith a(s, e); return a.orr(); }
 
 // ---------------- expansion ----------------
 static int matchParen(const String& w, int open) {  // index of the ')' matching w[open]=='('

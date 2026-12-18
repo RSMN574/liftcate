@@ -165,7 +165,8 @@ static DictObj* newDict(Value& out) { DictObj* d = new DictObj(); out = mkObj(T_
   X(F_bval, "_b.val") X(F_basc, "_b.asc") X(F_bleft, "_b.left") X(F_bright, "_b.right") X(F_bmid, "_b.mid") \
   X(F_binstr, "_b.instr") X(F_bstrs, "_b.strs") X(F_bsgn, "_b.sgn") X(F_brnd, "_b.rnd") X(F_btimer, "_b.timer") \
   X(F_btm, "_b.tm") X(F_bidiv, "_b.idiv") X(F_bmod, "_b.mod") X(F_bpw, "_b.pw") X(F_bsplit, "_b.split") \
-  X(F_brd, "_b.rd") X(F_brestore, "_b.restore") X(F_bpop, "_b.pop") X(F_bix, "_b.ix") X(F_bbye, "_b.bye") X(F_bchr, "_b.chr") X(F_bseed, "_b.seed") X(F_bcls, "_b.cls")
+  X(F_brd, "_b.rd") X(F_brestore, "_b.restore") X(F_bpop, "_b.pop") X(F_bix, "_b.ix") X(F_bbye, "_b.bye") X(F_bchr, "_b.chr") X(F_bseed, "_b.seed") X(F_bcls, "_b.cls") \
+  X(F_shx, "_sh.x") X(F_shc, "_sh.c") X(F_shw, "_sh.w") X(F_shv, "_sh.v") X(F_shend, "_sh.end") X(F_sha, "_sh.a") X(F_sht, "_sh.t") X(F_shy, "_sh.y")
 
 #define LPY_CONSTS(X) \
   X(C_pi, "math.pi") X(C_e, "math.e") X(C_argv, "sys.argv") X(C_platform, "sys.platform") \
@@ -183,7 +184,7 @@ static DictObj* newDict(Value& out) { DictObj* d = new DictObj(); out = mkObj(T_
   X(MD_os, "os") X(MD_sys, "sys") X(MD_gpio, "gpio") X(MD_path, "os.path") X(MD_json, "json") \
   X(MD_re, "re") X(MD_coll, "collections") X(MD_string, "string") X(MD_b64, "base64") \
   X(MD_requests, "requests") X(MD_gc, "gc") X(MD_mqtt, "mqtt") \
-  X(MD_asyncio, "asyncio") X(MD_struct, "struct") X(MD_shelve, "shelve") X(MD_bas, "_b")
+  X(MD_asyncio, "asyncio") X(MD_struct, "struct") X(MD_shelve, "shelve") X(MD_bas, "_b") X(MD_sh, "_sh")
 
 #define LPY_METHODS(X) \
   X(M_append, "append") X(M_pop, "pop") X(M_insert, "insert") X(M_remove, "remove") \
@@ -335,6 +336,7 @@ struct LpyVM {
   std::vector<Value> consts;
   std::vector<String> names;
   std::vector<int8_t> mcache;
+  std::vector<uint32_t> acache;  // module attribute per name: (module+1) << 17 | kind << 15 | index
   std::vector<FuncInfo> funcs;
   std::vector<Value> globals;
   std::vector<Value> stack;
@@ -4198,6 +4200,30 @@ static void callBuiltin(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Va
     case F_bseed: randomSeed(n ? (uint32_t)asI(a[0]) : micros()); return;
     case F_bcls: if (!n) vm.out->print(F("\x1b[2J\x1b[H")); vm.bcol = 0; return;
     case F_bbye: vm.bquit = true; vm.exitReq = true; vm.signal = true; return;
+    // shell scripts compiled to bytecode (lc_job.cpp)
+    case F_shx: case F_shc: {
+      NEED(1);
+      bool cont = shbcExec(asI(a[0]), id == F_shc);
+      r = mkBool(shbcRc() == 0);
+      int code;
+      if (shbcQuit(code)) { vm.exitReq = true; vm.exitCode = code; vm.signal = true; return; }
+      if (!cont) { vm.yieldReq = true; vm.sleepMs = 0; vm.signal = true; }
+      return;
+    }
+    case F_sha: NEED(2); shbcAssign(toStr(a[0]), toStr(a[1])); return;
+    case F_sht: NEED(4); if (!shbcTest(toStr(a[1]), toStr(a[2]), toStr(a[3]))) shbcExec(asI(a[0]), true); r = mkBool(shbcRc() == 0); return;
+    case F_shy: shbcOk(); r = mkBool(true); return;
+    case F_shw: {
+      NEED(1);
+      std::vector<String> w;
+      shbcWords(asI(a[0]), w);
+      std::vector<Value> items;
+      for (auto& x : w) items.push_back(mkStr(x));
+      r = listFrom(std::move(items));
+      return;
+    }
+    case F_shv: NEED(2); shbcSet(toStr(a[0]), toStr(a[1])); return;
+    case F_shend: vm.exitReq = true; vm.exitCode = shbcRc(); vm.signal = true; return;
     case F_gflashid:
 #ifndef HOST_MOCK
       r = mkInt((int32_t)ESP.getFlashChipId());
@@ -5094,13 +5120,23 @@ static bool moduleAttr(LpyVM& vm, int mod, uint16_t nm, Value& r) {
     lfail(vm, F("AttributeError"), String(F("module '")) + vm.names[mod - 1000] + F("' has no attribute '") + vm.names[nm] + "'");
     return false;
   }
+  if (nm >= vm.acache.size()) vm.acache.resize(nm + 1, 0);
+  uint32_t& ac = vm.acache[nm];
+  if (ac && (int)(ac >> 17) == mod + 1) {  // looked up before (time.sleep in a loop...)
+    int kind = (ac >> 15) & 3, idx = ac & 0x7fff;
+    if (kind == 0) r = mkTag(T_MODULE, idx);
+    else if (kind == 1) r = mkTag(T_BUILTIN, idx);
+    else r = moduleConst(vm, idx);
+    return true;
+  }
   String key = tblName(T_MODS, mod) + '.' + vm.names[nm];
+  uint32_t tag = (uint32_t)(mod + 1) << 17;
   int sub = tblFind(T_MODS, key.c_str());
-  if (sub >= 0) { r = mkTag(T_MODULE, sub); return true; }
+  if (sub >= 0) { ac = tag | sub; r = mkTag(T_MODULE, sub); return true; }
   int f = tblFind(T_FUNCS, key.c_str());
-  if (f >= 0) { r = mkTag(T_BUILTIN, f); return true; }
+  if (f >= 0) { ac = tag | 1 << 15 | f; r = mkTag(T_BUILTIN, f); return true; }
   int c = tblFind(T_CONSTS, key.c_str());
-  if (c >= 0) { r = moduleConst(vm, c); return true; }
+  if (c >= 0) { ac = tag | 2 << 15 | c; r = moduleConst(vm, c); return true; }
   lfail(vm, F("AttributeError"), String(F("module '")) + tblName(T_MODS, mod) + F("' has no attribute '") + vm.names[nm] + "'");
   return false;
 }

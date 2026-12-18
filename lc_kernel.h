@@ -5,8 +5,8 @@
 #include "lc_config.h"
 
 #define LC_NAME      "liftcate"
-#define LC_VERSION "0.9.1"
-#define LC_CODENAME "meadow"
+#define LC_VERSION "0.10.0"
+#define LC_CODENAME "harvest"
 
 // ---- kernel log (dmesg) ----
 void klog(const String& msg);
@@ -86,6 +86,8 @@ bool serviceRunning(const String& name);
 void jobStep(Proc& p);                  // lc_job.cpp
 void jobDestroy(Job* j);                // lc_job.cpp
 void shellOnProcExit(Proc& p);          // lc_shell.cpp (prompt after fg job)
+void svcProcExit(int pid, int code);    // lc_svc.cpp (restart services)
+void cronProcExit(int pid, int code);   // lc_cron.cpp (log the exit code)
 void shellKillSession(int idx);         // lc_shell.cpp
 void netLoop();                         // lc_net.cpp
 void shellLoop();                       // lc_shell.cpp

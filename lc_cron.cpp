@@ -4,11 +4,14 @@
 //   */5  *    *   *     *        led blink 1
 //   0    7    *   *     1-5      echo good morning >> /tmp/log
 //   @reboot                      wifi status
+//   @hourly / @daily / @weekly / @monthly / @yearly / @midnight   cmd
 //   @every 30                    sh /bin/check     (liftcate extra: every N seconds)
+// Every run is written to /var/log/cron.log: the start, the command's output, its exit code.
 #include "lc_net.h"
 #include "lc_kernel.h"
 #include "lc_fs.h"
 #include "lc_job.h"
+#include "lc_svc.h"
 #include <time.h>
 
 static uint32_t lastSec = 0;
@@ -36,12 +39,45 @@ static bool fieldMatch(const String& f, int v) {
   return false;
 }
 
-static void runCmd(const String& cmd) {
+static const char CRON_LOG[] PROGMEM = "/var/log/cron.log";
+static int16_t cronPids[8];
+
+static void runCmd(String cmd) {
+  cmd.trim();
   ShellCtx ctx;
   ctx.user = "root";
   ctx.cwd = "/root";
   Proc* p = jobSpawn(cmd, cmd, nullptr, ctx, 1, -1, false);
-  if (!p) klog(String(F("crond: no free process slot for: ")) + cmd);
+  if (!p) {
+    klog(String(F("crond: no free process slot for: ")) + cmd);
+    logAppend(FPSTR(CRON_LOG), String(F("-- ")) + logStamp() + F(" FAILED to start (no free process slot): ") + cmd + '\n');
+    return;
+  }
+  if (p->job) p->job->jout.logFile = FPSTR(CRON_LOG);
+  logAppend(FPSTR(CRON_LOG), String(F("-- ")) + logStamp() + F(" [") + p->pid + F("] ") + cmd + '\n');
+  for (auto& c : cronPids) if (!c) { c = p->pid; break; }
+}
+
+void cronProcExit(int pid, int code) {
+  for (auto& c : cronPids)
+    if (c == pid) {
+      c = 0;
+      logAppend(FPSTR(CRON_LOG), String(F("-- ")) + logStamp() + F(" [") + pid + F("] exit ") + code + '\n');
+    }
+}
+
+// @hourly and friends as the 5 standard fields
+static String nickname(const String& l, String& cmd) {
+  static const char* const nk[][2] = {{"@yearly", "0 0 1 1 *"}, {"@annually", "0 0 1 1 *"}, {"@monthly", "0 0 1 * *"},
+                                      {"@weekly", "0 0 * * 0"}, {"@daily", "0 0 * * *"}, {"@midnight", "0 0 * * *"},
+                                      {"@hourly", "0 * * * *"}};
+  for (auto& n : nk)
+    if (l.startsWith(n[0]) && (l.length() == strlen(n[0]) || l[strlen(n[0])] == ' ')) {
+      cmd = l.substring(strlen(n[0]));
+      cmd.trim();
+      return n[1];
+    }
+  return String();
 }
 
 void cronStart() {
@@ -50,7 +86,9 @@ void cronStart() {
                 "# min hour day month weekday command   (see: crontab -e)\n"
                 "# */5 * * * * led blink 1\n"
                 "# @every 60 logger still alive\n"
-                "# @reboot echo booted >> /var/log/boot.log\n");
+                "# @hourly date\n"
+                "# @reboot echo booted\n"
+                "# output and exit codes: /var/log/cron.log\n");
   for (auto& e : everyLast) e = 0;
 }
 
@@ -88,6 +126,8 @@ void cronTick() {
       continue;
     }
     if (!newMinute) continue;
+    String nkCmd, nk = nickname(l, nkCmd);
+    if (nk.length()) l = nk + ' ' + nkCmd;
     String f[5];
     int pos = 0;
     for (int k = 0; k < 5; k++) {

@@ -1,0 +1,41 @@
+liftcate X.Y.Z liftcate pts/0
+
+liftcate login: root
+Password:
+
+  Welcome to liftcate!
+  Type 'help' to see available commands.
+
+root@liftcate:~# echo 'echo started; exit 3' > /root/fail.sh
+root@liftcate:~# printf 'exec = sh /root/fail.sh\nrestart = on-failure\ndelay = 1\n' > /etc/services/fail.conf
+root@liftcate:~# service fail start
+root@liftcate:~# service fail status
+fail is stopped (last exit code 3)
+  exec: sh /root/fail.sh
+  restart: on-failure  at boot: no
+  log: /var/log/fail.log
+root@liftcate:~# grep -v '^--' /var/log/fail.log
+started
+started
+started
+started
+started
+root@liftcate:~# grep -c 'exited with code 3' /var/log/fail.log
+5
+root@liftcate:~# service fail enable
+fail will start at boot
+root@liftcate:~# grep enabled /etc/services/fail.conf
+enabled = yes
+root@liftcate:~# echo 25 > /tmp/v
+root@liftcate:~# printf 'interval 1\nlet x = cat /tmp/v\nwhen x > 30 do echo hot\nwhen x <= 30 do echo cool\n' > /etc/rules.conf
+root@liftcate:~# echo 35 > /tmp/v
+root@liftcate:~# grep -v '^--' /var/log/rules.log
+cool
+hot
+root@liftcate:~# printf '@every 2 echo cron says hi\n' > /etc/crontab
+root@liftcate:~# grep -q 'cron says hi' /var/log/cron.log && echo cron ran
+cron ran
+root@liftcate:~# grep -q 'exit 0' /var/log/cron.log && echo exit code logged
+exit code logged
+root@liftcate:~# exit
+logout

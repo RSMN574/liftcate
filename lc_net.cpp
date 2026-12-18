@@ -4,6 +4,7 @@
 #include "lc_shell.h"
 #include "lc_auth.h"
 #include "lc_wifi.h"
+#include "lc_svc.h"
 #include <time.h>
 #if LC_WITH_MDNS
 #if defined(LC_RP2040)
@@ -198,6 +199,9 @@ Service services[] = {
   {"telnetd", telnetStart, telnetStop, telnetTick, 0},
   {"ntpd",    ntpStart,    nullptr,    nullptr,    0},
   {"crond",   cronStart,   nullptr,    cronTick,   0},
+#if LC_WITH_SVC
+  {"svcd",    svcStart,    svcStop,    svcTick,    0},
+#endif
 #if LC_WITH_MDNS
   {"mdnsd",   mdnsStart,   mdnsStop,   mdnsTick,   0},
 #endif
@@ -327,6 +331,9 @@ void netInit() {
   serviceAutostart("telnetd");
   serviceAutostart("ntpd");
   serviceAutostart("crond");
+#if LC_WITH_SVC
+  serviceAutostart("svcd");
+#endif
 #if LC_WITH_HTTPD
   serviceAutostart("httpd");
 #endif

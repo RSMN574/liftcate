@@ -443,15 +443,21 @@ while True:
 ### 語言
 
 - **型別：** `int`（32 位元）、`float`（32 位元）、`str`（UTF-8）、`list`、`tuple`、`dict`（保留加入順序）、`set`、`frozenset`、`bool`、`None`、`range`。字串可用 `.encode()`／`.decode()`（沒有獨立的 `bytes` 型別）。
-- **敘述：** `if/elif/else`、`while`、`for`（可加 `else`）、`break`、`continue`、`pass`、`def`、`return`、`class`、`try/except/else/finally`、`raise`、`with`、`assert`、`del`、`global`、`nonlocal`、`import`、`from x import y`、`async def`、`await`、`yield`、`yield from`、`lambda`。
-- **運算式：** `a if c else b`、連續比較（`1 < x < 5`）、`in`、`not in`、`is`、`is not`、`and`、`or`、`not`、`**`、`//`、`%`、位元運算、含間隔的切片（`s[::-1]`）、list/dict/set 推導式與產生器運算式、星號解包（`a, *rest = xs`）、`*args`、`**kwargs`、限關鍵字參數、預設值。
-- **字串：** f-string 與格式（`f"{x:03d}"`）、`%` 格式化、`.format()`、`\n \t \x41 \u00e9`、三引號、raw 字串。
-- **類別：** 繼承、`super()`、`@property`、`@staticmethod`、`@classmethod`、裝飾器、特殊方法（`__init__ __str__ __repr__ __eq__ __lt__ __add__ __len__ __getitem__ __setitem__ __iter__ __next__ __contains__ __call__ __bool__ __enter__ __exit__`…）、自訂例外。
-- **不支援：** `match`、海象運算子 `:=`、`exec`／`eval`、`async for`／`async with`、從內建型別多重繼承。遞迴深度上限 32。
+- **敘述：** `if/elif/else`、`while`、`for`（可加 `else`）、`break`、`continue`、`pass`、`def`、`return`、`class`、`try/except/else/finally`（`return`、`break`、`continue` 也會先執行 `finally`）、`raise`、`raise X from Y`、`with`（任何有 `__enter__`／`__exit__` 的物件；檔案會自動關閉）、`assert`、`del`、`global`、`nonlocal`、`import`、`from x import y`、`async def`、`await`、`yield`、`yield from`、`lambda`、`match`／`case`。
+- **match/case：** 常值、捕捉變數、`_`、點號值（`Color.RED`）、序列與 `*rest`、對應（`{"k": v, **rest}`）、類別樣式（`Point(x=0, y=y)`，位置參數依 `__match_args__` 或 dataclass 欄位）、`|`、`as`、`if` 守衛。
+- **運算式：** `a if c else b`、連續比較（`1 < x < 5`）、`in`、`not in`、`is`、`is not`、`and`、`or`、`not`、`**`、`//`、`%`、位元運算、含間隔的切片（`s[::-1]`）、list/dict/set 推導式與產生器運算式、星號解包（`a, *rest = xs`）、星號展開（`[*a, *b]`、`{**d1, **d2}`）、海象運算子（`while (n := f()) > 0`）、tuple 鍵（`d[x, y]`）、`*args`、`**kwargs`、限關鍵字參數、預設值。
+- **型別註解：** 參數、回傳值、變數的註解（`x: int = 0`、`def f(a: list[str]) -> dict[str, int]:`）都可以寫，執行時忽略；`typing`（`List`、`Optional`、`Any`…）和 `from __future__ import annotations` 可以匯入。
+- **字串：** f-string 與格式（`f"{x:03d}"`、`f"{n:,}"`、`f"{x:.2e}"`）、`!r`／`!s`、自我說明的 `f"{x=}"`、`%` 格式化、`.format()`、`\n \t \x41 \u00e9`、三引號、raw 字串。
+- **產生器：** 含 `yield` 的函式是惰性的：無限產生器、`next(g)`、`next(g, 預設值)`、`yield from`、產生器裡的 `return` 與 `try/finally`、用產生器寫 `__iter__`。`enumerate`、`zip`、`map`、`filter` 和 `itertools` 收到產生器時也保持惰性。
+- **類別：** 繼承、`super()`、`@property` 與 `.setter`、`@staticmethod`、`@classmethod`、裝飾器、特殊方法（`__init__ __str__ __repr__ __eq__ __lt__ __add__ __len__ __getitem__ __setitem__ __iter__ __next__ __contains__ __call__ __bool__ __enter__ __exit__`…）、類別本體內可讀類別屬性、`type(x).__name__`。
+- **例外：** 內建 `ValueError`、`KeyError`、`IndexError`、`TypeError`、`ZeroDivisionError`、`OSError`、`StopIteration` 等，含父類別關係（`except LookupError` 接得到 `KeyError`）、帶欄位的自訂例外、`e.args`、`str(e)`、`repr(e)`。
+- **dataclasses：** `@dataclass`（`field(default=…, default_factory=…)`、`__post_init__`、自動產生 `__init__`、`__repr__`、`__eq__`）和 `asdict`。
+- **enum：** `Enum`、`IntEnum`、`auto()`；`Color.RED.name`、`.value`、`Color(1)`、`Color["RED"]`、迭代與 `len(Color)`。
+- **不支援：** 獨立的 `bytes`／`bytearray` 型別、`exec`／`eval`、`async for`／`async with`、從內建型別多重繼承。浮點數是 32 位元（約 7 位有效數字）。遞迴深度上限：ESP8266 為 64，其他板子 160。
 
 ### 內建函式
 
-`print input len str int float bool list tuple dict set frozenset range abs min max sum round pow divmod sorted reversed enumerate zip map filter any all ord chr hex oct bin repr type isinstance hasattr getattr setattr delattr callable iter next id hash format open exit super object property staticmethod classmethod Exception`，另外有 `sleep(秒)`、`sleep_ms(毫秒)`、`ticks_ms()`。
+`print input len str int float bool list tuple dict set frozenset range abs min max sum round pow divmod sorted reversed enumerate zip map filter any all ord chr hex oct bin repr type isinstance hasattr getattr setattr delattr callable iter next id hash format open exit super object property staticmethod classmethod Exception`、`dict.fromkeys`、`str.casefold`，另外有 `sleep(秒)`、`sleep_ms(毫秒)`、`ticks_ms()`。
 
 `open(路徑, 模式)` 支援 `r`、`w`、`a`，以及 `read`、`readline`、`readlines`、`write`、`writelines`、逐行迭代和 `with`。
 
@@ -462,8 +468,8 @@ while True:
 | `time` | `sleep`、`sleep_ms`、`time`、`ticks_ms`、`ticks_diff`、`monotonic`、`localtime`、`mktime`、`strftime` |
 | `math` | `sqrt sin cos tan asin acos atan atan2 floor ceil trunc log log10 log2 exp fabs pow hypot degrees radians isnan isinf isclose gcd factorial fmod`、`pi e tau inf nan` |
 | `random` | `random randint randrange uniform choice choices shuffle sample gauss getrandbits seed` |
-| `os`、`os.path` | `system popen listdir getenv remove rename mkdir rmdir getcwd chdir stat uname`、`path.join exists isdir isfile basename dirname split splitext getsize` |
-| `sys` | `argv exit platform version version_info maxsize implementation` |
+| `os`、`os.path` | `system popen listdir getenv environ remove rename mkdir rmdir getcwd chdir stat uname`、`path.join exists isdir isfile basename dirname split splitext getsize` |
+| `sys` | `argv exit platform version version_info maxsize implementation stdout stderr`（`.write`、`.flush`） |
 | `json` | `dumps loads dump load` |
 | `re` | `match search fullmatch findall sub split compile escape`、旗標 `I M`；群組、具名群組、`\d \w \s \b`、`* + ? {m,n}` 與非貪婪、`(?:...)` |
 | `collections` | `Counter defaultdict OrderedDict deque namedtuple` |
@@ -477,7 +483,11 @@ while True:
 | `gc` | `mem_free collect` |
 | `gpio` | 見 [GPIO](#pythongpio) |
 | `machine`、`neopixel`、`dht`、`ds18x20` | 相容 MicroPython 的硬體類別，見 [GPIO](#python相容-micropython-的-machineneopixeldhtds18x20) |
-| `/lib` | `heapq`、`bisect`、`functools`（`reduce partial lru_cache`）、`itertools` |
+| `dataclasses` | `dataclass field asdict` |
+| `typing`、`__future__` | 讓有型別註解的程式能執行；名稱只是佔位 |
+| `/lib` | `heapq`、`bisect`、`functools`（`reduce partial lru_cache`）、`itertools`（`count cycle repeat chain accumulate islice takewhile dropwhile filterfalse starmap compress pairwise product permutations combinations zip_longest groupby`，全部惰性）、`enum`、`abc`（`ABC abstractmethod`）、`io`（`StringIO BytesIO`）、`datetime`（`datetime date timedelta`） |
+
+2M 和 1M 版本為了省 flash 不內建 `/lib/enum.py`、`abc.py`、`io.py`、`datetime.py`：用 `apt install pystd` 安裝。
 
 ---
 

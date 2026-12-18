@@ -52,7 +52,7 @@
 | 🏠 **MQTT** | `mqtt pub` / `mqtt sub` from the shell and a Python `mqtt` module, for Home Assistant, Node-RED or any broker |
 | 👥 **Multi-user** | `/etc/passwd` with hashed passwords, `useradd`, `su`, `passwd`, file permissions with `chmod` / `chown` / groups, checked in the shell, SSH, FTP, web and Python |
 | 📁 **Filesystem** | LittleFS root with `/etc /bin /root /home /tmp /var` plus `/proc` (`cpuinfo`, `meminfo`, `loadavg`, `<pid>/status`) |
-| 🪶 **Small** | builds for 1, 2, 4 and 16 MB flash; the full build is about 960 KB and the lite build (about 860 KB) fits 1 MB boards such as the ESP-01 |
+| 🪶 **Small** | builds for 1, 2, 4 and 16 MB flash; the full build is about 1 MB and the lite build (about 930 KB) fits 1 MB boards such as the ESP-01 |
 
 ## 📸 Screenshots
 
@@ -100,21 +100,21 @@ Download from the [latest release](https://github.com/RSMN574/liftcate/releases/
 
 | Flash | Boards | File | Filesystem | What's in it |
 |---|---|---|---|---|
-| **4 MB** | NodeMCU, Wemos D1 mini, most ESP-12E/F | `liftcate-0.10.0-nodemcu-4M.bin` | 2 MB | everything |
-| **16 MB** | Wemos D1 mini Pro | `liftcate-0.10.0-d1minipro-16M.bin` | 14 MB | everything |
-| **2 MB** | ESP-WROOM-02, some ESP-12 modules | `liftcate-0.10.0-generic-2M.bin` | 256 KB | everything except VNC, FTP, SSH, SPI, git lite, your own services and rules (`svcd`), mDNS (`.local` names) and Arduino IDE network upload, so `ota github` updates still fit (DOUT flash mode) |
-| **1 MB** | ESP-01 / ESP-01S, Sonoff and other 1 MB modules | `liftcate-0.10.0-lite-1M.bin` | 64 KB | no HTTPS / `ai` / mDNS, no OTA (DOUT flash mode) |
+| **4 MB** | NodeMCU, Wemos D1 mini, most ESP-12E/F | `liftcate-0.11.0-nodemcu-4M.bin` | 2 MB | everything |
+| **16 MB** | Wemos D1 mini Pro | `liftcate-0.11.0-d1minipro-16M.bin` | 14 MB | everything |
+| **2 MB** | ESP-WROOM-02, some ESP-12 modules | `liftcate-0.11.0-generic-2M.bin` | 256 KB | everything except VNC, FTP, SSH, SPI, git lite, your own services and rules (`svcd`), mDNS (`.local` names), Arduino IDE network upload and the built-in `enum` / `abc` / `io` / `datetime` modules (`apt install pystd`), so `ota github` updates still fit (DOUT flash mode) |
+| **1 MB** | ESP-01 / ESP-01S, Sonoff and other 1 MB modules | `liftcate-0.11.0-lite-1M.bin` | 64 KB | no HTTPS / `ai` / mDNS, no OTA, `enum` / `abc` / `io` / `datetime` via `apt install pystd` (DOUT flash mode) |
 
 **Other boards** (new in 0.9.0, tested in the build only so far: please report how it runs):
 
 | Board | File to flash | How | Filesystem | What's missing |
 |---|---|---|---|---|
-| **ESP32** (DevKit, WROOM/WROVER, 4 MB+) | `liftcate-0.10.0-esp32.bin` | `esptool write_flash 0x0` | 128 KB | |
-| **ESP32-S2** (4 MB+) | `liftcate-0.10.0-esp32s2.bin` | `esptool write_flash 0x0` | 128 KB | |
-| **ESP32-S3** (4 MB+) | `liftcate-0.10.0-esp32s3.bin` | `esptool write_flash 0x0` | 128 KB | |
-| **ESP32-C3** (4 MB+) | `liftcate-0.10.0-esp32c3.bin` | `esptool write_flash 0x0` | 128 KB | FTP (use scp / sftp), mDNS, Arduino IDE network upload, git (since 0.10.0) |
-| **Raspberry Pi Pico W** | `liftcate-0.10.0-picow.uf2` | hold BOOTSEL, plug in, copy the file to the RPI-RP2 drive | 1 MB | |
-| **Raspberry Pi Pico 2 W** | `liftcate-0.10.0-pico2w.uf2` | same as Pico W | 2 MB | |
+| **ESP32** (DevKit, WROOM/WROVER, 4 MB+) | `liftcate-0.11.0-esp32.bin` | `esptool write_flash 0x0` | 128 KB | |
+| **ESP32-S2** (4 MB+) | `liftcate-0.11.0-esp32s2.bin` | `esptool write_flash 0x0` | 128 KB | |
+| **ESP32-S3** (4 MB+) | `liftcate-0.11.0-esp32s3.bin` | `esptool write_flash 0x0` | 128 KB | |
+| **ESP32-C3** (4 MB+) | `liftcate-0.11.0-esp32c3.bin` | `esptool write_flash 0x0` | 128 KB | |
+| **Raspberry Pi Pico W** | `liftcate-0.11.0-picow.uf2` | hold BOOTSEL, plug in, copy the file to the RPI-RP2 drive | 1 MB | |
+| **Raspberry Pi Pico 2 W** | `liftcate-0.11.0-pico2w.uf2` | same as Pico W | 2 MB | |
 
 The `-ota.bin` files next to them are for `ota github` and the `/update` page; you don't flash those by hand. On the ESP32 boards the serial console is UART0 (the USB-to-serial chip on most dev boards). On the ESP32 boards SSH uses the chip's own mbedTLS (with hardware AES and SHA) instead of BearSSL. Pin numbers are the chip's GPIO numbers (`gpio write 2 1`, or `GP2` / `IO2`); the ESP8266 `D1`-style names only exist on the ESP8266.
 
@@ -126,7 +126,7 @@ Not sure how much flash your board has? Run `python -m esptool --port COM3 flash
 
 ```bash
 pip install esptool
-python -m esptool --port COM3 write_flash 0x0 liftcate-0.10.0-nodemcu-4M.bin
+python -m esptool --port COM3 write_flash 0x0 liftcate-0.11.0-nodemcu-4M.bin
 ```
 
 Replace `COM3` with your serial port (`/dev/ttyUSB0` on Linux, `/dev/cu.usbserial-*` on macOS). If no port shows up, install the CH340 or CP2102 driver.
@@ -158,7 +158,7 @@ arduino-cli compile -b esp8266:esp8266:nodemcuv2:eesz=4M2M,ip=lm2n --output-dir 
 arduino-cli compile -b esp32:esp32:esp32:PartitionScheme=min_spiffs --output-dir build .
 ```
 
-For the ESP32-C3 add `--build-property "compiler.cpp.extra_flags=-DLC_WITH_FTPD=0 -DLC_WITH_OTA=0 -DLC_WITH_MDNS=0 -DLC_WITH_GIT=0"` so it fits.
+The `build_opt.h` file in the sketch folder turns C++ exceptions off on the ESP32 chips, which keeps every image about 200 KB smaller (keep it when you copy the sources).
 
 **Pico W / Pico 2 W:** install **Raspberry Pi Pico/RP2040/RP2350 6.5.0** from `https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json`, Flash Size **2MB (Sketch: 1MB, FS: 1MB)** for the Pico W:
 
@@ -204,9 +204,10 @@ Run `python file.py`, `python -c '...'`, or put a `#!/bin/python` script in `/bi
 - **Modules:** `json`, `re` (match, search, findall, sub, split, groups, flags), `collections` (`Counter`, `defaultdict`, `namedtuple`, `deque`), `math`, `random` (incl. `choices`, `gauss`), `string`, `time`, `os` and `os.path`, `sys`, `base64` / `binascii` (`hexlify`), `struct` (`pack`, `unpack`, `calcsize`), `gc`, `requests` (`get`, `post`, `.json()`), `gpio` (`mode`, `write`, `read`, `toggle`, `adc`, `pwm`, `tone`, `servo`, `i2c_scan`, `i2c_read`, `i2c_write`, `led`)
 - **`asyncio`:** `async def` / `await`, `asyncio.run`, `sleep`, `create_task`, `gather`, `wait_for`, `Event`, `Queue`, task `cancel()`. Tasks are green threads inside one Python job, so the shell keeps running too.
 - **`shelve`:** a dict that lives in a file on flash, for data bigger than RAM (`db = shelve.open('/root/data.db')`). Only a small index (8 bytes per key) stays in memory.
-- **Pure-Python modules in `/lib`:** `heapq`, `bisect`, `functools` (`lru_cache`, `reduce`, `partial`), `itertools`
+- **Pure-Python modules in `/lib`:** `heapq`, `bisect`, `functools` (`lru_cache`, `reduce`, `partial`), `itertools`, `enum`, `abc`, `io`, `datetime`
 - **Your own modules:** put `mylib.py` in `/lib` and `import mylib`
-- **Not supported:** `async for` / `async with`, `match`, multiple inheritance from built-in types, most of the standard library beyond the modules above. Recursion is limited to 32 levels.
+- **Standard Python 3 forms (0.11.0):** `match` / `case`, the walrus operator `:=`, type hints, `@dataclass`, `Enum`, `raise … from`, `try/finally` around `return` / `break`, f-string `!r` and `{x=}`, lazy generators and `itertools`, `[*a, *b]` / `{**d}`, `abc`, `io.StringIO`, `datetime` (on 2 MB / 1 MB boards: `apt install pystd`)
+- **Not supported:** `bytes` / `bytearray` as separate types, `exec` / `eval`, `async for` / `async with`, multiple inheritance from built-in types, most of the standard library beyond the modules above. Recursion is limited to 64 levels on the ESP8266 and 160 elsewhere.
 
 > **Why not swap?** The ESP8266 has no MMU, so it cannot page memory out to flash the way Linux does. `shelve` is the honest alternative: keep large data on flash and only the index in RAM.
 
@@ -438,6 +439,7 @@ Turn features off in `lc_config.h` to save flash:
 | `LC_WITH_SPI` | `spi` and `gpio.spi` | ~4 KB |
 | `LC_WITH_GIT` | git lite | ~8 KB |
 | `LC_WITH_SVC` | `svcd`: your services in `/etc/services/` and `/etc/rules.conf` | ~8 KB |
+| `LC_WITH_PYLIB` | built-in `/lib/enum.py`, `abc.py`, `io.py`, `datetime.py` (`apt install pystd` without it) | ~6 KB |
 
 `LC_WITH_MDNS` and `LC_WITH_OTA` only save flash when both are off (Arduino OTA uses mDNS).
 
@@ -496,6 +498,7 @@ Ideas and pull requests are welcome. Please open an [issue](https://github.com/R
 
 ## Versions
 
+- **0.11.0 "fern"**: much more standard Python 3: `match` / `case`, `:=`, type hints, `@dataclass`, `Enum`, `try/finally` on `return` / `break`, `raise … from`, built-in exception classes, lazy generators and `itertools`, f-string `!r` / `{x=}`, `abc`, `io`, `datetime`; web pages stored gzipped; ESP32 images about 200 KB smaller (C++ exceptions off), so the ESP32-C3 has FTP, mDNS, Arduino IDE upload and git again; the 2 MB and 1 MB builds get the new `/lib` modules from `apt install pystd`
 - **0.10.0 "harvest"**: shell scripts with `if` / `while` / `for` run on the same bytecode VM as Python and BASIC (counting loops about 4x faster in the emulator; `LSH_BYTECODE=0` uses the old interpreter); module calls in Python and BASIC are cached (a BASIC benchmark went from 87 ms to 6 ms in the emulator); your own services in `/etc/services/*.conf` that start at boot and restart when they exit; automation rules in `/etc/rules.conf`; cron `@hourly` / `@daily` / `@weekly` / `@monthly` / `@yearly` and `/var/log/cron.log`; regression tests run in GitHub CI on the emulated board
 - **0.9.1**: SSH, scp and sftp on the ESP32, S2, S3 and C3 (crypto on mbedTLS); VNC back on the ESP32-C3, which drops FTP instead
 - **0.9.0 "meadow"**: runs on the ESP32, ESP32-S2, ESP32-S3, ESP32-C3, Raspberry Pi Pico W and Pico 2 W as well as the ESP8266 (a small hardware layer in `lc_port` / `lc_hwport`); `uname`, `lscpu`, `/proc/cpuinfo` and Python `sys.platform` report the real chip; `ota github` picks the firmware for the board; CI builds all ten firmwares

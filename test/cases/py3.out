@@ -1,0 +1,81 @@
+liftcate X.Y.Z liftcate pts/0
+
+liftcate login: root
+Password:
+
+  Welcome to liftcate!
+  Type 'help' to see available commands.
+
+root@liftcate:~# python py3.py
+finally ran
+42
+body 0
+fin 0
+fin 1
+body 2
+fin 2
+fin 3
+done
+cleanup
+caught bad
+enter a
+inside a
+exit a None None
+enter b
+exit b KeyError k
+after suppressed
+enter c
+exit c ValueError v
+propagated v
+enter d
+exit d None None
+5
+hi
+'lpy' lpy 3.14 name='lpy' n=3.1 {x}
+Point(x=1, y=0, tags=[], label=None) True False
+['a'] []
+P3(x=1, y=2, tags=[], label=None, z=9) 10
+5
+root@liftcate:~# python gen.py
+0 2 4
+[0, 3, 6, 9]
+[0, 1, 2, 3, 4, 5] 15
+v 1
+v 2
+gen finally
+b 1
+caught in gen
+[10, 20] [10, 30] 50
+0 [('a', 0), ('b', 1)] {0: 0, 1: 5}
+[1, 2] [] generator
+1 end
+stop
+fib10 55
+root@liftcate:~# python match.py
+origin
+on y at 5
+on x at 3
+somewhere
+not a point
+'go north' go north
+'go west' go..west
+'take a b' take a,b
+'take' ?
+'exit' bye
+'x y z' x..z
+'' empty
+led on pin 2
+minus one
+3
+root@liftcate:~# python mods.py
+Color.RED <Color.GREEN: 2> 3 Color.GREEN RED [<Color.RED: 1>, <Color.GREEN: 2>, <Color.BLUE: 3>] 3 True True True
+green
+9 True
+line1 line2 'line1\nline2\n'
+to stdout
+root True
+[10, 15, 20] [1, 2] ['a', 'a'] ['a', 'b', 1] [('a', ['a', 'a']), ('b', ['b']), ('c', ['c'])] [(1, 2), (2, 3)]
+<time> 2026-12-18T18:30:05 4 2026/12/18 18:30 <time> 6 days, 5:29:55
+2026-01-01 datetime 1,234,567 1,234.5 1.234560e+04 1.23e-03 ß
+root@liftcate:~# exit
+logout

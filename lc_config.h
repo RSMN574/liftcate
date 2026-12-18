@@ -48,6 +48,9 @@
 #ifndef LC_WITH_SVC
 #define LC_WITH_SVC   1   // svcd: your services (/etc/services/*.conf) and rules (/etc/rules.conf) (~ +8 KB)
 #endif
+#ifndef LC_WITH_PYLIB
+#define LC_WITH_PYLIB 1   // /lib/enum.py, abc.py, io.py, datetime.py (~ +6 KB)
+#endif
 #ifndef LC_WITH_WGET
 #define LC_WITH_WGET  1   // wget / curl over http       (~ +20 KB)
 #endif

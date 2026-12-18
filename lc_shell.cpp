@@ -33,6 +33,12 @@ void envSet(const String& k, const String& v) {
   for (int i = 0; i < ENV_MAX; i++) if (envK[i] == k) { envV[i] = v; return; }
   for (int i = 0; i < ENV_MAX; i++) if (!envK[i].length()) { envK[i] = k; envV[i] = v; return; }
 }
+bool envAt(int i, String& k, String& v) {
+  if (i >= ENV_MAX) return false;
+  k = envK[i];
+  v = envV[i];
+  return true;
+}
 void envUnset(const String& k) {
   for (int i = 0; i < ENV_MAX; i++) if (envK[i] == k) { envK[i] = String(); envV[i] = String(); }
 }

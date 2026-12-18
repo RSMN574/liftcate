@@ -191,18 +191,34 @@ def lru_cache(maxsize=128):
 
 cache = lru_cache
 )PY"), force);
-  ensureFile("/lib/itertools.py", F(R"PY(# itertools for finite inputs (lpy builds the results as lists)
+  ensureFile("/lib/itertools.py", F(R"PY(# itertools: generators, so count() and cycle() may run forever
+def count(start=0, step=1):
+    n = start
+    while True:
+        yield n
+        n += step
+
+def cycle(items):
+    saved = list(items)
+    while saved:
+        for x in saved:
+            yield x
+
+def repeat(x, times=None):
+    if times is None:
+        while True:
+            yield x
+    for i in range(times):
+        yield x
+
 def chain(*its):
-    out = []
     for it in its:
-        out.extend(it)
-    return out
+        yield from it
 
 def accumulate(items, func=None, initial=None):
-    out = []
     acc = initial
     if initial is not None:
-        out.append(initial)
+        yield initial
     for x in items:
         if acc is None:
             acc = x
@@ -210,11 +226,62 @@ def accumulate(items, func=None, initial=None):
             acc = func(acc, x)
         else:
             acc = acc + x
-        out.append(acc)
-    return out
+        yield acc
 
-def product(*its, **kw):
-    pools = [list(p) for p in its] * kw.get("repeat", 1)
+def islice(items, *a):
+    start, stop, step = 0, None, 1
+    if len(a) == 1:
+        stop = a[0]
+    elif len(a) > 1:
+        start, stop = a[0] or 0, a[1]
+        if len(a) > 2 and a[2]:
+            step = a[2]
+    if stop is not None and stop <= start:
+        return
+    nxt = start
+    for i, x in enumerate(items):
+        if i == nxt:
+            yield x
+            nxt += step
+        if stop is not None and i + 1 >= stop:
+            return
+
+def takewhile(pred, items):
+    for x in items:
+        if not pred(x):
+            return
+        yield x
+
+def dropwhile(pred, items):
+    going = False
+    for x in items:
+        if going or not pred(x):
+            going = True
+            yield x
+
+def filterfalse(pred, items):
+    for x in items:
+        if not (pred(x) if pred else x):
+            yield x
+
+def starmap(f, items):
+    for a in items:
+        yield f(*a)
+
+def compress(items, sel):
+    for x, s in zip(items, sel):
+        if s:
+            yield x
+
+def pairwise(items):
+    first = True
+    for x in items:
+        if not first:
+            yield (prev, x)
+        prev, first = x, False
+
+def product(*its, repeat=1):
+    pools = [list(p) for p in its] * repeat
     res = [()]
     for p in pools:
         res = [r + (x,) for r in res for x in p]
@@ -243,32 +310,210 @@ def combinations(items, r):
             out.append((pool[i],) + c)
     return out
 
-def islice(items, *a):
-    s = slice(*a) if a else slice(None)
-    return list(items)[s]
-
-def repeat(x, n):
-    return [x] * n
-
-def zip_longest(*its, **kw):
-    fillvalue = kw.get("fillvalue")
+def zip_longest(*its, fillvalue=None):
     ls = [list(i) for i in its]
     n = max([len(l) for l in ls]) if ls else 0
-    return [tuple([l[i] if i < len(l) else fillvalue for l in ls]) for i in range(n)]
+    for i in range(n):
+        yield tuple([l[i] if i < len(l) else fillvalue for l in ls])
 
 def groupby(items, key=None):
-    out = []
+    group, k0, first = [], None, True
     for x in items:
         k = key(x) if key else x
-        if out and out[-1][0] == k:
-            out[-1][1].append(x)
-        else:
-            out.append((k, [x]))
-    return out
-
-def count_to(start, stop, step=1):
-    return list(range(start, stop, step))
+        if not first and k != k0:
+            yield (k0, group)
+            group = []
+        group.append(x)
+        k0, first = k, False
+    if not first:
+        yield (k0, group)
 )PY"), force);
+#if LC_WITH_PYLIB
+  ensureFile("/lib/enum.py", F(R"PY(# enum: class Color(Enum): RED = 1 ... (lpy turns the attributes into members)
+class Enum:
+    pass
+
+class IntEnum(Enum):
+    pass
+
+class Flag(Enum):
+    pass
+
+class auto:
+    pass
+
+def unique(cls):
+    return cls
+)PY"), force);
+  ensureFile("/lib/abc.py", F(R"PY(# abc: abstract base classes (not enforced by lpy)
+class ABC:
+    pass
+
+ABCMeta = ABC
+
+def abstractmethod(f):
+    return f
+)PY"), force);
+  ensureFile("/lib/io.py", F(R"PY(# io: in-memory text files
+class StringIO:
+    def __init__(self, initial=""):
+        self._s = initial
+        self._p = 0
+    def write(self, s):
+        s = str(s)
+        self._s = self._s[:self._p] + s + self._s[self._p + len(s):]
+        self._p += len(s)
+        return len(s)
+    def read(self, n=-1):
+        end = len(self._s) if n < 0 else min(len(self._s), self._p + n)
+        r = self._s[self._p:end]
+        self._p = end
+        return r
+    def readline(self):
+        i = self._s.find("\n", self._p)
+        end = len(self._s) if i < 0 else i + 1
+        r = self._s[self._p:end]
+        self._p = end
+        return r
+    def readlines(self):
+        out = []
+        while True:
+            l = self.readline()
+            if not l:
+                return out
+            out.append(l)
+    def __iter__(self):
+        while True:
+            l = self.readline()
+            if not l:
+                return
+            yield l
+    def getvalue(self):
+        return self._s
+    def seek(self, p, whence=0):
+        self._p = p if whence == 0 else self._p + p if whence == 1 else len(self._s) + p
+        return self._p
+    def tell(self):
+        return self._p
+    def truncate(self, n=None):
+        self._s = self._s[:self._p if n is None else n]
+    def close(self):
+        pass
+    def __enter__(self):
+        return self
+    def __exit__(self, *a):
+        return False
+
+BytesIO = StringIO
+)PY"), force);
+  ensureFile("/lib/datetime.py", F(R"PY(# datetime: date, time of day and timedelta on top of the time module (whole seconds)
+import time
+
+class timedelta:
+    def __init__(self, days=0, seconds=0, minutes=0, hours=0, weeks=0, milliseconds=0):
+        self._s = int((((weeks * 7 + days) * 24 + hours) * 60 + minutes) * 60 + seconds + milliseconds // 1000)
+    @property
+    def days(self):
+        return self._s // 86400
+    @property
+    def seconds(self):
+        return self._s % 86400
+    def total_seconds(self):
+        return self._s
+    def __add__(self, o):
+        if isinstance(o, timedelta):
+            return timedelta(seconds=self._s + o._s)
+        return o + self
+    def __sub__(self, o):
+        return timedelta(seconds=self._s - o._s)
+    def __neg__(self):
+        return timedelta(seconds=-self._s)
+    def __mul__(self, k):
+        return timedelta(seconds=self._s * k)
+    def __eq__(self, o):
+        return isinstance(o, timedelta) and self._s == o._s
+    def __lt__(self, o):
+        return self._s < o._s
+    def __le__(self, o):
+        return self._s <= o._s
+    def __str__(self):
+        d, r = self.days, self.seconds
+        t = "%d:%02d:%02d" % (r // 3600, r // 60 % 60, r % 60)
+        return t if not d else "%d day%s, %s" % (d, "" if abs(d) == 1 else "s", t)
+    def __repr__(self):
+        return "datetime.timedelta(seconds=%d)" % self._s
+
+class datetime:
+    def __init__(self, year, month=1, day=1, hour=0, minute=0, second=0, microsecond=0):
+        self.year, self.month, self.day = year, month, day
+        self.hour, self.minute, self.second, self.microsecond = hour, minute, second, 0
+    @classmethod
+    def fromtimestamp(cls, t):
+        lt = time.localtime(int(t))
+        return cls(lt[0], lt[1], lt[2], lt[3], lt[4], lt[5])
+    @classmethod
+    def now(cls):
+        return cls.fromtimestamp(time.time())
+    @classmethod
+    def today(cls):
+        return cls.now()
+    @classmethod
+    def fromisoformat(cls, s):
+        d = [int(x) for x in s[:10].split("-")]
+        t = [int(x) for x in s[11:19].split(":")] if len(s) >= 19 else [0, 0, 0]
+        return cls(d[0], d[1], d[2], t[0], t[1], t[2])
+    def _tuple(self):
+        return (self.year, self.month, self.day, self.hour, self.minute, self.second, self.weekday())
+    def timestamp(self):
+        return time.mktime((self.year, self.month, self.day, self.hour, self.minute, self.second, 0, 0))
+    def weekday(self):
+        y, m = (self.year - 1, self.month + 12) if self.month < 3 else (self.year, self.month)
+        return (self.day + (13 * (m + 1)) // 5 + y + y // 4 - y // 100 + y // 400 + 5) % 7
+    def isoweekday(self):
+        return self.weekday() + 1
+    def date(self):
+        return date(self.year, self.month, self.day)
+    def replace(self, **kw):
+        d = type(self).fromtimestamp(self.timestamp())
+        for k in kw:
+            setattr(d, k, kw[k])
+        return d
+    def strftime(self, fmt):
+        return time.strftime(fmt, self._tuple())
+    def isoformat(self, sep="T"):
+        return "%04d-%02d-%02d%s%02d:%02d:%02d" % (self.year, self.month, self.day, sep, self.hour, self.minute, self.second)
+    def __str__(self):
+        return self.isoformat(" ")
+    def __repr__(self):
+        return "datetime.datetime(%d, %d, %d, %d, %d, %d)" % (self.year, self.month, self.day, self.hour, self.minute, self.second)
+    def __add__(self, td):
+        return type(self).fromtimestamp(self.timestamp() + td._s)
+    def __sub__(self, o):
+        if isinstance(o, timedelta):
+            return type(self).fromtimestamp(self.timestamp() - o._s)
+        return timedelta(seconds=self.timestamp() - o.timestamp())
+    def __eq__(self, o):
+        return self.timestamp() == o.timestamp()
+    def __lt__(self, o):
+        return self.timestamp() < o.timestamp()
+    def __le__(self, o):
+        return self.timestamp() <= o.timestamp()
+
+class date(datetime):
+    def __init__(self, year, month=1, day=1):
+        super().__init__(year, month, day)
+    @classmethod
+    def fromtimestamp(cls, t):
+        lt = time.localtime(int(t))
+        return cls(lt[0], lt[1], lt[2])
+    def isoformat(self):
+        return "%04d-%02d-%02d" % (self.year, self.month, self.day)
+    def __str__(self):
+        return self.isoformat()
+    def __repr__(self):
+        return "datetime.date(%d, %d, %d)" % (self.year, self.month, self.day)
+)PY"), force);
+#endif
   ensureFile("/lib/machine.py", F(R"PY(# machine: MicroPython-style Pin, Signal, PWM, ADC, I2C, SPI, RTC and mem32 on top of gpio
 import gpio
 def _p(p):

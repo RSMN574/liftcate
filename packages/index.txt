@@ -3,6 +3,7 @@ cowsay|1.0|a talking cow: cowsay <text>|
 fortune|1.0|prints a random saying from /usr/share/fortune|
 greet|1.0|the classic greeting, as a Python command: greet [name]|
 jsonpp|1.0|pretty-print or query JSON: jsonpp file.json [key.path]|
+pystd|1.0|enum, abc, io and datetime for Python (built in on 4 MB+ boards)|
 pyutils|1.0|Python helpers in /lib/pyutils.py (load_json, save_json, human_size, table)|
 sysinfo|1.0|memory, flash and uptime summary in a table|pyutils
 todo|1.0|a to-do list: todo add <text> / todo done <n> / todo|pyutils

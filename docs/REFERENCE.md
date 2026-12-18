@@ -443,15 +443,21 @@ Differences from MicroPython: interrupts count edges in the background and the P
 ### Language
 
 - **Types:** `int` (32-bit), `float` (32-bit), `str` (UTF-8), `list`, `tuple`, `dict` (keeps insertion order), `set`, `frozenset`, `bool`, `None`, `range`. `str.encode()` / `.decode()` work on strings (there is no separate `bytes` type).
-- **Statements:** `if/elif/else`, `while`, `for` (with `else`), `break`, `continue`, `pass`, `def`, `return`, `class`, `try/except/else/finally`, `raise`, `with`, `assert`, `del`, `global`, `nonlocal`, `import`, `from x import y`, `async def`, `await`, `yield`, `yield from`, `lambda`.
-- **Expressions:** `a if c else b`, chained comparisons (`1 < x < 5`), `in`, `not in`, `is`, `is not`, `and`, `or`, `not`, `**`, `//`, `%`, bit operators, slices with steps (`s[::-1]`), list/dict/set comprehensions and generator expressions, starred unpacking (`a, *rest = xs`), `*args`, `**kwargs`, keyword-only arguments, default values.
-- **Strings:** f-strings with format specs (`f"{x:03d}"`), `%` formatting, `.format()`, `\n \t \x41 \u00e9`, triple quotes, raw strings.
-- **Classes:** inheritance, `super()`, `@property`, `@staticmethod`, `@classmethod`, decorators, dunder methods (`__init__ __str__ __repr__ __eq__ __lt__ __add__ __len__ __getitem__ __setitem__ __iter__ __next__ __contains__ __call__ __bool__ __enter__ __exit__`…), custom exceptions.
-- **Not supported:** `match`, the walrus operator `:=`, `exec` / `eval`, `async for` / `async with`, multiple inheritance from built-in types. Recursion depth is 32.
+- **Statements:** `if/elif/else`, `while`, `for` (with `else`), `break`, `continue`, `pass`, `def`, `return`, `class`, `try/except/else/finally` (`finally` also runs on `return`, `break` and `continue`), `raise`, `raise X from Y`, `with` (any object with `__enter__`/`__exit__`; files close themselves), `assert`, `del`, `global`, `nonlocal`, `import`, `from x import y`, `async def`, `await`, `yield`, `yield from`, `lambda`, `match`/`case`.
+- **match/case:** literals, captures, `_`, dotted values (`Color.RED`), sequences with `*rest`, mappings (`{"k": v, **rest}`), class patterns (`Point(x=0, y=y)`, positional through `__match_args__` or dataclass fields), `|` alternatives, `as`, and `if` guards.
+- **Expressions:** `a if c else b`, chained comparisons (`1 < x < 5`), `in`, `not in`, `is`, `is not`, `and`, `or`, `not`, `**`, `//`, `%`, bit operators, slices with steps (`s[::-1]`), list/dict/set comprehensions and generator expressions, starred unpacking (`a, *rest = xs`), star displays (`[*a, *b]`, `{**d1, **d2}`), the walrus operator (`while (n := f()) > 0`), tuple keys (`d[x, y]`), `*args`, `**kwargs`, keyword-only arguments, default values.
+- **Type hints:** annotations on arguments, return values and variables (`x: int = 0`, `def f(a: list[str]) -> dict[str, int]:`) are accepted and ignored; `typing` (`List`, `Optional`, `Any`…) and `from __future__ import annotations` import without error.
+- **Strings:** f-strings with format specs (`f"{x:03d}"`, `f"{n:,}"`, `f"{x:.2e}"`), `!r` / `!s`, self-documenting `f"{x=}"`, `%` formatting, `.format()`, `\n \t \x41 \u00e9`, triple quotes, raw strings.
+- **Generators:** functions with `yield` are lazy: infinite generators, `next(g)`, `next(g, default)`, `yield from`, `return` inside a generator, `try/finally` inside a generator, and `__iter__` written as a generator. `enumerate`, `zip`, `map`, `filter` and `itertools` stay lazy when given a generator.
+- **Classes:** inheritance, `super()`, `@property` with `.setter`, `@staticmethod`, `@classmethod`, decorators, dunder methods (`__init__ __str__ __repr__ __eq__ __lt__ __add__ __len__ __getitem__ __setitem__ __iter__ __next__ __contains__ __call__ __bool__ __enter__ __exit__`…), class attributes visible inside the class body, `type(x).__name__`.
+- **Exceptions:** built-in classes such as `ValueError`, `KeyError`, `IndexError`, `TypeError`, `ZeroDivisionError`, `OSError`, `StopIteration` with their parents (`except LookupError` catches `KeyError`), custom exceptions with extra fields, `e.args`, `str(e)`, `repr(e)`.
+- **dataclasses:** `@dataclass` (with `field(default=…, default_factory=…)`, `__post_init__`, generated `__init__`, `__repr__`, `__eq__`) and `asdict`.
+- **enum:** `Enum`, `IntEnum`, `auto()`; `Color.RED.name`, `.value`, `Color(1)`, `Color["RED"]`, iteration and `len(Color)`.
+- **Not supported:** `bytes` / `bytearray` as separate types, `exec` / `eval`, `async for` / `async with`, multiple inheritance from built-in types. Floats are 32-bit (about 7 digits). Recursion depth is 64 on the ESP8266 and 160 on other boards.
 
 ### Built-in functions
 
-`print input len str int float bool list tuple dict set frozenset range abs min max sum round pow divmod sorted reversed enumerate zip map filter any all ord chr hex oct bin repr type isinstance hasattr getattr setattr delattr callable iter next id hash format open exit super object property staticmethod classmethod Exception`, plus `sleep(s)`, `sleep_ms(ms)` and `ticks_ms()`.
+`print input len str int float bool list tuple dict set frozenset range abs min max sum round pow divmod sorted reversed enumerate zip map filter any all ord chr hex oct bin repr type isinstance hasattr getattr setattr delattr callable iter next id hash format open exit super object property staticmethod classmethod Exception`, `dict.fromkeys`, `str.casefold`, plus `sleep(s)`, `sleep_ms(ms)` and `ticks_ms()`.
 
 `open(path, mode)` supports `r`, `w`, `a` with `read`, `readline`, `readlines`, `write`, `writelines`, iteration and `with`.
 
@@ -462,8 +468,8 @@ Differences from MicroPython: interrupts count edges in the background and the P
 | `time` | `sleep`, `sleep_ms`, `time`, `ticks_ms`, `ticks_diff`, `monotonic`, `localtime`, `mktime`, `strftime` |
 | `math` | `sqrt sin cos tan asin acos atan atan2 floor ceil trunc log log10 log2 exp fabs pow hypot degrees radians isnan isinf isclose gcd factorial fmod`, `pi e tau inf nan` |
 | `random` | `random randint randrange uniform choice choices shuffle sample gauss getrandbits seed` |
-| `os`, `os.path` | `system popen listdir getenv remove rename mkdir rmdir getcwd chdir stat uname`, `path.join exists isdir isfile basename dirname split splitext getsize` |
-| `sys` | `argv exit platform version version_info maxsize implementation` |
+| `os`, `os.path` | `system popen listdir getenv environ remove rename mkdir rmdir getcwd chdir stat uname`, `path.join exists isdir isfile basename dirname split splitext getsize` |
+| `sys` | `argv exit platform version version_info maxsize implementation stdout stderr` (`.write`, `.flush`) |
 | `json` | `dumps loads dump load` |
 | `re` | `match search fullmatch findall sub split compile escape`, flags `I M`; groups, named groups, `\d \w \s \b`, `* + ? {m,n}` and lazy forms, `(?:...)` |
 | `collections` | `Counter defaultdict OrderedDict deque namedtuple` |
@@ -477,7 +483,11 @@ Differences from MicroPython: interrupts count edges in the background and the P
 | `gc` | `mem_free collect` |
 | `gpio` | see [GPIO](#python-gpio) |
 | `machine`, `neopixel`, `dht`, `ds18x20` | MicroPython-style hardware classes, see [GPIO](#python-micropython-style-machine-neopixel-dht-ds18x20) |
-| `/lib` | `heapq`, `bisect`, `functools` (`reduce partial lru_cache`), `itertools` |
+| `dataclasses` | `dataclass field asdict` |
+| `typing`, `__future__` | accepted so type-hinted code runs; names are placeholders |
+| `/lib` | `heapq`, `bisect`, `functools` (`reduce partial lru_cache`), `itertools` (`count cycle repeat chain accumulate islice takewhile dropwhile filterfalse starmap compress pairwise product permutations combinations zip_longest groupby`, all lazy), `enum`, `abc` (`ABC abstractmethod`), `io` (`StringIO BytesIO`), `datetime` (`datetime date timedelta`) |
+
+The 2M and 1M builds leave out `/lib/enum.py`, `abc.py`, `io.py` and `datetime.py` to save flash: install them with `apt install pystd`.
 
 ---
 

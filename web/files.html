@@ -1,0 +1,50 @@
+<!doctype html><html><head><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1"><title>liftcate files</title>
+<style>
+body{font:15px/1.5 system-ui,sans-serif;max-width:60em;margin:0 auto;padding:12px;color:#1f2328}
+h2{margin:.2em 0}#path a{color:#0969da;text-decoration:none}
+table{border-collapse:collapse;width:100%}td{padding:4px 8px;border-bottom:1px solid #eaeef2}td.s{text-align:right;color:#656d76;white-space:nowrap}
+td a{color:#0969da;text-decoration:none}button,input{font:inherit}
+#tools{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}#pv{margin-top:14px}#pv img{max-width:100%;border:1px solid #d0d7de}
+#pv iframe{width:100%;height:420px;border:1px solid #d0d7de}#pv pre{background:#f6f8fa;padding:10px;overflow:auto;max-height:420px}
+.d{font-weight:600}.md table{border-collapse:collapse;width:auto}.md td,.md th{border:1px solid #d0d7de;padding:3px 8px}
+.md pre,.md code{background:#f6f8fa}.md img{max-width:100%}
+</style><script src=/_lc/md.js></script></head><body>
+<h2>liftcate files</h2><div id=path></div>
+<div id=tools><input type=file id=f multiple><button onclick=up()>Upload here</button><button onclick=mk()>New folder</button>
+<a href=/term target=_blank>Terminal</a> <span id=msg></span></div>
+<table id=ls></table><div id=pv></div>
+<script>
+var cur=location.hash.slice(1)||'/root';
+function E(s){return s.replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+function J(p){return p=='/'?'':p}
+function sz(n){return n<1024?n+' B':n<1048576?(n/1024).toFixed(1)+' K':(n/1048576).toFixed(1)+' M'}
+function go(p){cur=p;location.hash=p;load()}
+function load(){var parts=cur.split('/').filter(Boolean),h='<a href="#/" onclick="go(\'/\')">/</a>',acc='';
+ parts.forEach(function(x){acc+='/'+x;h+=' <a href="#'+E(acc)+'" onclick="go(\''+E(acc)+'\')">'+E(x)+'</a> /'});
+ document.getElementById('path').innerHTML=h;document.getElementById('pv').innerHTML='';
+ fetch('/api/ls?p='+encodeURIComponent(cur)).then(function(r){return r.json()}).then(function(l){
+  l.sort(function(a,b){return b.d-a.d||a.n.localeCompare(b.n)});
+  var t=cur!='/'?'<tr><td><a href="#" onclick="go(\''+E(cur.replace(/\/[^\/]*$/,'')||'/')+'\');return false">..</a></td><td></td><td></td></tr>':'';
+  l.forEach(function(e){var p=J(cur)+'/'+e.n,q=encodeURIComponent(p);
+   t+='<tr><td>'+(e.d?'<a class=d href="#" onclick="go(\''+E(p)+'\');return false">'+E(e.n)+'/</a>':'<a href="#" onclick="pv(\''+E(p)+'\');return false">'+E(e.n)+'</a>')+
+   '</td><td class=s>'+(e.d?'':sz(e.s))+'</td><td class=s>'+(!e.d&&p.indexOf('/var/www/')==0?'<a target=_blank href="'+E(encodeURI(p.slice(8)))+'">open</a> ':'')+(e.d?'':'<a href="/api/dl?a=1&p='+q+'">download</a> ')+(!e.d&&!/\.(png|jpe?g|gif|webp|bmp|ico|avif|mp3|wav|ogg|oga|m4a|aac|flac|mp4|webm|pdf|zip|gz|bin|wasm|woff2?|ttf|otf|tar)$/i.test(e.n)?'<a target=_blank href="/edit#'+E(p)+'">edit</a> ':'')+
+   '<a href="#" onclick="rm(\''+E(p)+'\');return false">delete</a></td></tr>'});
+  document.getElementById('ls').innerHTML=t||'<tr><td>(empty)</td></tr>'})}
+function pv(p){var u='/api/dl?p='+encodeURIComponent(p),x=p.toLowerCase(),d=document.getElementById('pv');
+ var h='<h3>'+E(p)+'</h3>';
+ if(/\.(png|jpe?g|gif|svg|webp|bmp|ico|avif)$/.test(x))d.innerHTML=h+'<img src="'+u+'">';
+ else if(/\.(mp3|wav|ogg|oga|m4a|aac|flac)$/.test(x))d.innerHTML=h+'<audio controls autoplay src="'+u+'"></audio>';
+ else if(/\.(mp4|webm)$/.test(x))d.innerHTML=h+'<video controls style="max-width:100%" src="'+u+'"></video>';
+ else if(/\.(html?|pdf)$/.test(x))d.innerHTML=h+'<iframe sandbox src="'+u+'"></iframe>';
+ else if(/\.(md|markdown)$/.test(x))fetch(u).then(function(r){return r.text()}).then(function(s){d.innerHTML=h+'<div class=md>'+md(s)+'</div>'});
+ else if(/\.(zip|gz|bin|wasm|woff2?|ttf|otf)$/.test(x))d.innerHTML=h+'<p>binary file, use download</p>';
+ else fetch(u).then(function(r){return r.text()}).then(function(s){d.innerHTML='<h3>'+E(p)+'</h3><pre>'+E(s.slice(0,20000))+'</pre>'})}
+function msg(s){document.getElementById('msg').textContent=s}
+function up(){var fs=document.getElementById('f').files,i=0;if(!fs.length)return;
+ (function nx(){if(i>=fs.length){msg('done');load();return}var fd=new FormData();fd.append('f',fs[i],fs[i].name);msg('uploading '+fs[i].name+'...');i++;
+  fetch('/api/up?d='+encodeURIComponent(cur),{method:'POST',body:fd}).then(function(r){return r.text()}).then(function(t){if(t!='ok')msg(t);nx()})})()}
+function rm(p){if(confirm('Delete '+p+'?'))fetch('/api/rm?p='+encodeURIComponent(p),{method:'POST'}).then(function(r){return r.text()}).then(function(t){msg(t);load()})}
+function mk(){var n=prompt('Folder name');if(n)fetch('/api/mkdir?p='+encodeURIComponent(J(cur)+'/'+n),{method:'POST'}).then(load)}
+load();
+</script></body></html>

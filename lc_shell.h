@@ -143,6 +143,7 @@ String expandWord(ShellCtx& s, const String& w);
 String shellHostname();
 void shellSetHostname(const String& h);
 String envGet(const String& k);
+bool envAt(int i, String& k, String& v);  // i-th slot (k empty when free); false past the end
 long shellArith(ShellCtx& s, const String& e);  // the inside of $(( ))
 String aliasGet(const String& name);  // "" if none
 void envSet(const String& k, const String& v);

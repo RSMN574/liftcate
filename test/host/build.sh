@@ -34,6 +34,12 @@ m=open('lc_main.cpp').read()
 for a in sorted(glob.glob('app_*.cpp')): m+='\n'+open(a).read()
 open('lc_main.cpp','w').write(m)
 E
+# BearSSL for the host (the released core has no source for it): ssh, sha256sum and VNC need it
+B=$CORE/tools/sdk/ssl/bearssl
+if [ ! -f $B/build/libbearssl.a ]; then
+  [ -f $B/README.txt ] || { rm -rf $B; git clone -q --depth 1 https://github.com/earlephilhower/bearssl-esp8266 $B; }
+  make -C $B -j"$(nproc)" >/dev/null
+fi
 cd $CORE/tests/host && make FORCE32=0 -j"$(nproc)" USERCFLAGS="-I$S -DLC_WITH_TLS=0 -DLC_WITH_OTA=0 -DLC_WITH_MDNS=0" \
   USERCXXSOURCES="$(ls $S/lc_*.cpp $S/host_shim.cpp $S/host_sha.cpp | tr '\n' ' ')" $S/liftcate
 ls -l $CORE/tests/host/bin/liftcate/liftcate

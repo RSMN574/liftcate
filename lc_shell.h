@@ -90,6 +90,7 @@ struct ShellCtx {
   String suUser, suCwd;      // set while inside `su` (exit returns here)
   bool exitRequested = false;
   int8_t sess = -1;          // terminal session index, -1 = none (background / daemon)
+  uint16_t ulJobs = 0, ulMemKB = 0;  // ulimit -u / -m for this shell and its jobs (0 = none)
 };
 
 struct LcSession {

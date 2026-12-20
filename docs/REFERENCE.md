@@ -1,6 +1,6 @@
 # liftcate reference
 
-Everything liftcate understands, in one page: the shell language, every built-in command, GPIO and hardware, Python and BASIC.
+Everything liftcate understands, in one page: the shell language, every built-in command, GPIO and hardware, Python, Lua and BASIC.
 中文版：[REFERENCE.zh-TW.md](REFERENCE.zh-TW.md)
 
 - [1. Shell (lsh)](#1-shell-lsh)
@@ -238,6 +238,24 @@ sed 's/([a-z]+) ([0-9]+)/\2=\1/'  # groups use ( ), like sed -E
 
 `whoami`, `id`, `who`, `passwd [user] new`, `useradd user pass`, `userdel user`, `usermod -aG group user`, `groups [user]`, `groupadd`, `groupdel`, `su user pass`, `vncpasswd pass`.
 
+Each home directory (`/home/<user>`) is private (`drwx------`) unless its owner runs `chmod 755 ~`.
+
+**Limits for several users** (`/etc/limits.conf`, root is never limited; not in the 2 MB build):
+
+```
+# who      jobs  mem(KB)  disk(KB)     0 or - = no limit; the most specific line wins
+*          4     24       512          everybody except root
+@users     6     24       1024         members of a group
+nick       8     32       2048         one user
+```
+
+- `jobs`: background jobs (`cmd &`, cron, services) the user runs at the same time. A new one past the limit gets `job limit reached`.
+- `mem`: heap one job may hold. A job that goes over is killed with a message (exit code 137). The figure is the heap the job allocated, as `ps` shows it.
+- `disk`: size of `/home/<user>`. Once it is full, opening a file there for writing fails with `Disk quota exceeded` (Python raises `OSError`). A file opened before the home was full can still grow past the limit.
+- `ulimit -a` shows your limits; `ulimit -u N` and `ulimit -m KB` lower them for this shell and the jobs it starts (only root can raise them past `/etc/limits.conf`).
+- The memory limit has been tested only in the emulator so far, not on a board.
+- `quota` shows how full your home is; root can use `quota <user>` and `quota -a`.
+
 ### Network
 
 | Command | Usage |
@@ -258,7 +276,7 @@ sed 's/([a-z]+) ([0-9]+)/\2=\1/'  # groups use ( ), like sed -E
 
 ### Programs
 
-`python file.py [args]`, `python -c 'code'`, `basic [file.bas]`.
+`python file.py [args]`, `python -c 'code'`, `lua file.lua [args]`, `lua -e 'code'`, `basic [file.bas]`.
 
 ---
 
@@ -489,6 +507,17 @@ Differences from MicroPython: interrupts count edges in the background and the P
 
 The 2M and 1M builds leave out `/lib/enum.py`, `abc.py`, `io.py` and `datetime.py` to save flash: install them with `apt install pystd`.
 
+The files in `/lib` that come with liftcate are rewritten when the firmware version changes, so an upgrade brings their new versions. Keep your own modules under other names.
+
+### Lua
+
+`lua file.lua [args]`, `lua -e 'code'`, or a `.lua` / `#!/bin/lua` script. liftcate translates Lua 5.3 to Python and runs it on the same VM, so Lua programs are jobs too (`&`, Ctrl-C, `kill`). Errors name the Lua line: `lua: line 3: attempt to index a nil value (field 'x')`. Lua is in the ESP32, ESP32-S2, S3, C3 and Pico 2 W firmware; the ESP8266 and Pico W images have no room for it (about 55 KB).
+
+- **Syntax:** `local`, functions with closures and varargs (`...`, `select`), several return values, `if/elseif`, `while`, `repeat/until`, numeric and generic `for` (`pairs`, `ipairs`, your own iterators), `break`, `goto continue`, `and`/`or`/`not`, `..`, `#`, `//`, `^`, bit operators, long strings `[[...]]`, methods with `:`
+- **Tables:** constructors, `t.x`, `t[k]`, `t.x = nil`, `setmetatable` with `__index` and `__tostring` (enough for classes)
+- **Libraries:** `print`, `type`, `tostring`, `tonumber`, `pairs`, `ipairs`, `next`, `select`, `unpack`, `error`, `assert`, `pcall`, `rawget`/`rawset`/`rawequal`/`rawlen`; `string` (`len sub upper lower rep reverse byte char format find match gmatch gsub`, Lua patterns without `%b` and `%f`), `table` (`insert remove concat sort unpack pack`), `math`, `os` (`time clock date getenv remove rename execute exit`), `io.write`, `io.read`, `io.open`, `io.lines`; plus `sleep(sec)` and `gpio` as in Python
+- **Not supported:** coroutines, `require`, `goto` other than `goto continue`, metamethods other than `__index` and `__tostring` (no operator overloading), integer/float subtypes (numbers are the 32-bit ints and floats of lpy). Tables are Python dicts, so `#t` counts the keys 1, 2, 3... until the first gap.
+
 ---
 
 ## 5. BASIC
@@ -548,6 +577,7 @@ Errors name the BASIC line: `?division by zero in line 25`.
 | `/etc/wifi.conf` | SSID and password, one per line (written by `wifi connect`) |
 | `/etc/hostname`, `/etc/timezone` | board name; time zone like `CST-8` |
 | `/etc/passwd`, `/etc/shadow`, `/etc/group`, `/etc/perms` | users, password hashes, groups, file permissions |
+| `/etc/limits.conf` | per-user limits: `who jobs mem(KB) disk(KB)`, see [Users and permissions](#users-and-permissions) |
 | `/etc/services.conf` | `disabled=telnetd ftpd vncd` |
 | `/etc/rc.local` | shell script run at boot |
 | `/etc/crontab` | scheduled commands; each run is logged in `/var/log/cron.log` |

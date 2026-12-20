@@ -8,6 +8,8 @@
 #include "lc_lpy.h"
 #include "lc_perm.h"
 #include "lc_svc.h"
+#include "lc_limits.h"
+#include "lc_lua.h"
 
 Job* curJob = nullptr;
 int16_t lastBgPid = 0;
@@ -198,6 +200,18 @@ static int runScriptFile(Job& j, Proc* p, const String& path, int argc, String* 
   String prog = fsReadFile(path);
   bool py = path.endsWith(F(".py")) || prog.startsWith(F("#!/bin/python")) || prog.startsWith(F("#!/usr/bin/python"));
   bool bas = path.endsWith(F(".bas")) || prog.startsWith(F("#!/bin/basic"));
+#if LC_WITH_LUA
+  bool lua = path.endsWith(F(".lua")) || prog.startsWith(F("#!/bin/lua"));
+  if (lua) {
+    if (j.sync) return lpyRunSyncLua(prog, *j.ctx, *j.out, argv, argc);
+    Proc* c = spawnChild(j, p, prog, path, share, argv, argc, Job::LUA);
+    if (!c) return 1;
+    p->waitPid = c->pid;
+    p->state = 'S';
+    paused = true;
+    return 0;
+  }
+#endif
   if (j.sync) {
     if (py) return lpyRunSync(prog, *j.ctx, *j.out, argv, argc);
     if (bas) return basicRunSync(prog, *j.ctx, *j.out);
@@ -481,6 +495,25 @@ static bool execSimple(Job& j, Proc* p, String stmt, String w, String rest) {
         p->waitPid = c->pid; p->state = 'S';
         return false;
       }
+#if LC_WITH_LUA
+      if (w == "lua") {
+        String prog, name = "lua";
+        if (argc >= 3 && argv[1] == "-e") { prog = argv[2]; name = "lua -e"; }
+        else if (argc >= 2) {
+          path = fsResolve(j.ctx->cwd, homeOf(j.ctx->user), argv[1]);
+          if (!LittleFS.exists(path) || fsIsDir(path)) { out.println(String(F("lua: cannot open ")) + argv[1]); j.lastRc = 1; return true; }
+          if (!permCanRead(j.ctx->user, path)) { out.println(String(F("lua: ")) + argv[1] + F(": Permission denied")); j.lastRc = 1; return true; }
+          prog = fsReadFile(path);
+          name += " " + argv[1];
+        } else { out.println(F("usage: lua file.lua [args]  or  lua -e 'code'")); j.lastRc = 1; return true; }
+        int skip = argv[1] == "-e" ? 2 : 1;
+        if (j.sync || !p) { j.lastRc = lpyRunSyncLua(prog, *j.ctx, out, argv + skip, argc - skip); return true; }
+        Proc* c = spawnChild(j, p, prog, name, true, argv + skip, argc - skip, Job::LUA);
+        if (!c) { j.lastRc = 1; return true; }
+        p->waitPid = c->pid; p->state = 'S';
+        return false;
+      }
+#endif
       if (w == "python" || w == "python3" || w == "lpy") {
         if (argc < 2) {
           out.println(F("lpy: interactive mode is not supported, run: python <file.py>"));
@@ -713,6 +746,18 @@ static Job* newJob(const String& prog, ShellCtx* shared, const ShellCtx& base, c
     if (!j->py) { delete j; return nullptr; }
     return j;
   }
+#if LC_WITH_LUA
+  if (engine == Job::LUA) {
+    String py;
+    std::vector<uint16_t> map;
+    if (!luaToPy(prog, py, map, err)) { delete j; return nullptr; }
+    String dir = j->ctx->cwd;
+    j->py = lpyCreateLua(py, map, err, dir);
+    if (!j->py) { delete j; return nullptr; }
+    j->engine = Job::PYTHON;
+    return j;
+  }
+#endif
   if (engine == Job::BASIC) {
     j->bas = basicCreate(prog, j->nargs > 0 ? j->args[0] : String(), err);
     if (!j->bas) { delete j; return nullptr; }
@@ -735,11 +780,17 @@ void jobDestroy(Job* j) {
 
 Proc* jobSpawn(const String& prog, const String& name, ShellCtx* shared, const ShellCtx& base,
                int ppid, int tty, bool fg, const String* args, int nargs, Job::Engine engine) {
+#if LC_WITH_LIMITS
+  {
+    JobOut o; o.tty = tty; o.ttyPid = (tty >= 0 && tty < sessionCount) ? sessions[tty].pid : 0;
+    if (!fg && !limitsJobAllowed(shared ? shared->user : base.user, shared ? *shared : base, o)) return nullptr;
+  }
+#endif
   String err;
   Job* j = newJob(prog, shared, base, args, nargs, engine, err);
   if (!j) {
     JobOut o; o.tty = tty; o.ttyPid = (tty >= 0 && tty < sessionCount) ? sessions[tty].pid : 0;
-    o.println((engine == Job::PYTHON ? String(F("lpy: ")) : engine == Job::BASIC ? String(F("basic: ")) : String(F("lsh: syntax error: "))) + err);
+    o.println((engine == Job::PYTHON ? String(F("lpy: ")) : engine == Job::LUA ? String(F("lua: ")) : engine == Job::BASIC ? String(F("basic: ")) : String(F("lsh: syntax error: "))) + err);
     return nullptr;
   }
   String cmd = name;

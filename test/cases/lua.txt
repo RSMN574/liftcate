@@ -1,0 +1,7 @@
+root
+liftcate
+5|lua t1.lua
+lua -e "print(1 + 1)"
+lua -e "local t = nil; print(t.x)"
+lua -e "error(\"bad\")"
+lua -e "x = = 1"

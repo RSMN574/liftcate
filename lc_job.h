@@ -22,7 +22,7 @@ class JobOut : public Print {
 };
 
 struct Job {
-  enum Engine : uint8_t { SHELL, PYTHON, BASIC };
+  enum Engine : uint8_t { SHELL, PYTHON, BASIC, LUA };  // LUA becomes PYTHON once translated
   Engine engine = SHELL;
   // compiled script
   std::vector<String> st;

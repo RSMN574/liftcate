@@ -7,6 +7,7 @@
 #include <LittleFS.h>
 #include "lc_fs.h"
 #include "lc_auth.h"
+#include "lc_limits.h"
 
 static const char* DB = "/etc/perms";
 static String db;
@@ -60,7 +61,7 @@ PermInfo permGet(const String& path) {
   if (hu.length() && authUserExists(hu)) {
     p.owner = hu;
     p.group = userGroup(hu);
-    p.mode = p.dir ? 0755 : 0644;
+    p.mode = p.dir ? (path.length() == 6 + hu.length() ? 0700 : 0755) : 0644;  // a home is private
   } else if ((strcmp_P(path.c_str(), PSTR("/tmp")) == 0)) {
     p.owner = p.group = "root";
     p.mode = 01777;
@@ -99,6 +100,7 @@ bool permCanRead(const String& user, const String& path) { return canReach(user,
 
 bool permCanWrite(const String& user, const String& path) {
   if ((strcmp_P(user.c_str(), PSTR("root")) == 0)) return true;
+  if (limitsDiskFull(user, path)) return false;  // home quota (/etc/limits.conf); also clears limitsQuotaHit
   if (!canReach(user, path)) return false;
   if (LittleFS.exists(path)) return permAllowed(user, path, 'w');
   String d = fsDirname(path);

@@ -21,6 +21,8 @@ int lpyRunSync(const String& prog, ShellCtx& ctx, Print& out, String* argv, int 
 
 // BASIC (lc_basic.cpp) compiles to Python-like source with __label / __goto / __jf and the _b module.
 // lineMap: source line -> BASIC line number, used for "?error in line N".
+LpyVM* lpyCreateLua(const String& py, const std::vector<uint16_t>& lineMap, String& err, const String& dir = String());
+int lpyRunSyncLua(const String& src, ShellCtx& ctx, Print& out, String* argv, int argc);
 LpyVM* lpyCreateBasic(const String& py, const std::vector<uint16_t>& lineMap, String& err);
 // p == nullptr: run to the end now. Returns -1 while running, else the exit code.
 int lpyRunBasic(LpyVM* vm, ShellCtx& ctx, Print& out, Proc* p, uint32_t sliceMs);

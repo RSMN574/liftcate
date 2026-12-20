@@ -2,6 +2,7 @@
 #include "lc_cmds.h"
 #include "lc_basic.h"
 #include "lc_job.h"
+#include "lc_limits.h"
 #include "lc_net.h"
 #include "lc_app.h"
 #include "lc_lpy.h"
@@ -49,7 +50,9 @@ bool chkRead(ShellCtx& s, Print& out, const char* cmd, const String& path) {
   return permCanRead(s.user, path) || denied(out, cmd, path);
 }
 bool chkWrite(ShellCtx& s, Print& out, const char* cmd, const String& path) {
-  return permCanWrite(s.user, path) || denied(out, cmd, path);
+  if (permCanWrite(s.user, path)) return true;
+  if (limitsQuotaHit()) { out.println(String(cmd) + ": " + path + F(": Disk quota exceeded (quota)")); return false; }
+  return denied(out, cmd, path);
 }
 bool chkDelete(ShellCtx& s, Print& out, const char* cmd, const String& path) {
   return permCanDelete(s.user, path) || denied(out, cmd, path);
@@ -1011,6 +1014,7 @@ int cmd_tone(ARGS); int cmd_servo(ARGS); int cmd_i2cdetect(ARGS); int cmd_i2cget
 int cmd_ai(ARGS); int cmd_httpd(ARGS);
 int cmd_apt(ARGS);  // lc_apt.cpp
 int cmd_git(ARGS);  // lc_git.cpp
+int cmd_ulimit(ARGS); int cmd_quota(ARGS);  // lc_limits.cpp
 static int cmd_help(ARGS);
 static int cmd_apps(ARGS);
 static int cmd_noop(ARGS) { return 0; }  // keywords handled by the interpreter
@@ -1031,6 +1035,16 @@ static int cmd_basic(ARGS) {
   if (!chkRead(s, out, "basic", path)) return 1;
   return basicRunSync(fsReadFile(path), s, out);
 }
+#if LC_WITH_LUA
+static int cmd_lua(ARGS) {
+  if (argc < 2) { out.println(F("usage: lua file.lua [args]  or  lua -e 'code'")); return 1; }
+  if (argv[1] == "-e" && argc > 2) return lpyRunSyncLua(argv[2], s, out, argv + 2, argc - 2);
+  String path = P(argv[1]);
+  if (!LittleFS.exists(path) || fsIsDir(path)) { out.println(String(F("lua: cannot open ")) + argv[1]); return 1; }
+  if (!chkRead(s, out, "lua", path)) return 1;
+  return lpyRunSyncLua(fsReadFile(path), s, out, argv + 1, argc - 1);
+}
+#endif
 static int cmd_sh(ARGS) {
   if (argc < 2) { if (in) return jobRunSync(*in, s, out); out.println(F("usage: sh <script> [args...]")); return 2; }
   if (argv[1] == "-c" && argc > 2) return jobRunSync(argv[2], s, out, argv + 2, argc - 2);
@@ -1054,6 +1068,10 @@ const BuiltinCmd commands[] PROGMEM = {
   {"which", cmd_which}, {"type", cmd_which}, {"edit", cmd_edit}, {"vi", cmd_edit},
   {"sh", cmd_sh}, {"source", cmd_sh}, {".", cmd_sh}, {"read", cmd_noop}, {"wait", cmd_noop},
   {"python", cmd_python}, {"python3", cmd_python}, {"lpy", cmd_python}, {"basic", cmd_basic},
+#if LC_WITH_LUA
+  {"lua", cmd_lua},
+#endif
+ 
   {"uname", cmd_uname}, {"hostname", cmd_hostname}, {"uptime", cmd_uptime}, {"free", cmd_free},
   {"df", cmd_df}, {"mount", cmd_mount}, {"dmesg", cmd_dmesg}, {"date", cmd_date}, {"cal", cmd_cal},
   {"env", cmd_env}, {"printenv", cmd_env}, {"export", cmd_export}, {"unset", cmd_unset}, {"alias", cmd_alias}, {"unalias", cmd_unalias},
@@ -1062,6 +1080,9 @@ const BuiltinCmd commands[] PROGMEM = {
   {"ps", cmd_ps}, {"top", cmd_top}, {"meminfo", cmd_meminfo}, {"crashlog", cmd_crashlog}, {"tar", cmd_tar}, {"chmod", cmd_chmod}, {"chown", cmd_chown}, {"chgrp", cmd_chgrp}, {"groups", cmd_groups}, {"groupadd", cmd_groupadd}, {"groupdel", cmd_groupdel}, {"usermod", cmd_usermod}, {"backup", cmd_backup}, {"restore", cmd_restore}, {"watchdog", cmd_watchdog}, {"devmem", cmd_devmem}, {"memdump", cmd_memdump}, {"regs", cmd_regs}, {"flashread", cmd_flashread}, {"rtcmem", cmd_rtcmem}, {"deepsleep", cmd_deepsleep}, {"kill", cmd_kill}, {"killall", cmd_killall}, {"pidof", cmd_pidof},
   {"jobs", cmd_jobs}, {"fg", cmd_fg}, {"bg", cmd_bg}, {"nohup", cmd_nohup}, {"service", cmd_service},
   {"crontab", cmd_crontab}, {"rules", cmd_rules},
+#if LC_WITH_LIMITS
+  {"ulimit", cmd_ulimit}, {"quota", cmd_quota},
+#endif
   {"whoami", cmd_whoami}, {"id", cmd_id}, {"who", cmd_who}, {"passwd", cmd_passwd}, {"useradd", cmd_useradd},
   {"userdel", cmd_userdel}, {"su", cmd_su},
   {"ifconfig", cmd_ifconfig}, {"ip", cmd_ifconfig}, {"wifi", cmd_wifi}, {"nslookup", cmd_nslookup},
@@ -1093,13 +1114,13 @@ static const char HELP[] PROGMEM =
   "system     uname hostname uptime free meminfo df mount dmesg crashlog watchdog date cal sync nproc lscpu cpufreq\n"
   "           logger reboot poweroff mkfs liftfetch\n"
   "low level  devmem memdump regs flashread rtcmem deepsleep\n"
-  "users      whoami id who passwd useradd userdel usermod groups groupadd groupdel su vncpasswd\n"
+  "users      whoami id who passwd useradd userdel usermod groups groupadd groupdel su vncpasswd ulimit quota\n"
   "network    ifconfig wifi nslookup ping wget curl httpd ota mqtt ai\n"
   "hardware   gpio [readall|mode|write|toggle|read|pwm|edge|count|wait|pulse|shiftout|shiftin] adc led\n"
   "           tone servo i2cdetect i2cget i2cset spi dht ds18b20 neopixel\n"
   "packages   apt update | install | remove | list | search | show | upgrade\n"
   "           git clone owner/repo [dir] [-p path] | git pull | git status | git log\n"
-  "programs   python <file.py>   basic [file.bas]   apps (C++ programs built into the firmware)\n"
+  "programs   python <file.py>   basic [file.bas]   lua <file.lua>   apps (C++ programs built into the firmware)\n"
   "\n"
   "lsh syntax: a | b   a > f   a >> f   a < f   a; b   a && b   a || b   cmd &\n"
   "  if/elif/else/fi  while/until/do/done  for x in ...; do ...; done  break  f() { ...; }  alias\n"

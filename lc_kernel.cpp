@@ -1,5 +1,6 @@
 #include "lc_kernel.h"
 #include "lc_fs.h"
+#include "lc_limits.h"
 
 // ---------------- kernel log ----------------
 static const int KLOG_LINES = 24;
@@ -210,6 +211,9 @@ void schedTick() {
     }
     heapEnd(h0, p.pid ? &p.mem : nullptr);
     if (p.type == P_JOB && p.pid && p.killed) procExit(&p, 130);
+#if LC_WITH_LIMITS
+    else if (p.type == P_JOB && p.pid && !limitsMemCheck(p)) procExit(&p, 137);
+#endif
     if (p.pid) {
       uint32_t dt = micros() - t0;
       p.cpuUs += dt;

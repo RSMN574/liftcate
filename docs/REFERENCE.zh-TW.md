@@ -1,6 +1,6 @@
 # liftcate 完整語法參考
 
-liftcate 認得的所有東西都在這一頁：shell 語法、每個內建指令、GPIO 與硬體、Python 和 BASIC。
+liftcate 認得的所有東西都在這一頁：shell 語法、每個內建指令、GPIO 與硬體、Python、Lua 和 BASIC。
 English: [REFERENCE.md](REFERENCE.md)
 
 - [1. Shell（lsh）](#1-shelllsh)
@@ -238,6 +238,24 @@ sed 's/([a-z]+) ([0-9]+)/\2=\1/'  # 群組用 ( )，同 sed -E
 
 `whoami`、`id`、`who`、`passwd [使用者] 新密碼`、`useradd 使用者 密碼`、`userdel 使用者`、`usermod -aG 群組 使用者`、`groups [使用者]`、`groupadd`、`groupdel`、`su 使用者 密碼`、`vncpasswd 密碼`。
 
+每個家目錄（`/home/<使用者>`）預設是私有的（`drwx------`），擁有者執行 `chmod 755 ~` 才會開放給別人看。
+
+**多使用者限制**（`/etc/limits.conf`，root 不受限制；2 MB 版沒有這個功能）：
+
+```
+# 誰        工作數  記憶體(KB)  磁碟(KB)     0 或 - 表示不限制；越精確的那一行優先
+*           4       24          512          root 以外的所有人
+@users      6       24          1024         某個群組的成員
+nick        8       32          2048         某一個使用者
+```
+
+- `jobs`：同時能跑幾個背景工作（`指令 &`、cron、服務）。超過時新工作會顯示 `job limit reached`。
+- `mem`：一個工作最多佔用多少 heap。超過會被終止並顯示原因（結束碼 137）。數字就是 `ps` 顯示的工作記憶體。
+- `disk`：`/home/<使用者>` 的大小上限。滿了以後在裡面開檔寫入會失敗，顯示 `Disk quota exceeded`（Python 丟出 `OSError`）。家目錄滿之前就開著的檔案還能繼續寫，超過上限。
+- `ulimit -a` 看自己的限制；`ulimit -u 數量`、`ulimit -m KB` 只能把這個 shell 和它啟動的工作調得更嚴（調得比 `/etc/limits.conf` 寬只有 root 可以）。
+- 記憶體限制目前只在模擬器測過，還沒在實體板子上測。
+- `quota` 看家目錄用了多少；root 可以用 `quota 使用者` 和 `quota -a`。
+
 ### 網路
 
 | 指令 | 用法 |
@@ -258,7 +276,7 @@ sed 's/([a-z]+) ([0-9]+)/\2=\1/'  # 群組用 ( )，同 sed -E
 
 ### 程式
 
-`python 檔案.py [參數]`、`python -c '程式碼'`、`basic [檔案.bas]`。
+`python 檔案.py [參數]`、`python -c '程式碼'`、`lua 檔案.lua [參數]`、`lua -e '程式碼'`、`basic [檔案.bas]`。
 
 ---
 
@@ -489,6 +507,17 @@ while True:
 
 2M 和 1M 版本為了省 flash 不內建 `/lib/enum.py`、`abc.py`、`io.py`、`datetime.py`：用 `apt install pystd` 安裝。
 
+liftcate 內建的 `/lib` 檔案在韌體版本改變時會重寫，所以升級後會拿到新版。自己的模組請用別的名字。
+
+### Lua
+
+`lua 檔案.lua [參數]`、`lua -e '程式碼'`，或 `.lua`／`#!/bin/lua` 腳本。liftcate 把 Lua 5.3 轉成 Python，在同一個 VM 上執行，所以 Lua 程式也是工作（`&`、Ctrl-C、`kill` 都能用）。錯誤訊息會標出 Lua 的行號：`lua: line 3: attempt to index a nil value (field 'x')`。ESP32、ESP32-S2、S3、C3 和 Pico 2 W 的韌體有 Lua；ESP8266 和 Pico W 放不下（約 55 KB），所以沒有。
+
+- **語法：** `local`、閉包與可變參數（`...`、`select`）、多個回傳值、`if/elseif`、`while`、`repeat/until`、數字與泛型 `for`（`pairs`、`ipairs`、自訂迭代器）、`break`、`goto continue`、`and`/`or`/`not`、`..`、`#`、`//`、`^`、位元運算、長字串 `[[...]]`、`:` 方法呼叫
+- **Table：** 建構式、`t.x`、`t[k]`、`t.x = nil`、`setmetatable` 搭配 `__index` 和 `__tostring`（足夠寫類別）
+- **函式庫：** `print`、`type`、`tostring`、`tonumber`、`pairs`、`ipairs`、`next`、`select`、`unpack`、`error`、`assert`、`pcall`、`rawget`/`rawset`/`rawequal`/`rawlen`；`string`（`len sub upper lower rep reverse byte char format find match gmatch gsub`，Lua pattern 但不支援 `%b`、`%f`）、`table`（`insert remove concat sort unpack pack`）、`math`、`os`（`time clock date getenv remove rename execute exit`）、`io.write`、`io.read`、`io.open`、`io.lines`；另外有 `sleep(秒)` 和跟 Python 一樣的 `gpio`
+- **不支援：** coroutine、`require`、`goto continue` 以外的 `goto`、`__index` 和 `__tostring` 以外的 metamethod（沒有運算子多載）、整數/浮點子型別（數字就是 lpy 的 32 位元整數和浮點數）。Table 是 Python 的 dict，所以 `#t` 從 1、2、3… 數到第一個空缺為止。
+
 ---
 
 ## 5. BASIC
@@ -548,6 +577,7 @@ while True:
 | `/etc/wifi.conf` | SSID 和密碼各一行（`wifi connect` 會寫入） |
 | `/etc/hostname`、`/etc/timezone` | 板子名稱；時區，例如 `CST-8` |
 | `/etc/passwd`、`/etc/shadow`、`/etc/group`、`/etc/perms` | 使用者、密碼雜湊、群組、檔案權限 |
+| `/etc/limits.conf` | 每個使用者的限制：`誰 工作數 記憶體(KB) 磁碟(KB)`，見[使用者與權限](#使用者與權限) |
 | `/etc/services.conf` | `disabled=telnetd ftpd vncd` |
 | `/etc/rc.local` | 開機時執行的 shell 腳本 |
 | `/etc/crontab` | 排程指令；每次執行記在 `/var/log/cron.log` |

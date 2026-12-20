@@ -7,12 +7,17 @@ static void ensureDir(const char* p) {
   if (!LittleFS.exists(p)) LittleFS.mkdir(p);
 }
 
+// the Python modules in /lib come with the firmware: a new version rewrites them
+static bool libStale = false;
+static bool needWrite(const char* p, bool force) {
+  return force || (libStale && strncmp_P(p, PSTR("/lib/"), 5) == 0) || !LittleFS.exists(p);
+}
 static void ensureFile(const char* p, const String& content, bool force) {
-  if (force || !LittleFS.exists(p)) fsWriteFile(p, content);
+  if (needWrite(p, force)) fsWriteFile(p, content);
 }
 // default files live in flash (PROGMEM) so they don't take RAM
 static void ensureFile(const char* p, const __FlashStringHelper* content, bool force) {
-  if (force || !LittleFS.exists(p)) fsWriteFile(p, String(content));
+  if (needWrite(p, force)) fsWriteFile(p, String(content));
 }
 
 static void ensureStdDirs() {
@@ -29,6 +34,10 @@ static void ensureStdDirs() {
 
 void fsPopulateDefaults(bool force) {
   ensureStdDirs();
+  String lv = fsReadFile(F("/lib/.version"));
+  lv.trim();
+  libStale = lv != F(LC_VERSION);
+  if (libStale) fsWriteFile(F("/lib/.version"), F(LC_VERSION "\n"));
   ensureFile("/etc/hostname", F("liftcate\n"), force);
   ensureFile("/etc/os-release", F("NAME=\"" LC_NAME "\"\nVERSION=\"" LC_VERSION " (" LC_CODENAME ")\"\n"
              "ID=liftcate\nPRETTY_NAME=\"" LC_NAME " " LC_VERSION "\"\n"
@@ -40,6 +49,13 @@ void fsPopulateDefaults(bool force) {
              "# example: gpio mode 2 out\n"), force);
   ensureFile("/etc/passwd", authDefaultPasswd(), force);
   ensureFile("/etc/group", groupsDefaultFile(), force);
+#if LC_WITH_LIMITS
+  ensureFile("/etc/limits.conf", F("# limits for everyone except root (0 or - = no limit; the most specific line wins)\n"
+             "# who      jobs  mem(KB)  disk(KB)\n"
+             "# *        4     24       512        everybody\n"
+             "# @users   6     24       1024       members of a group\n"
+             "# nick     8     32       2048       one user\n"), force);
+#endif
   ensureFile("/etc/ai.conf", F("# settings for the `ai` command (Claude API)\n"
              "# get a key at https://console.anthropic.com and put it here:\n"
              "# key=sk-ant-...\n"
@@ -328,6 +344,675 @@ def groupby(items, key=None):
     if not first:
         yield (k0, group)
 )PY"), force);
+#if LC_WITH_LUA
+  ensureFile("/lib/_lua.py", F(R"PY(# _lua: runtime for Lua programs (`lua file.lua` translates Lua to Python that uses this)
+# Lua tables are dicts; a function returning several values returns a list.
+import math as _math
+import time as _time
+import os as _os
+import sys as _sys
+_mts = {}
+_va = tuple(_sys.argv[1:])
+arg = {}
+for _i in range(len(_sys.argv)):
+    arg[_i] = _sys.argv[_i]
+try:
+    import gpio
+except Exception:
+    gpio = None
+
+class LuaError(Exception):
+    def __init__(self, v):
+        self.v = v
+        super().__init__(tostring(v))
+
+def _t(v):
+    return v is not None and (v is not False or type(v) is not bool)
+
+def _1(v):
+    if type(v) is list:
+        return v[0] if v else None
+    return v
+
+def _sp(v):
+    return v if type(v) is list else [v]
+
+def _ex(v, n):
+    if type(v) is tuple:
+        v = list(v)
+    elif type(v) is not list:
+        v = [v]
+    if len(v) == n:
+        return v
+    return (v + [None] * n)[:n]
+
+def _tl(a, d):
+    for i in range(len(a)):
+        d[i + 1] = a[i]
+    return d
+
+def _g(t, k):
+    if type(t) is dict:
+        v = t.get(k)
+        if v is None and _mts:
+            mt = _mts.get(id(t))
+            if mt is not None:
+                h = mt.get("__index")
+                if type(h) is dict:
+                    return _g(h, k)
+                if h is not None:
+                    return _1(h(t, k))
+        return v
+    if type(t) is str:
+        return string.get(k)
+    if t is None:
+        raise LuaError("attempt to index a nil value (field '" + tostring(k) + "')")
+    return getattr(t, k, None)
+
+def _s(t, k, v):
+    if type(t) is dict:
+        if v is None:
+            t.pop(k, None)
+        else:
+            t[k] = v
+    elif t is None:
+        raise LuaError("attempt to index a nil value (field '" + tostring(k) + "')")
+    else:
+        setattr(t, k, v)
+
+def _m(o, k, *a):
+    if type(o) is str:
+        return string[k](o, *a)
+    if type(o) is dict:
+        f = _g(o, k)
+        if f is None:
+            raise LuaError("attempt to call a nil value (method '" + k + "')")
+        return f(o, *a)
+    return getattr(o, k)(*a)
+
+def _n(t):
+    if type(t) is str:
+        return len(t)
+    if type(t) is not dict:
+        raise LuaError("attempt to get length of a " + type_(t) + " value")
+    n = len(t)
+    if n == 0 or (t.get(n) is not None and t.get(n + 1) is None):
+        return n
+    n = 0
+    while t.get(n + 1) is not None:
+        n += 1
+    return n
+
+def _c(a, b):
+    if type(a) is not str:
+        a = _cs(a)
+    if type(b) is not str:
+        b = _cs(b)
+    return a + b
+
+def _cs(v):
+    if type(v) is int or type(v) is float:
+        return tostring(v)
+    raise LuaError("attempt to concatenate a " + type_(v) + " value")
+
+def _fr(a, b, c=1):
+    if type(a) is int and type(b) is int and type(c) is int:
+        return range(a, b + 1, c) if c > 0 else range(a, b - 1, c)
+    return _frf(a, b, c)
+
+def _frf(a, b, c):
+    while (c > 0 and a <= b) or (c < 0 and a >= b):
+        yield a
+        a += c
+
+def _it(f, s=None, v=None):
+    if type(f) is list:
+        f, s, v = _ex(f, 3)
+    if not callable(f):
+        return f
+    return _itf(f, s, v)
+
+def _itf(f, s, v):
+    while True:
+        r = f(s, v)
+        if type(r) is list:
+            if not r or r[0] is None:
+                return
+            v = r[0]
+            yield r
+        else:
+            if r is None:
+                return
+            v = r
+            yield r
+
+def _pairsg(t):
+    for k, v in list(t.items()):
+        if v is not None:
+            yield (k, v)
+
+def pairs(t):
+    if type(t) is not dict:
+        raise LuaError("bad argument #1 to 'pairs' (table expected)")
+    return _pairsg(t)
+
+def _ipairsg(t):
+    i = 1
+    while True:
+        v = t.get(i)
+        if v is None:
+            return
+        yield (i, v)
+        i += 1
+
+def ipairs(t):
+    return _ipairsg(t)
+
+def type_(v):
+    if v is None:
+        return "nil"
+    if type(v) is bool:
+        return "boolean"
+    if type(v) is int or type(v) is float:
+        return "number"
+    if type(v) is str:
+        return "string"
+    if type(v) is dict:
+        return "table"
+    if callable(v):
+        return "function"
+    return "userdata"
+
+def tostring(v):
+    if v is None:
+        return "nil"
+    if type(v) is bool:
+        return "true" if v else "false"
+    if type(v) is str:
+        return v
+    if type(v) is int or type(v) is float:
+        return str(v)
+    if type(v) is dict:
+        mt = _mts.get(id(v))
+        if mt is not None and mt.get("__tostring") is not None:
+            return _1(mt["__tostring"](v))
+        return "table: 0x%08x" % (id(v) & 0xffffffff)
+    if callable(v):
+        return "function: 0x%08x" % (id(v) & 0xffffffff)
+    return str(v)
+
+def tonumber(v, base=None):
+    if type(v) is int or type(v) is float:
+        return v
+    if type(v) is not str:
+        return None
+    s = v.strip()
+    try:
+        if base is not None:
+            return int(s, base)
+        if s[:2] in ("0x", "0X"):
+            return int(s[2:], 16)
+        if "." in s or "e" in s or "E" in s or "n" in s:
+            return float(s)
+        return int(s)
+    except Exception:
+        return None
+
+def print_(*a):
+    _sys.stdout.write("\t".join([tostring(x) for x in a]) + "\n")
+
+def error(msg=None, level=1):
+    raise LuaError(msg)
+
+def assert_(v, msg="assertion failed!", *rest):
+    if not _t(v):
+        raise LuaError(msg)
+    return [v, msg] + list(rest)
+
+def pcall(f, *a):
+    try:
+        return [True] + _sp(f(*a))
+    except SystemExit:
+        raise
+    except LuaError as e:
+        return [False, e.v]
+    except Exception as e:
+        return [False, str(e)]
+
+def select(n, *a):
+    if n == "#":
+        return len(a)
+    if n < 0:
+        n = len(a) + n + 1
+    return list(a[n - 1:])
+
+def unpack(t, i=1, j=None):
+    if j is None:
+        j = _n(t)
+    return [t.get(k) for k in range(i, j + 1)]
+
+def setmetatable(t, mt):
+    if mt is None:
+        _mts.pop(id(t), None)
+    else:
+        _mts[id(t)] = mt
+    return t
+
+def getmetatable(t):
+    return _mts.get(id(t))
+
+def rawget(t, k):
+    return t.get(k)
+
+def rawset(t, k, v):
+    _s(t, k, v)
+    return t
+
+def rawequal(a, b):
+    return a is b or a == b
+
+def rawlen(t):
+    return _n(t)
+
+def next_(t, k=None):
+    ks = [x for x in t if t[x] is not None]
+    i = 0 if k is None else ks.index(k) + 1
+    if i >= len(ks):
+        return None
+    return [ks[i], t[ks[i]]]
+
+def _ins(t, a, b=None):
+    if b is None:
+        t[_n(t) + 1] = a
+        return
+    n = _n(t)
+    i = n
+    while i >= a:
+        t[i + 1] = t[i]
+        i -= 1
+    t[a] = b
+
+def _rem(t, i=None):
+    n = _n(t)
+    if i is None:
+        i = n
+    if n == 0:
+        return None
+    v = t.get(i)
+    while i < n:
+        t[i] = t[i + 1]
+        i += 1
+    t.pop(n, None)
+    return v
+
+def _concat(t, sep="", i=1, j=None):
+    if j is None:
+        j = _n(t)
+    return sep.join([tostring(t[k]) for k in range(i, j + 1)])
+
+def _sort(t, f=None):
+    a = [t[k] for k in range(1, _n(t) + 1)]
+    if f is None:
+        a.sort()
+    else:
+        for i in range(1, len(a)):
+            x = a[i]
+            j = i - 1
+            while j >= 0 and _t(f(x, a[j])):
+                a[j + 1] = a[j]
+                j -= 1
+            a[j + 1] = x
+    for k in range(len(a)):
+        t[k + 1] = a[k]
+
+table = {"insert": _ins, "remove": _rem, "concat": _concat, "sort": _sort, "unpack": unpack,
+         "pack": lambda *a: _tbl(a)}
+
+def _tbl(a):
+    d = {"n": len(a)}
+    for i in range(len(a)):
+        if a[i] is not None:
+            d[i + 1] = a[i]
+    return d
+
+def _sub(s, i=1, j=-1):
+    n = len(s)
+    if i < 0:
+        i = max(n + i + 1, 1)
+    elif i == 0:
+        i = 1
+    if j < 0:
+        j = n + j + 1
+    elif j > n:
+        j = n
+    return s[i - 1:j] if i <= j else ""
+
+def _byte(s, i=1, j=None):
+    if j is None:
+        j = i
+    r = [ord(c) for c in _sub(s, i, j)]
+    return r if len(r) != 1 else r[0]
+
+def _fmt(f, *a):
+    a = list(a)
+    out = ""
+    i = 0
+    k = 0
+    while i < len(f):
+        c = f[i]
+        if c != "%":
+            out += c
+            i += 1
+            continue
+        j = i + 1
+        while j < len(f) and f[j] in "-+ #0123456789.":
+            j += 1
+        if j >= len(f):
+            break
+        spec = f[i:j + 1]
+        t = f[j]
+        if t == "%":
+            out += "%"
+        else:
+            v = a[k] if k < len(a) else None
+            k += 1
+            if t == "s":
+                v = tostring(v)
+            elif t == "q":
+                spec = spec[:-1] + "s"
+                v = '"' + tostring(v).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+            elif t in "dixXoc":
+                v = int(v)
+            out += spec % v if t != "c" else chr(v)
+        i = j + 1
+    return out
+
+def _rep(s, n, sep=""):
+    return sep.join([s] * n) if n > 0 else ""
+
+def _pat(p):
+    import _luapat
+    return _luapat
+
+string = {"len": len, "sub": _sub, "upper": lambda s: s.upper(), "lower": lambda s: s.lower(),
+          "rep": _rep, "reverse": lambda s: s[::-1], "byte": _byte,
+          "char": lambda *a: "".join([chr(x) for x in a]), "format": _fmt,
+          "find": lambda s, p, i=1, plain=False: _pat(0).find(s, p, i, plain),
+          "match": lambda s, p, i=1: _pat(0).match(s, p, i),
+          "gmatch": lambda s, p: _pat(0).gmatch(s, p),
+          "gsub": lambda s, p, r, n=None: _pat(0).gsub(s, p, r, n)}
+
+def _rand(m=None, n=None):
+    import random
+    if m is None:
+        return random.random()
+    if n is None:
+        return random.randint(1, m)
+    return random.randint(m, n)
+
+def _seed(x=None):
+    import random
+    random.seed(x)
+
+def _modf(x):
+    i = float(int(x))
+    return [i, x - i]
+
+def _toint(x):
+    if type(x) is int:
+        return x
+    if type(x) is float and x == int(x):
+        return int(x)
+    return None
+
+def _mtype(x):
+    if type(x) is int:
+        return "integer"
+    if type(x) is float:
+        return "float"
+    return None
+
+math = {"floor": lambda x: int(_math.floor(x)), "ceil": lambda x: int(_math.ceil(x)), "abs": abs,
+        "max": max, "min": min, "sqrt": _math.sqrt, "sin": _math.sin, "cos": _math.cos, "tan": _math.tan,
+        "asin": _math.asin, "acos": _math.acos, "atan": lambda y, x=1: _math.atan2(y, x),
+        "exp": _math.exp, "log": lambda x, b=None: _math.log(x) if b is None else _math.log(x) / _math.log(b),
+        "pi": _math.pi, "huge": _math.inf, "fmod": _math.fmod, "modf": _modf, "random": _rand,
+        "randomseed": _seed, "tointeger": _toint, "type": _mtype,
+        "maxinteger": 2147483647, "mininteger": -2147483648}
+
+def _date(f="%c", t=None):
+    if f.startswith("!"):
+        f = f[1:]
+    if f == "*t":
+        lt = _time.localtime(t) if t is not None else _time.localtime()
+        return {"year": lt[0], "month": lt[1], "day": lt[2], "hour": lt[3], "min": lt[4], "sec": lt[5],
+                "wday": (lt[6] + 1) % 7 + 1, "yday": lt[7]}
+    if t is None:
+        return _time.strftime(f)
+    return _time.strftime(f, _time.localtime(t))
+
+os = {"time": lambda t=None: int(_time.time()), "clock": lambda: _time.ticks_ms() / 1000,
+      "date": _date, "getenv": _os.getenv, "remove": _os.remove, "rename": _os.rename,
+      "execute": lambda c=None: [True, "exit", _os.system(c)] if c else True,
+      "exit": lambda c=0: _sys.exit((0 if c else 1) if type(c) is bool else c)}
+
+def _write(*a):
+    for x in a:
+        _sys.stdout.write(tostring(x))
+
+def _read(f="l"):
+    s = input()
+    if f in ("n", "*n"):
+        return tonumber(s)
+    return s
+
+class _File:
+    def __init__(self, f):
+        self.f = f
+    def read(self, fmt="l"):
+        if fmt in ("a", "*a"):
+            return self.f.read()
+        if fmt in ("n", "*n"):
+            return tonumber(self.f.readline())
+        line = self.f.readline()
+        if line == "":
+            return None
+        return line if fmt in ("L", "*L") else line.rstrip("\n")
+    def write(self, *a):
+        for x in a:
+            self.f.write(tostring(x))
+        return self
+    def lines(self):
+        return lambda s=None, v=None: self.read("l")
+    def close(self):
+        self.f.close()
+        return True
+
+def _open(path, mode="r"):
+    try:
+        return _File(open(path, mode.replace("b", "")))
+    except Exception as e:
+        return [None, str(e)]
+
+def _lines(path=None):
+    if path is None:
+        return lambda s=None, v=None: input()
+    f = _File(open(path))
+    def nxt(s=None, v=None):
+        l = f.read("l")
+        if l is None:
+            f.close()
+        return l
+    return nxt
+
+io = {"write": _write, "read": _read, "open": _open, "lines": _lines}
+
+def require(name):
+    raise LuaError("require is not supported: put your functions in the same file")
+
+def sleep(s):
+    _time.sleep(s)
+)PY"), force);
+  ensureFile("/lib/_luapat.py", F(R"PY(# _luapat: Lua string patterns (find, match, gmatch, gsub) on top of re
+import re
+_cls = {"a": "A-Za-z", "d": "0-9", "l": "a-z", "u": "A-Z", "s": " \\t\\n\\r\\f\\v", "w": "A-Za-z0-9",
+        "x": "0-9A-Fa-f", "c": "\\x00-\\x1f", "p": "!-/:-@\\[-`{-~"}
+_cache = {}
+
+def _conv(p):
+    r = _cache.get(p)
+    if r is not None:
+        return r
+    out = ""
+    i = 0
+    n = len(p)
+    if p[:1] == "^":
+        out = "^"
+        i = 1
+    while i < n:
+        c = p[i]
+        if c == "%":
+            i += 1
+            d = p[i] if i < n else "%"
+            if d in "bf":
+                raise Exception("pattern %" + d + " is not supported")
+            k = _cls.get(d.lower())
+            if k is None:
+                out += "\\" + d
+            elif d.islower():
+                out += "[" + k + "]"
+            else:
+                out += "[^" + k + "]"
+        elif c == "[":
+            j = i + 1
+            s = "["
+            if j < n and p[j] == "^":
+                s += "^"
+                j += 1
+            first = True
+            while j < n and (p[j] != "]" or first):
+                first = False
+                if p[j] == "%" and j + 1 < n:
+                    k = _cls.get(p[j + 1])
+                    s += k if k is not None else "\\" + p[j + 1]
+                    j += 2
+                    continue
+                s += "\\\\" if p[j] == "\\" else p[j]
+                j += 1
+            out += s + "]"
+            i = j
+        elif c == "-":
+            out += "*?"
+        elif c == "$" and i == n - 1:
+            out += "$"
+        elif c in "\\{}|$^":
+            out += "\\" + c
+        else:
+            out += c
+        i += 1
+    r = re.compile(out)
+    if len(_cache) < 32:
+        _cache[p] = r
+    return r
+
+def _caps(m):
+    g = m.groups()
+    if not g:
+        return [m.group(0)]
+    return list(g)
+
+def _start(s, i):
+    if i < 0:
+        i = max(len(s) + i + 1, 1)
+    return max(i, 1) - 1
+
+def find(s, p, i=1, plain=False):
+    st = _start(s, i)
+    if plain or not any([c in p for c in "^$*+?.([%-"]):
+        k = s.find(p, st)
+        return None if k < 0 else [k + 1, k + len(p)]
+    m = _conv(p).search(s[st:])
+    if m is None:
+        return None
+    r = [st + m.start() + 1, st + m.end()]
+    if m.groups():
+        r += list(m.groups())
+    return r
+
+def match(s, p, i=1):
+    st = _start(s, i)
+    m = _conv(p).search(s[st:])
+    if m is None:
+        return None
+    return _caps(m)
+
+def gmatch(s, p):
+    r = _conv(p)
+    st = 0
+    def nxt(a=None, b=None):
+        nonlocal st
+        while st <= len(s):
+            m = r.search(s[st:])
+            if m is None:
+                st = len(s) + 1
+                return None
+            e = st + m.end()
+            st = e + 1 if m.end() == m.start() else e
+            return _caps(m)
+        return None
+    return nxt
+
+def gsub(s, p, repl, n=None):
+    r = _conv(p)
+    out = ""
+    st = 0
+    cnt = 0
+    while st <= len(s) and (n is None or cnt < n):
+        m = r.search(s[st:])
+        if m is None:
+            break
+        a = st + m.start()
+        e = st + m.end()
+        whole = m.group(0)
+        caps = _caps(m)
+        if type(repl) is str:
+            v = ""
+            k = 0
+            while k < len(repl):
+                c = repl[k]
+                if c == "%" and k + 1 < len(repl):
+                    d = repl[k + 1]
+                    k += 2
+                    if d == "0":
+                        v += whole
+                    elif d.isdigit():
+                        v += str(caps[int(d) - 1])
+                    else:
+                        v += d
+                    continue
+                v += c
+                k += 1
+        elif type(repl) is dict:
+            v = repl.get(caps[0])
+        else:
+            v = repl(*caps)
+            if type(v) is list:
+                v = v[0] if v else None
+        if v is None or (type(v) is bool and not v):
+            v = whole
+        out += s[st:a] + str(v)
+        cnt += 1
+        if e == a:
+            if a < len(s):
+                out += s[a]
+            st = a + 1
+        else:
+            st = e
+    if st < len(s):
+        out += s[st:]
+    return [out, cnt]
+)PY"), force);
+#endif
 #if LC_WITH_PYLIB
   ensureFile("/lib/enum.py", F(R"PY(# enum: class Color(Enum): RED = 1 ... (lpy turns the attributes into members)
 class Enum:

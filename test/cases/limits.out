@@ -1,0 +1,79 @@
+liftcate X.Y.Z liftcate pts/0
+
+liftcate login: root
+Password:
+
+  Welcome to liftcate!
+  Type 'help' to see available commands.
+
+root@liftcate:~# useradd nick pw1
+useradd: created nick (home /home/nick)
+root@liftcate:~# useradd amy pw2
+useradd: created amy (home /home/amy)
+root@liftcate:~# printf '*  3  20  -\nnick 2 - 2\n' > /etc/limits.conf
+root@liftcate:~# cat /etc/limits.conf
+*  3  20  -
+nick 2 - 2
+root@liftcate:~# ulimit -a
+background jobs (-u) unlimited   now 0
+memory per job  (-m) unlimited
+home quota           unlimited
+(root has no limits; others: /etc/limits.conf)
+root@liftcate:~# ls -l /home
+drwx------ amy    users         -              amy/
+drwx------ nick   users         -              nick/
+root@liftcate:~# su nick
+nick@liftcate:~$ ulimit -a
+background jobs (-u) 2   now 0
+memory per job  (-m) unlimited
+home quota           2 KB   used 0 KB
+nick@liftcate:~$ ulimit -u 5
+ulimit: can't raise above 2 (/etc/limits.conf)
+nick@liftcate:~$ ulimit -m 8
+nick@liftcate:~$ ulimit -a
+background jobs (-u) 2   now 0
+memory per job  (-m) 8 KB
+home quota           2 KB   used 0 KB
+nick@liftcate:~$ ulimit -m 0
+nick@liftcate:~$ sleep 20 &
+[N]
+nick@liftcate:~$ sleep 20 &
+[N]
+nick@liftcate:~$ sleep 20 &
+lsh: fork: job limit reached (2 background jobs at once, see ulimit -a)
+nick@liftcate:~$ jobs
+[N]  Running  sleep 20
+[N]  Running  sleep 20
+nick@liftcate:~$ python -c "open('a.txt','w').write('x' * 1500)"
+nick@liftcate:~$ python -c "open('b.txt','w').write('y' * 1000)"
+nick@liftcate:~$ echo hi > c.txt
+lsh: c.txt: Disk quota exceeded
+nick@liftcate:~$ python -c "open('d.txt','w').write('z')"
+Traceback (most recent call last):
+  line 1
+OSError: Disk quota exceeded: 'd.txt'
+nick@liftcate:~$ quota
+user          used        quota
+nick              2 KB        2 KB  full
+nick@liftcate:~$ ls /root
+ls: cannot open directory '/root': Permission denied
+nick@liftcate:~$ exit
+root@liftcate:~# quota -a
+user          used        quota
+amy               0 KB   unlimited
+nick              2 KB        2 KB  full
+root@liftcate:~# ulimit -a
+background jobs (-u) unlimited   now 0
+memory per job  (-m) unlimited
+home quota           unlimited
+(root has no limits; others: /etc/limits.conf)
+root@liftcate:~# su amy
+amy@liftcate:~$ ls /home/nick
+ls: cannot open directory '/home/nick': Permission denied
+amy@liftcate:~$ cat /home/nick/a.txt
+cat: /home/nick/a.txt: Permission denied
+amy@liftcate:~$ quota nick
+quota: only root can look at other users
+amy@liftcate:~$ exit
+root@liftcate:~# exit
+logout

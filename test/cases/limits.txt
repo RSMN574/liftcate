@@ -1,0 +1,33 @@
+root
+liftcate
+useradd nick pw1
+useradd amy pw2
+printf '*  3  20  -\nnick 2 - 2\n' > /etc/limits.conf
+cat /etc/limits.conf
+ulimit -a
+ls -l /home
+su nick
+ulimit -a
+ulimit -u 5
+ulimit -m 8
+ulimit -a
+ulimit -m 0
+sleep 20 &
+sleep 20 &
+sleep 20 &
+jobs
+python -c "open('a.txt','w').write('x' * 1500)"
+python -c "open('b.txt','w').write('y' * 1000)"
+echo hi > c.txt
+python -c "open('d.txt','w').write('z')"
+quota
+ls /root
+exit
+quota -a
+ulimit -a
+su amy
+ls /home/nick
+cat /home/nick/a.txt
+quota nick
+exit
+exit

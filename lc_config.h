@@ -48,6 +48,16 @@
 #ifndef LC_WITH_SVC
 #define LC_WITH_SVC   1   // svcd: your services (/etc/services/*.conf) and rules (/etc/rules.conf) (~ +8 KB)
 #endif
+#ifndef LC_WITH_LIMITS
+#define LC_WITH_LIMITS 1  // /etc/limits.conf, ulimit, quota: per-user job, memory and home size limits (~ +3 KB)
+#endif
+#ifndef LC_WITH_LUA
+#if (defined(ARDUINO_ARCH_ESP8266) && !defined(HOST_MOCK)) || (defined(ARDUINO_ARCH_RP2040) && !defined(PICO_RP2350))
+#define LC_WITH_LUA   0   // ~55 KB: the 1 MB app slots of the ESP8266 and the Pico W have no room for it
+#else
+#define LC_WITH_LUA   1   // lua: Lua 5.3 programs translated to the Python bytecode (~55 KB with /lib/_lua.py on the ESP8266)
+#endif
+#endif
 #ifndef LC_WITH_PYLIB
 #define LC_WITH_PYLIB 1   // /lib/enum.py, abc.py, io.py, datetime.py (~ +6 KB)
 #endif

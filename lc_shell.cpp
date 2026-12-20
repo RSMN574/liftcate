@@ -2,6 +2,7 @@
 #include "lc_shell.h"
 #include "lc_kernel.h"
 #include "lc_fs.h"
+#include "lc_limits.h"
 #include "lc_auth.h"
 #include "lc_job.h"
 #include "lc_app.h"
@@ -420,7 +421,7 @@ static int runSimple(ShellCtx& s, const String& seg, Print& out, const String* i
     if (p == "/dev/null") target = &nul;
     else if (p == "/dev/console" || p == "/dev/tty") target = &out;
     else {
-      if (!permCanWrite(s.user, p)) { out.println(String(F("lsh: ")) + outFile + F(": Permission denied")); return 1; }
+      if (!permCanWrite(s.user, p)) { out.println(String(F("lsh: ")) + outFile + (limitsQuotaHit() ? F(": Disk quota exceeded") : F(": Permission denied"))); return 1; }
       bool isNew = !LittleFS.exists(p);
       fo.f = LittleFS.open(p, append ? "a" : "w");
       if (!fo.f) { out.println(String(F("lsh: cannot write ")) + outFile); return 1; }

@@ -24,6 +24,8 @@
 #include <time.h>
 #include <LittleFS.h>
 #include "lc_fs.h"
+#include "lc_limits.h"
+#include "lc_lua.h"
 #include "lc_job.h"
 #include "lc_mqtt.h"
 #include "lc_perm.h"
@@ -388,6 +390,7 @@ struct LpyVM {
   // BASIC programs compiled to this VM (lc_basic.cpp): source line -> BASIC line number, print column, DATA pointer
   std::vector<uint16_t> bmap;
   uint8_t bcol = 0;
+  bool lua = false;          // a Lua program: bmap maps lines, errors read "lua: line N: ..."
   uint32_t bdp = 0;
   bool bquit = false;
 };
@@ -1897,7 +1900,7 @@ struct Comp {
     if (tok.k == K_NL) { advance(); return; }
     if (tok.k == K_INDENT) { fail(F("unexpected indent")); return; }
     e8(O_LINE);
-    e16(tok.line);
+    e16(incDepth ? (tok.line | 0x8000) : tok.line);
     if (tok.k == K_NAME) {
       if (KW("if")) return ifStmt();
       if (KW("while")) return whileStmt();
@@ -4222,6 +4225,7 @@ static void callBuiltin(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Va
       }
       const String& u = vm.ctx->user;
       if (f->mode == 'r' ? !permCanRead(u, f->path) : !permCanWrite(u, f->path)) {
+        if (f->mode != 'r' && limitsQuotaHit()) { lfail(vm, F("OSError"), String(F("Disk quota exceeded: ")) + quoteStr(toStr(a[0]))); return; }
         lfail(vm, F("PermissionError"), String(F("Permission denied: ")) + quoteStr(toStr(a[0])));
         return;
       }
@@ -6991,6 +6995,14 @@ static bool unwind(LpyVM& vm) {
 }
 
 static int traceback(LpyVM& vm) {
+  if (vm.lua) {
+    uint16_t ln = vm.line < vm.bmap.size() ? vm.bmap[vm.line] : 0;
+    vm.out->print(F("lua: "));
+    if (ln) { vm.out->print(F("line ")); vm.out->print(ln); vm.out->print(F(": ")); }
+    if (vm.etype != "LuaError") { vm.out->print(vm.etype); if (vm.emsg.length()) vm.out->print(F(": ")); }
+    vm.out->println(vm.emsg);
+    return 1;
+  }
   if (vm.bmap.size()) {  // a BASIC program: ?message in line N
     if (vm.bcol) vm.out->println();
     vm.bcol = 0;
@@ -7038,7 +7050,7 @@ static int run(LpyVM& vm, Proc* p, uint32_t sliceMs, int stopDepth) {
     uint8_t op = code[vm.pc++];
     switch (op) {
       case O_END: return 0;
-      case O_LINE: vm.line = rd16(vm); break;
+      case O_LINE: { uint16_t l = rd16(vm); if (!(l & 0x8000)) vm.line = l; else if (!vm.lua) vm.line = l & 0x7fff; break; }  // 0x8000: a line of an imported module
       case O_CONST: push(vm, vm.consts[rd16(vm)]); break;
       case O_LOAD: loadName(vm, rd16(vm)); break;
       case O_STOREL: { uint16_t id = rd16(vm); storeLocal(vm, id, pop(vm)); break; }
@@ -7649,6 +7661,41 @@ int lpyRunSync(const String& prog, ShellCtx& ctx, Print& out, String* argv, int 
   delete vm;
   gVM = prev;
   return rc;
+}
+
+// ---- Lua programs (lc_lua.cpp translates them to this VM) ----
+#if LC_WITH_LUA
+int lpyRunSyncLua(const String& src, ShellCtx& ctx, Print& out, String* argv, int argc) {
+  String py, err;
+  std::vector<uint16_t> map;
+  if (!luaToPy(src, py, map, err)) { out.println(String(F("lua: ")) + err); return 1; }
+  LpyVM* prev = gVM;
+  LpyVM* vm = lpyCreateLua(py, map, err, ctx.cwd);
+  if (!vm) { gVM = prev; out.println(String(F("lua: ")) + err); return 1; }
+  vm->ctx = &ctx;
+  vm->out = &out;
+  vm->args = argv;
+  vm->nargs = argc;
+  vm->sync = true;
+  gVM = vm;
+  int rc = run(*vm, nullptr, 0);
+  lpyMqttCleanup(*vm);
+  delete vm;
+  gVM = prev;
+  return rc;
+}
+#endif
+LpyVM* lpyCreateLua(const String& py, const std::vector<uint16_t>& lineMap, String& err, const String& dir) {
+  gCompErrLine = 0;
+  LpyVM* vm = lpyCreate(py, err, dir);
+  if (!vm) {
+    uint16_t ln = gCompErrLine < lineMap.size() ? lineMap[gCompErrLine] : 0;
+    err = (ln ? String(F("line ")) + ln + F(": ") : String()) + gCompErr + F(" (in the translated program)");
+    return nullptr;
+  }
+  vm->bmap = lineMap;
+  vm->lua = true;
+  return vm;
 }
 
 // ---- BASIC programs (lc_basic.cpp translates them to this VM) ----

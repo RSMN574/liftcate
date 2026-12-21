@@ -94,7 +94,7 @@ struct ShellCtx {
 };
 
 struct LcSession {
-  enum State { OFF, LOGIN_USER, LOGIN_PASS, SHELL, EDIT };
+  enum State { OFF, LOGIN_USER, LOGIN_PASS, SHELL, EDIT, NANO };
   State state = OFF;
   bool telnet = false;
   bool web = false;          // a browser terminal (pipe below)
@@ -116,6 +116,7 @@ struct LcSession {
   int failedLogins = 0;
   unsigned long loginAt = 0;
   String editPath, editBuf;  // editor
+  struct NanoEd* nano = nullptr;  // nano editor state
 };
 
 // command signature: in = piped stdin (nullptr if none)

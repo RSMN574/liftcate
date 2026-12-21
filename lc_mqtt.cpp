@@ -5,6 +5,7 @@
 #include "lc_fs.h"
 #include "lc_kernel.h"
 #include "lc_shell.h"
+#include "lc_job.h"
 
 static const size_t MQTT_MAX_PKT = 2048;  // bigger incoming messages are dropped
 
@@ -179,11 +180,7 @@ static void mqttUsage(Print& out) {
   out.println(F("example /etc/mqtt.conf:  host=192.168.0.10  port=1883  user=..  pass=.."));
 }
 
-int cmd_mqtt(ARGS) {
-  (void)s;
-  MqttConf c = mqttLoadConf();
-  bool retain = false;
-  std::vector<String> pos;
+static void mqttArgs(int argc, String* argv, MqttConf& c, bool& retain, std::vector<String>& pos) {
   for (int i = 1; i < argc; i++) {
     const String& a = argv[i];
     bool hasVal = i + 1 < argc;
@@ -195,6 +192,57 @@ int cmd_mqtt(ARGS) {
     else if (a == "-r") retain = true;
     else pos.push_back(a);
   }
+}
+
+// mqtt sub: connect and subscribe in the first step, then look for messages every 50 ms
+class MqttSubTask : public StepCmd {
+ public:
+  MqttConf c;
+  std::vector<String> topics;
+  MqttClient m;
+  bool up = false;
+  ~MqttSubTask() { m.close(); }
+  int step(Print& out, uint32_t& waitMs) override {
+    if (!up) {
+      String err;
+      if (!m.connect(c, err)) { out.println(String(F("mqtt: ")) + err); return 1; }
+      for (auto& t : topics)
+        if (!m.subscribe(t)) { out.println(F("mqtt: subscribe failed")); return 1; }
+      out.printf_P(PSTR("mqtt: listening on %s:%u, Ctrl-C to stop\n"), c.host.c_str(), c.port);
+      out.flush();
+      up = true;
+    }
+    for (int n = 0; n < 8; n++) {
+      String t, p;
+      int r = m.poll(t, p);
+      if (r < 0) { out.println(F("mqtt: connection lost")); return 1; }
+      if (r == 0) break;
+      out.print(t);
+      out.print(' ');
+      out.println(p);
+      out.flush();
+    }
+    waitMs = 50;
+    return -1;
+  }
+};
+
+StepCmd* mqttSubNew(int argc, String* argv) {
+  MqttSubTask* t = new MqttSubTask;
+  t->c = mqttLoadConf();
+  bool retain = false;
+  mqttArgs(argc, argv, t->c, retain, t->topics);
+  if (t->topics.size() < 2 || t->topics[0] != "sub") { delete t; return nullptr; }
+  t->topics.erase(t->topics.begin());
+  return t;
+}
+
+int cmd_mqtt(ARGS) {
+  (void)s;
+  MqttConf c = mqttLoadConf();
+  bool retain = false;
+  std::vector<String> pos;
+  mqttArgs(argc, argv, c, retain, pos);
   if (pos.empty()) { mqttUsage(out); return 1; }
   String op = pos[0];
   if (op == "config") {
@@ -206,39 +254,19 @@ int cmd_mqtt(ARGS) {
     mqttUsage(out);
     return 1;
   }
+  if (op == "sub") return stepCmdRun(mqttSubNew(argc, argv), out);
   MqttClient m;
   String err;
   if (!m.connect(c, err)) { out.println(String(F("mqtt: ")) + err); return 1; }
-  if (op == "pub") {
-    String msg;
-    if (pos.size() >= 3) {
-      for (size_t i = 2; i < pos.size(); i++) { if (i > 2) msg += ' '; msg += pos[i]; }
-    } else {
-      msg = *in;  // `echo 24.5 | mqtt pub room/temp`
-      msg.trim();
-    }
-    bool ok = m.publish(pos[1], msg, retain);
-    m.close();
-    if (!ok) { out.println(F("mqtt: publish failed")); return 1; }
-    return 0;
+  String msg;
+  if (pos.size() >= 3) {
+    for (size_t i = 2; i < pos.size(); i++) { if (i > 2) msg += ' '; msg += pos[i]; }
+  } else {
+    msg = *in;  // `echo 24.5 | mqtt pub room/temp`
+    msg.trim();
   }
-  for (size_t i = 1; i < pos.size(); i++)
-    if (!m.subscribe(pos[i])) { out.println(F("mqtt: subscribe failed")); m.close(); return 1; }
-  out.printf_P(PSTR("mqtt: listening on %s:%u, Ctrl-C to stop\n"), c.host.c_str(), c.port);
-  out.flush();
-  for (;;) {
-    String t, p;
-    int r = m.poll(t, p);
-    if (r < 0) { out.println(F("mqtt: connection lost")); m.close(); return 1; }
-    if (r > 0) {
-      out.print(t);
-      out.print(' ');
-      out.println(p);
-      out.flush();
-      continue;
-    }
-    if (!lcSleep(50)) break;
-  }
+  bool ok = m.publish(pos[1], msg, retain);
   m.close();
-  return 130;
+  if (!ok) { out.println(F("mqtt: publish failed")); return 1; }
+  return 0;
 }

@@ -33,3 +33,7 @@ class MqttClient {
 
 // reads /etc/mqtt.conf (host= port= user= pass= client=)
 MqttConf mqttLoadConf();
+
+// `mqtt sub ...` as a stepping job command (lc_job.h); nullptr for anything else
+struct StepCmd;
+StepCmd* mqttSubNew(int argc, String* argv);

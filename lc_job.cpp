@@ -340,6 +340,30 @@ static bool execSimple(Job& j, Proc* p, String stmt, String w, String rest) {
       else if (c == '|' || c == '&' || c == '>' || c == '<') simple = false;
     }
   }
+  if (simple && !j.sync && p && (j.task || w == "ping" || w == "wifi" || w == "mqtt" || w == "ir" || w == "stepper")) {
+    if (!j.task) {
+      String argv[LC_MAX_ARGS], of, inf;
+      bool ap;
+      int argc = tokenize(*j.ctx, stmt, argv, of, ap, inf);
+      if (argc) j.task = stepCmdNew(*j.ctx, argc, argv);
+    }
+    if (j.task) {
+      uint32_t ms = 0;
+      int rc = p->killed ? 130 : j.task->step(out, ms);
+      if (rc >= 0) {
+        delete j.task;
+        j.task = nullptr;
+        j.lastRc = rc;
+        envSet("?", String(rc));
+        return true;
+      }
+      j.again = true;
+      p->wakeAt = millis() + ms;
+      if (!p->wakeAt) p->wakeAt = 1;
+      p->state = 'S';
+      return false;
+    }
+  }
   if (simple) {
     // top / watch / led blink: one round per step, then sleep like `sleep` does. Waiting inside
     // the command would run the network and other sessions nested on this stack (crashed boards)
@@ -771,10 +795,23 @@ static Job* newJob(const String& prog, ShellCtx* shared, const ShellCtx& base, c
   return j;
 }
 
+int stepCmdRun(StepCmd* t, Print& out) {
+  int rc;
+  for (;;) {
+    uint32_t ms = 0;
+    if ((rc = t->step(out, ms)) >= 0) break;
+    out.flush();
+    if (!lcSleep(ms ? ms : 1)) { rc = 130; break; }
+  }
+  delete t;
+  return rc;
+}
+
 void jobDestroy(Job* j) {
   if (!j) return;
   if (j->py) lpyDestroy(j->py);
   if (j->bas) basicDestroy(j->bas);
+  delete j->task;
   delete j;
 }
 

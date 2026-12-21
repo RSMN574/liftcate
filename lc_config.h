@@ -2,6 +2,20 @@
 // firmware smaller (each line shows roughly how much flash it costs).
 #pragma once
 
+// LC_HW_BUILD=1: the ESP8266 "4M-hw" firmware. Trades VNC, FTP and git for the display,
+// ir / stepper / encoder, nano and /secret, which do not all fit next to them in 1 MB of code
+#if defined(LC_HW_BUILD) && LC_HW_BUILD
+#define LC_WITH_VNC     0
+#define LC_WITH_FTPD    0
+#define LC_WITH_GIT     0
+#define LC_WITH_DISPLAY 1
+#define LC_WITH_IO2     1
+#define LC_WITH_NANO    1
+#define LC_WITH_SECRET  1
+#else
+#define LC_HW_BUILD 0
+#endif
+
 #ifndef LC_WITH_TLS
 #define LC_WITH_TLS   1   // https (ai, wget https://, ota https://)  (~ +110 KB flash)
 #endif
@@ -57,6 +71,39 @@
 #else
 #define LC_WITH_LUA   1   // lua: Lua 5.3 programs translated to the Python bytecode (~55 KB with /lib/_lua.py on the ESP8266)
 #endif
+#endif
+// ESP8266 has 1 MB for code and the standard build is nearly full: the 0.13 hardware extras
+// are off there by default. The 4M-hw firmware turns them on and leaves out VNC, FTP and git
+#if defined(ARDUINO_ARCH_ESP8266) && !defined(HOST_MOCK)
+#define LC_NEW_DEF 0
+#else
+#define LC_NEW_DEF 1
+#endif
+#ifndef LC_WITH_SD
+#if defined(ARDUINO_ARCH_RP2040) && !defined(PICO_RP2350)
+#define LC_WITH_SD    0   // Pico W: its 1 MB for code is full
+#else
+#define LC_WITH_SD    LC_NEW_DEF   // mount an SD card at /sd (SPI; SdFat ~ +20 KB)
+#endif
+#endif
+#ifndef LC_WITH_SECRET
+#if defined(ARDUINO_ARCH_RP2040) && !defined(PICO_RP2350)
+#define LC_WITH_SECRET 0  // Pico W: no room
+#else
+#define LC_WITH_SECRET LC_NEW_DEF  // /secret: files encrypted on flash (ChaCha20)
+#endif
+#endif
+#ifndef LC_WITH_DISPLAY
+#define LC_WITH_DISPLAY LC_NEW_DEF // display: SSD1306 / SH1106 OLED (I2C) and ST7789 colour LCD (SPI)
+#endif
+#ifndef LC_WITH_IO2
+#define LC_WITH_IO2   LC_NEW_DEF   // ir (NEC remotes), stepper motors, rotary encoders
+#endif
+#ifndef LC_WITH_BLE
+#define LC_WITH_BLE   0   // ble scan (ESP32, S3, C3): ~340 KB, too big next to the rest; needs a bigger app partition
+#endif
+#ifndef LC_WITH_NANO
+#define LC_WITH_NANO  LC_NEW_DEF   // nano: full-screen text editor
 #endif
 #ifndef LC_WITH_PYLIB
 #define LC_WITH_PYLIB 1   // /lib/enum.py, abc.py, io.py, datetime.py (~ +6 KB)

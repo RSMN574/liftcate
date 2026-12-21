@@ -80,6 +80,12 @@
 #if defined(LC_ESP32) && !defined(LED_BUILTIN)
 #define LED_BUILTIN 2
 #endif
+// SD card chip select: the board's SPI SS pin (ESP8266 GPIO15 = D8, ESP32 GPIO5, Pico GP17)
+#if defined(SS)
+#define LC_SD_CS SS
+#else
+#define LC_SD_CS 15
+#endif
 
 #ifndef LC_ESP8266
 #ifndef IRAM_ATTR
@@ -139,6 +145,10 @@ bool lcSetCpuMHz(int mhz);  // false if this board cannot run at that speed
 // walks a directory with File::openNextFile(), so LcDir wraps that in the same next() loop
 #include <FS.h>
 #include <LittleFS.h>
+#include "lc_vfs.h"
+#if LC_WITH_SD || LC_WITH_SECRET
+#define LittleFS lcVfs   // every file access goes through lc_vfs (/sd, /secret)
+#endif
 #if defined(LC_ESP32)
 class LcDir {
   File _d, _f;

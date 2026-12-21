@@ -10,7 +10,7 @@
 #define P(x) fsResolve(s.cwd, homeOf(s.user), x)
 
 bool hasFlag(int argc, String* argv, const char* f);
-String humanSize(size_t b);
+String humanSize(uint64_t b);
 bool readAny(const String& path, String& text);   // file, /proc/* or /dev/*
 bool getInput(ShellCtx& s, Print& out, const char* cmd, const String& fileArg, const String* in, String& text);
 bool needRoot(ShellCtx& s, Print& out, const char* cmd);

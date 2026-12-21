@@ -6,6 +6,7 @@
 #include "lc_shell.h"
 #include "lc_job.h"
 #include "lc_cmds.h"
+#include "lc_dev.h"
 #if defined(LC_ESP32)
 SET_LOOP_TASK_STACK_SIZE(16 * 1024);   // the SSH key exchange (mbedTLS) needs more than the default 8 KB
 #endif
@@ -41,6 +42,7 @@ void loop() {
   shellLoop();
   heapEnd(h, &shellMem);
   schedTick();
+  devPoll();
   // sleep 1 ms only when no job is waiting for the CPU; busy scripts get it back at once
   wdogTick();
   if (!procRunnable()) delay(1);

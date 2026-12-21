@@ -21,6 +21,15 @@ class JobOut : public Print {
   size_t write(const uint8_t* b, size_t n) override;
 };
 
+// A command that runs in small steps from its job (ping, wifi scan, mqtt sub), so its waiting
+// never nests the scheduler. step(): below 0 = call again after waitMs, else the exit code
+struct StepCmd {
+  virtual ~StepCmd() {}
+  virtual int step(Print& out, uint32_t& waitMs) = 0;
+};
+StepCmd* stepCmdNew(ShellCtx& s, int argc, String* argv);  // nullptr: not a stepping command
+int stepCmdRun(StepCmd* t, Print& out);                    // inline callers: run to the end
+
 struct Job {
   enum Engine : uint8_t { SHELL, PYTHON, BASIC, LUA };  // LUA becomes PYTHON once translated
   Engine engine = SHELL;
@@ -50,6 +59,7 @@ struct Job {
   uint8_t repPin = 0;
   char repEdge = 0;
   String repCmd;
+  StepCmd* task = nullptr;  // ping, wifi scan, mqtt sub in progress
   // output
   JobOut jout;
   Print* out = nullptr;

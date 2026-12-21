@@ -1,0 +1,55 @@
+root
+liftcate
+secret
+secret init
+secret
+echo "api_key=abc123" > /secret/keys.txt
+cat /secret/keys.txt
+echo more >> /secret/keys.txt
+cat /secret/keys.txt
+ls -l /secret | grep -c " 22 "
+grep -c api_key /secret/keys.txt
+python -c "print(open('/secret/keys.txt').read().strip())"
+cp /secret/keys.txt /tmp/plain.txt
+cat /tmp/plain.txt
+mv /tmp/plain.txt /secret/moved.txt
+cat /secret/moved.txt
+secret lock
+cat /secret/keys.txt
+secret unlock
+cat /secret/keys.txt
+secret passwd "" hunter2
+secret lock
+secret unlock wrong
+secret unlock hunter2
+cat /secret/moved.txt
+secret status
+display text 0 0 hi
+display init ssd1306
+display text 0 0 "Hi liftcate" 1
+display rect 0 20 40 10
+display line 0 63 127 0
+display dump
+display info
+display print one
+display print two
+stepper init 4 5 12 13
+stepper move 20 1000
+stepper wait
+stepper status
+stepper -m 1 move 5
+encoder init 4 5
+encoder read
+ir read
+mount /sd
+df
+python oled.py
+display dump
+stepper -m 1 status
+lua oled.lua
+display dump
+## non-blocking network commands (the emulator times a TCP connect)
+3|ping -c 2 -p 1 127.0.0.1
+ping
+2|mqtt -h 127.0.0.1 -p 1 sub a/b
+echo rc=$?

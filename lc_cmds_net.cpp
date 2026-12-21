@@ -12,6 +12,27 @@
 #define ESPhttpUpdate httpUpdate
 #endif
 #include <StreamString.h>
+#include "lc_job.h"
+#include "lc_mqtt.h"
+StepCmd* devStepNew(int argc, String* argv);  // lc_cmds_dev.cpp
+// ping sends real ICMP echo requests: lwIP raw API on ESP8266 / Pico, a raw socket on ESP32.
+// The emulator (and `ping -p PORT`) times a TCP connect instead
+#ifndef LC_WITH_ICMP
+#define LC_WITH_ICMP 1
+#endif
+#if !LC_WITH_ICMP || defined(HOST_MOCK)
+#elif defined(LC_ESP8266) || defined(LC_RP2040)
+#define LC_PING_RAW 1
+#include <lwip/raw.h>
+#include <lwip/icmp.h>
+#include <lwip/inet_chksum.h>
+#include <lwip/dns.h>
+#elif defined(LC_ESP32)
+#define LC_PING_SOCK 1
+#include <lwip/sockets.h>
+#include <lwip/icmp.h>
+#include <lwip/inet_chksum.h>
+#endif
 
 static const char* encName(uint8_t e) {
   switch (e) {
@@ -50,20 +71,32 @@ int cmd_ifconfig(ARGS) {
   return 0;
 }
 
-int cmd_wifi(ARGS) {
-  String sub = argc > 1 ? argv[1] : String("status");
-  if (sub == "scan") {
-    out.println(F("scanning..."));
-    out.flush();
-    WiFi.scanNetworks(true);
-    int n;
-    while ((n = WiFi.scanComplete()) < 0 && n != -2) if (!lcSleep(100)) return 130;
+// wifi scan: start the scan, then look every 100 ms
+class ScanTask : public StepCmd {
+ public:
+  bool started = false;
+  int step(Print& out, uint32_t& waitMs) override {
+    if (!started) {
+      out.println(F("scanning..."));
+      out.flush();
+      WiFi.scanNetworks(true);
+      started = true;
+    }
+    int n = WiFi.scanComplete();
+    if (n < 0 && n != -2) { waitMs = 100; return -1; }
     out.println(F(" #  RSSI  CH  SEC    SSID"));
     for (int i = 0; i < n; i++)
       out.printf_P(PSTR("%2d  %4d  %2d  %-5s  %s\n"), i + 1, WiFi.RSSI(i), WiFi.channel(i),
                    encName(WiFi.encryptionType(i)), String(WiFi.SSID(i)).c_str());
     WiFi.scanDelete();
-    return 0;
+    return n < 0 ? 1 : 0;
+  }
+};
+
+int cmd_wifi(ARGS) {
+  String sub = argc > 1 ? argv[1] : String("status");
+  if (sub == "scan") {
+    return stepCmdRun(new ScanTask, out);
   }
   if (sub == "connect") {
     if (argc < 3) { out.println(F("usage: wifi connect <ssid> [password]   (quote names with spaces)")); return 1; }
@@ -94,34 +127,234 @@ int cmd_nslookup(ARGS) {
   return 0;
 }
 
-// The ESP8266 Arduino core has no ICMP sockets, so ping measures TCP connect time.
-int cmd_ping(ARGS) {
-  if (argc < 2) { out.println(F("usage: ping [-c count] [-p port] <host>")); return 1; }
-  int count = 4, port = 80;
+// ---------------------------------------------------------------- ping (runs in steps)
+#if LC_PING_RAW
+// lwIP's DNS answers through a callback; the slots outlive a ping that is stopped mid-lookup
+struct DnsSlot { uint8_t gen; volatile int8_t state; ip_addr_t addr; };
+static DnsSlot dnsSlots[4];
+static void dnsDone(const char*, const ip_addr_t* a, void* arg) {
+  uintptr_t v = (uintptr_t)arg;
+  DnsSlot& d = dnsSlots[v & 3];
+  if (d.gen != (uint8_t)(v >> 2)) return;
+  if (a) { d.addr = *a; d.state = 1; } else d.state = -1;
+}
+#endif
+
+class PingTask : public StepCmd {
+ public:
   String host;
-  for (int i = 1; i < argc; i++) {
-    if (argv[i] == "-c" && i + 1 < argc) count = argv[++i].toInt();
-    else if (argv[i] == "-p" && i + 1 < argc) port = argv[++i].toInt();
-    else host = argv[i];
-  }
+  int count = 4, port = 0;  // port 0: ICMP
+  uint16_t seq = 0, got = 0, id;
+  uint32_t t0 = 0, nextAt = 0, minUs = 0xffffffff, maxUs = 0;
+  uint64_t sumUs = 0;
+  uint8_t phase = 0;  // 0 resolve, 1 resolving, 2 send, 3 wait for the reply
   IPAddress ip;
-  if (!WiFi.hostByName(host.c_str(), ip)) { out.println(String(F("ping: unknown host ")) + host); return 2; }
-  out.printf_P(PSTR("PING %s (%s) tcp port %d\n"), host.c_str(), ip.toString().c_str(), port);
-  int ok = 0;
-  for (int i = 0; i < count && !lcKilled(); i++) {
-    WiFiClient c;
-    c.setTimeout(2000);
-    uint32_t t0 = micros();
-    bool r = c.connect(ip, port);
-    uint32_t us = micros() - t0;
-    c.stop();
-    if (r) { ok++; out.printf_P(PSTR("connected to %s:%d seq=%d time=%.1f ms\n"), ip.toString().c_str(), port, i + 1, us / 1000.0); }
-    else out.printf_P(PSTR("no answer from %s:%d seq=%d\n"), ip.toString().c_str(), port, i + 1);
-    out.flush();
-    if (i + 1 < count && !lcSleep(1000)) break;
+  volatile bool replied = false;
+  volatile uint8_t ttl = 0;
+#if LC_PING_RAW
+  raw_pcb* pcb = nullptr;
+  int8_t slot = -1;
+#elif LC_PING_SOCK
+  int fd = -1;
+#endif
+  PingTask() { id = (uint16_t)(micros() ^ 0x4c43); }
+  ~PingTask() {
+#if LC_PING_RAW
+    if (pcb) raw_remove(pcb);
+    if (slot >= 0) dnsSlots[slot].gen++;
+#elif LC_PING_SOCK
+    if (fd >= 0) close(fd);
+#endif
   }
-  out.printf_P(PSTR("--- %d sent, %d answered ---\n"), count, ok);
-  return ok ? 0 : 1;
+#if LC_PING_RAW
+  static u8_t recvCb(void* arg, raw_pcb*, pbuf* p, const ip_addr_t*) {
+    PingTask* t = (PingTask*)arg;
+    const uint8_t* d = (const uint8_t*)p->payload;
+    if (p->len < 20 + sizeof(icmp_echo_hdr)) return 0;
+    unsigned hl = (d[0] & 15) * 4;
+    if (p->len < hl + sizeof(icmp_echo_hdr)) return 0;
+    const icmp_echo_hdr* e = (const icmp_echo_hdr*)(d + hl);
+    if (ICMPH_TYPE(e) != ICMP_ER || e->id != t->id || e->seqno != lwip_htons(t->seq)) return 0;
+    t->ttl = d[8];
+    t->replied = true;
+    pbuf_free(p);
+    return 1;
+  }
+#endif
+  // 1 resolved, 0 still waiting, -1 unknown host
+  int resolve() {
+    if (ip.fromString(host)) return 1;
+#if LC_PING_RAW
+    if (phase == 0) {
+      for (int i = 0; i < 4 && slot < 0; i++) if (dnsSlots[i].state != 2) slot = i;
+      if (slot < 0) slot = 0;
+      DnsSlot& d = dnsSlots[slot];
+      d.gen++;
+      d.state = 2;  // in progress
+      ip_addr_t a;
+      err_t e = dns_gethostbyname(host.c_str(), &a, dnsDone, (void*)(uintptr_t)(slot | (d.gen << 2)));
+      if (e == ERR_OK) { ip = IPAddress(&a); d.state = 0; slot = -1; return 1; }
+      if (e != ERR_INPROGRESS) { d.state = 0; slot = -1; return -1; }
+      t0 = millis();
+      return 0;
+    }
+    DnsSlot& d = dnsSlots[slot];
+    if (d.state == 2 && millis() - t0 < 8000) return 0;
+    int r = d.state == 1 ? 1 : -1;
+    if (r > 0) ip = IPAddress(&d.addr);
+    d.gen++;
+    d.state = 0;
+    slot = -1;
+    return r;
+#else
+    return WiFi.hostByName(host.c_str(), ip) ? 1 : -1;
+#endif
+  }
+  bool open() {
+    if (port) return true;
+#if LC_PING_RAW
+    pcb = raw_new(IP_PROTO_ICMP);
+    if (!pcb) return false;
+    raw_recv(pcb, recvCb, this);
+    raw_bind(pcb, IP_ADDR_ANY);
+    return true;
+#elif LC_PING_SOCK
+    fd = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP);
+    if (fd < 0) return false;
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+    return true;
+#else
+    port = 80;  // emulator: TCP
+    return true;
+#endif
+  }
+  // ICMP: send one echo request. TCP: connect (this blocks up to 2 s) and report right away
+  bool send() {
+    seq++;
+    replied = false;
+    t0 = micros();
+    if (port) {
+      WiFiClient c;
+      c.setTimeout(2000);
+      replied = c.connect(ip, port);
+      c.stop();
+      return true;
+    }
+#if LC_PING_RAW || LC_PING_SOCK
+    uint8_t pkt[sizeof(icmp_echo_hdr) + 32];
+    icmp_echo_hdr* e = (icmp_echo_hdr*)pkt;
+    ICMPH_TYPE_SET(e, ICMP_ECHO);
+    ICMPH_CODE_SET(e, 0);
+    e->chksum = 0;
+    e->id = id;
+    e->seqno = lwip_htons(seq);
+    for (unsigned i = 0; i < 32; i++) pkt[sizeof(icmp_echo_hdr) + i] = 'a' + i % 23;
+    e->chksum = inet_chksum(pkt, sizeof(pkt));
+#if LC_PING_RAW
+    pbuf* p = pbuf_alloc(PBUF_IP, sizeof(pkt), PBUF_RAM);
+    if (!p) return false;
+    memcpy(p->payload, pkt, sizeof(pkt));
+    ip_addr_t a;
+    IP_ADDR4(&a, ip[0], ip[1], ip[2], ip[3]);
+    err_t r = raw_sendto(pcb, p, &a);
+    pbuf_free(p);
+    return r == ERR_OK;
+#elif LC_PING_SOCK
+    sockaddr_in to = {};
+    to.sin_family = AF_INET;
+    to.sin_addr.s_addr = (uint32_t)ip;
+    return sendto(fd, pkt, sizeof(pkt), 0, (sockaddr*)&to, sizeof(to)) == (int)sizeof(pkt);
+#endif
+#else
+    return false;
+#endif
+  }
+  void poll() {
+#if LC_PING_SOCK
+    uint8_t b[96];
+    int n;
+    while (!replied && (n = recv(fd, b, sizeof(b), MSG_DONTWAIT)) > 0) {
+      unsigned hl = (b[0] & 15) * 4;
+      if (n < (int)(hl + sizeof(icmp_echo_hdr))) continue;
+      icmp_echo_hdr* e = (icmp_echo_hdr*)(b + hl);
+      if (ICMPH_TYPE(e) == ICMP_ER && e->id == id && e->seqno == lwip_htons(seq)) { ttl = b[8]; replied = true; }
+    }
+#endif
+  }
+  int finish(Print& out) {
+    out.printf_P(PSTR("--- %s ping statistics ---\n%u packets transmitted, %u received, %u%% packet loss\n"),
+                 host.c_str(), seq, got, seq ? (unsigned)((seq - got) * 100 / seq) : 0);
+    if (got) out.printf_P(PSTR("rtt min/avg/max = %.1f/%.1f/%.1f ms\n"), minUs / 1000.0, sumUs / 1000.0 / got, maxUs / 1000.0);
+    out.flush();
+    return got ? 0 : 1;
+  }
+  int step(Print& out, uint32_t& waitMs) override {
+    if (phase <= 1) {
+      int r = resolve();
+      if (r == 0) { phase = 1; waitMs = 20; return -1; }
+      if (r < 0) { out.println(String(F("ping: unknown host ")) + host); return 2; }
+      if (!open()) { out.println(F("ping: cannot open an ICMP socket")); return 2; }
+      if (port) out.printf_P(PSTR("PING %s (%s) tcp port %d\n"), host.c_str(), ip.toString().c_str(), port);
+      else out.printf_P(PSTR("PING %s (%s): 32 data bytes\n"), host.c_str(), ip.toString().c_str());
+      out.flush();
+      phase = 2;
+    }
+    if (phase == 2) {
+      if ((int32_t)(millis() - nextAt) < 0) { waitMs = nextAt - millis(); return -1; }
+      nextAt = millis() + 1000;
+      if (!send()) { out.printf_P(PSTR("ping: send failed, seq=%u\n"), seq); out.flush(); }
+      phase = 3;
+    }
+    poll();
+    uint32_t us = micros() - t0;
+    if (replied) {
+      got++;
+      if (us < minUs) minUs = us;
+      if (us > maxUs) maxUs = us;
+      sumUs += us;
+      if (port) out.printf_P(PSTR("connected to %s:%d seq=%u time=%.1f ms\n"), ip.toString().c_str(), port, seq, us / 1000.0);
+      else out.printf_P(PSTR("40 bytes from %s: icmp_seq=%u ttl=%u time=%.1f ms\n"), ip.toString().c_str(), seq, ttl, us / 1000.0);
+    } else if (port || us >= 2000000) {
+      if (port) out.printf_P(PSTR("no answer from %s:%d seq=%u\n"), ip.toString().c_str(), port, seq);
+      else out.printf_P(PSTR("Request timeout for icmp_seq %u\n"), seq);
+      nextAt = millis();
+    } else { waitMs = 5; return -1; }
+    out.flush();
+    if (count > 0 && seq >= count) return finish(out);
+    phase = 2;
+    waitMs = (int32_t)(nextAt - millis()) > 0 ? nextAt - millis() : 0;
+    return -1;
+  }
+};
+
+static PingTask* pingNew(int argc, String* argv) {
+  PingTask* t = new PingTask;
+  for (int i = 1; i < argc; i++) {
+    if (argv[i] == "-c" && i + 1 < argc) t->count = argv[++i].toInt();
+    else if (argv[i] == "-p" && i + 1 < argc) t->port = argv[++i].toInt();
+    else if (argv[i].startsWith("-")) { delete t; return nullptr; }
+    else t->host = argv[i];
+  }
+  if (!t->host.length()) { delete t; return nullptr; }
+  return t;
+}
+
+int cmd_ping(ARGS) {
+  (void)s; (void)in;
+  StepCmd* t = pingNew(argc, argv);
+  if (!t) { out.println(F("usage: ping [-c count] [-p tcp-port] <host>   (-c 0: until Ctrl-C)")); return 1; }
+  return stepCmdRun(t, out);
+}
+
+StepCmd* stepCmdNew(ShellCtx& s, int argc, String* argv) {
+  (void)s;
+  if (argv[0] == "ping") return pingNew(argc, argv);
+  if (argv[0] == "wifi" && argc == 2 && argv[1] == "scan") return new ScanTask;
+  if (argv[0] == "mqtt") return mqttSubNew(argc, argv);
+#if LC_WITH_IO2
+  if (argv[0] == "ir" || argv[0] == "stepper") return devStepNew(argc, argv);
+#endif
+  return nullptr;
 }
 
 // lets HTTPClient::writeToStream() send a download to any Print (terminal, file, pipe)
@@ -323,7 +556,7 @@ static const char* otaVariant() {  // the manifest key of this board's firmware
   if (mb <= 1) return "1M";
   if (mb == 2) return "2M";
   if (mb >= 16) return "16M";
-  return "4M";
+  return LC_HW_BUILD ? "4M-hw" : "4M";
 }
 
 // compares "0.3.10" and "0.4.0" numerically, returns <0, 0, >0

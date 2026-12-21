@@ -1,5 +1,6 @@
 // lc_shell.cpp : terminals, login, line editing and lsh statement execution
 #include "lc_shell.h"
+#include "lc_nano.h"
 #include "lc_kernel.h"
 #include "lc_fs.h"
 #include "lc_limits.h"
@@ -508,7 +509,7 @@ void shellPrompt(LcSession& s) {
   Print& o = s.term;
   if (s.state == LcSession::LOGIN_USER) { o.print(hostname + F(" login: ")); return; }
   if (s.state == LcSession::LOGIN_PASS) { o.print(F("Password: ")); return; }
-  if (s.state == LcSession::EDIT || s.fgPid) return;
+  if (s.state == LcSession::EDIT || s.state == LcSession::NANO || s.fgPid) return;
   String home = homeOf(s.ctx.user);
   String shown = s.ctx.cwd;
   if (shown == home) shown = "~";
@@ -570,6 +571,9 @@ static void loginOk(LcSession& s, const String& user) {
 static void closeSession(LcSession& s) {
   klog(String(F("logout: ")) + (s.state >= LcSession::SHELL ? s.ctx.user : String("-")) + F(" on ") + s.tty);
   if (s.fgPid) { int f = s.fgPid; s.fgPid = 0; procKill(f, 1); }
+#if LC_WITH_NANO
+  nanoFree(s);
+#endif
   if (s.telnet || s.web) {
     s.term.flushOut();
     if (s.telnet) s.client.stop();
@@ -760,6 +764,9 @@ static void handleChar(LcSession& s, uint8_t c) {
     else if (s.iac == 4) { s.iac = (c == 240) ? 0 : 3; return; }
     else if (c == 255) { s.iac = 1; return; }
   }
+#if LC_WITH_NANO
+  if (s.state == LcSession::NANO) { nanoKey(s, c); return; }
+#endif
   // ANSI escape: arrow keys
   if (s.esc == 1) { s.esc = (c == '[') ? 2 : 0; return; }
   if (s.esc == 2) {
@@ -947,6 +954,9 @@ void shellLoop() {
     uint32_t t0 = micros();
     int budget = 64;
     while (s.io && s.io->available() && budget--) handleChar(s, s.io->read());
+#if LC_WITH_NANO
+    if (s.state == LcSession::NANO) nanoRender(s);
+#endif
     s.term.flushOut();
     Proc* p = procFind(s.pid);
     if (p) { uint32_t dt = micros() - t0; p->cpuUs += dt; p->winUs += dt; }

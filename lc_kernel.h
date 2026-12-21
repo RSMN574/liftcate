@@ -5,8 +5,8 @@
 #include "lc_config.h"
 
 #define LC_NAME      "liftcate"
-#define LC_VERSION "0.12.0"
-#define LC_CODENAME "thicket"
+#define LC_VERSION "0.13.0"
+#define LC_CODENAME "willow"
 
 // ---- kernel log (dmesg) ----
 void klog(const String& msg);

@@ -152,11 +152,13 @@ Type `help` on the board for the short list, or run a command without arguments 
 | `du`, `df`, `stat` | `du [-s] [path]`, `df`, `stat path` |
 | `realpath`, `basename`, `dirname` | path helpers |
 | `mktemp` | `mktemp [-d]`: creates `/tmp/tmp.XXXXXXXX` |
+| `nano` | `nano file`: full-screen editor (0.13.0). Arrows, Home/End, PgUp/PgDn; `^S` save, `^O` save as, `^X` exit, `^K` cut line, `^U` paste, `^W` search, `^C` position, `^G` help. UTF-8 and Chinese text work. Files up to 16 KB on the ESP8266, 64 KB elsewhere. Not in the standard ESP8266 4M / 16M / 2M / 1M builds (use 4M-hw) |
 | `edit`, `vi` | `edit file`: line editor (type lines to append, `:p` print, `:d` delete last line, `:wq` save, `:q` quit); the browser editor at `/edit` is easier |
 | `tar` | `tar -cf out.tar paths...`, `tar -xf in.tar [-C dir]`, `tar -tf in.tar` (`-v` lists) |
 | `backup`, `restore` | `backup [file.tar]` saves /etc /root /home /lib; `restore file.tar` |
 | `chmod`, `chown`, `chgrp` | `chmod [-R] 755\|u+x\|go-w path...`, `chown [-R] user[:group] path...` |
-| `mount`, `mkfs` | show mounts; `mkfs` erases the file system (root) |
+| `mount`, `umount`, `mkfs` | `mount` shows mounts; `mount /sd [cs-pin]` mounts an SD card (root, see [SD card](#sd-card-0130)); `umount /sd`; `mkfs` erases the file system (root) |
+| `secret` | encrypted folder `/secret`, see [Encrypted /secret](#encrypted-secret-0130) |
 
 ### Text
 
@@ -262,11 +264,13 @@ nick       8     32       2048         one user
 |---|---|
 | `ifconfig`, `ip` | addresses |
 | `wifi` | `wifi scan`, `wifi connect SSID [pass]`, `wifi status`, `wifi forget`, `wifi ap` |
-| `ping`, `nslookup` | `ping [-c n] [-p port] host` (TCP connect time), `nslookup host` |
+| `ping`, `nslookup` | `ping [-c n] host` sends ICMP echo requests (0.13.0; `-c 0` runs until Ctrl-C); `ping -p PORT host` times a TCP connect instead; `nslookup host` |
 | `wget`, `curl` | `wget [-q] [-k] url [-O file\|-]`, `curl [-k] [-o file] url` |
 | `httpd` | web server status |
 | `ota` | `ota check`, `ota github`, `ota http://host/file.bin` |
 | `mqtt` | `mqtt pub [-r] topic msg`, `mqtt sub topic...`, `mqtt config` |
+
+`ping`, `wifi scan`, `mqtt sub`, `ir recv` and `stepper wait` run in small steps from their job (0.13.0): while they wait, other jobs, the shell and the network keep running, so `mqtt sub a/b &` and `ping -c 0 router &` can run side by side. Inside `$(...)`, `&&` lists and pipes they still wait in place. On the ESP32 boards the name lookup for `ping` still waits for the DNS answer.
 | `ai` | `ai [-m model] [-e effort] question` (needs /etc/ai.conf) |
 
 ### Packages
@@ -346,6 +350,80 @@ neopixel D2 -n 30 0,0,40   # the same color on 30 LEDs
 
 DHT needs a 10k pull-up and DS18B20 a 4.7k pull-up to 3.3 V. `neopixel` works on GPIO 0-15 (not D0) for up to 256 LEDs; a 5 V strip usually needs a level shifter on the data line.
 
+### Displays (0.13.0)
+
+`LC_WITH_DISPLAY`: on for the ESP32 boards, Pico W / 2 W and the ESP8266 4M-hw build.
+
+```sh
+display init ssd1306           # 128x64 OLED on I2C, address 0x3c (sh1106 for 1.3" OLEDs)
+display init ssd1306 0x3d 32   # other address, 128x32 panel
+display init st7789 5 16 17    # colour LCD on SPI: CS DC [RST] [W H] (240x240 default; 135x240, 172x320 work)
+display text 0 0 "Hello" 2     # x y text [size 1-8] [colour] [background]
+display print "line"           # console: wraps and scrolls (also: echo hi | display print)
+display pixel 10 10            # pixel X Y [colour]
+display line 0 0 127 63        # line X0 Y0 X1 Y1 [colour]
+display rect 0 0 40 20 fill    # rect X Y W H [colour] [fill]
+display clear | fill red | on | off | info | dump
+```
+
+`display init` saves the settings in `/etc/display.conf`, so later commands (and Python, Lua, other shells) find the display after a reboot. Every drawing command updates the screen right away. Colours: `white`, `black`, `red`, `green`, `blue`, `yellow`, `cyan`, `magenta`, `orange`, `gray`, `#rrggbb` or a number (OLEDs: 0 or 1). `display dump` prints the OLED framebuffer as text (2x2 pixels per character). I2C uses the pins from `/etc/i2c.conf` (default SDA / SCL); the LCD uses the board's hardware SPI pins. Text is a 5x7 font in 6x8 cells, ASCII only.
+
+### IR remotes, stepper motors, rotary encoders (0.13.0)
+
+`LC_WITH_IO2`: on for the ESP32 boards, Pico W / 2 W and the ESP8266 4M-hw build.
+
+```sh
+ir recv D5 10                  # wait up to 10 s for an NEC remote button: addr=0x00 cmd=0x45
+ir listen D5; ir read          # decode in the background; read the last code (exit 1: none)
+ir send D2 0x00 0x45           # send an NEC code (IR LED with a transistor on the pin)
+stepper init D1 D2 D5 D6       # 28BYJ-48 + ULN2003: four coil pins (half steps)
+stepper init D1 D2             # or a STEP / DIR driver (A4988, DRV8825)
+stepper move 2048 500          # relative steps, speed in steps/s (1-2000, default 300)
+stepper wait; stepper status   # wait until it stops; position and steps to go
+stepper stop | off             # stop; off also turns the coils off
+stepper -m 1 ...               # the second motor
+encoder init D5 D6             # rotary encoder A B (KY-040): counts in an interrupt
+encoder read | reset           # encoder -e 1 ... for the second one
+```
+
+The motors step in the background while scripts run. On the dual-core ESP32 and ESP32-S3 the stepping and IR decoding run on core 0 and scripts on core 1; elsewhere they run in the main loop, so a busy script can make a motor a little uneven.
+
+### SD card (0.13.0)
+
+`LC_WITH_SD`: on for the ESP32 boards and Pico 2 W (not on the ESP8266 or Pico W: it does not fit).
+
+```sh
+mount /sd                      # SD card on the hardware SPI pins, CS = the board's SS pin
+mount /sd 13                   # another CS pin
+ls /sd; cp log.csv /sd/; df    # files under /sd are on the card (FAT)
+umount /sd
+```
+
+Put `sd` or `sd 13` in `/etc/fstab` to mount the card at boot. Permissions (`chmod`, owners) are not kept on the card.
+
+### Encrypted /secret (0.13.0)
+
+`LC_WITH_SECRET`: on for the ESP32 boards, Pico 2 W and the ESP8266 4M-hw build (not the Pico W).
+
+```sh
+secret init                    # files in /secret are encrypted with a key from this chip
+secret init mypass             # or with a passphrase as well: unlock it after each boot
+secret unlock mypass; secret lock
+secret passwd old new          # change the passphrase ("" = none); re-encrypts every file
+secret status
+```
+
+Everything is root only except `secret status`; `/secret` itself is `drwx------ root`. Files are encrypted with ChaCha20 (each file has its own random nonce); the key is derived from a random salt, the chip ID, the flash ID and the passphrase. Without a passphrase this protects copies of the file system (a `backup` tar file, a flash dump read on another board), but not someone who has the board itself. With a passphrase the files stay locked until `secret unlock`. There is no integrity check (MAC), and files can be at most 32 KB when the passphrase is changed.
+
+### ESP32: BLE, touch, dual core (0.13.0)
+
+```sh
+ble scan 5                     # Bluetooth LE devices for 5 s: address, RSSI, name (own build only, see below)
+touchread 4                    # capacitive touch value (ESP32, S2, S3; lower = touched on the ESP32)
+```
+
+`ble scan` needs `LC_WITH_BLE=1`, which is off in the released images: the Bluetooth stack adds about 340 KB and does not fit next to the rest. Build it yourself for the ESP32-S3 or C3 with the Huge APP partition scheme (no OTA updates then); on the classic ESP32 it runs out of IRAM.
+
 ### Low level
 
 ```sh
@@ -420,6 +498,24 @@ time.sleep_ms(180)
 hi, lo = gpio.i2c_read(0x23, 2)
 print("lux", (hi << 8 | lo) / 1.2)
 ```
+
+### Python: `display` and the new `gpio` functions (0.13.0)
+
+| Function | Meaning |
+|---|---|
+| `display.init("ssd1306"[, addr])`, `display.init("st7789", cs, dc[, rst, w, h])` | set up a display (or use the one from `/etc/display.conf`) |
+| `display.text(s, x, y[, colour][, size][, bg=])` | text, like MicroPython's `framebuf` |
+| `display.pixel(x, y[, c])`, `display.line(x0, y0, x1, y1[, c])`, `display.rect(x, y, w, h[, c][, fill=True])` | drawing |
+| `display.clear([c])`, `display.fill(c)`, `display.print(s)`, `display.show()`, `display.power(on)` | screen |
+| `display.width()`, `display.height()`, `display.rgb(r, g, b)` | size; RGB565 colour |
+| `gpio.ir_recv(pin)` | `None` or `(address, command)`; starts listening on the first call |
+| `gpio.ir_send(pin, address, command)` | NEC code |
+| `gpio.stepper_init(m, [in1, in2, in3, in4])` or `[step, dir]` | motor 0 or 1 |
+| `gpio.stepper_move(m, steps[, speed])`, `gpio.stepper_left(m)`, `gpio.stepper_stop(m[, off])` | steps run in the background |
+| `gpio.encoder(a, b)`, `gpio.encoder(a)`, `gpio.encoder_reset(a)` | start an encoder and read its count |
+| `gpio.touch(pin)` | touch value (ESP32 boards); `ValueError` on other pins |
+
+`from ssd1306 import SSD1306_I2C` gives MicroPython's `ssd1306` driver API (`fill`, `pixel`, `text`, `rect`, `fill_rect`, `hline`, `vline`, `line`, `show`, `poweroff`, `contrast`, `invert`) on top of `display`. In Lua, `display` is available as a global with the same functions (`display.text("hi", 0, 0)`).
 
 ### Python: MicroPython-style `machine`, `neopixel`, `dht`, `ds18x20`
 
@@ -592,4 +688,7 @@ Errors name the BASIC line: `?division by zero in line 25`.
 | `/etc/ota.conf` | `repo=URL` to take `ota github` updates from another place |
 | `/etc/vnc.conf` | VNC desktop settings |
 | `/etc/i2c.conf` | `sda=` and `scl=` pins for I2C |
+| `/etc/display.conf` | the display set up by `display init` |
+| `/etc/fstab` | `sd [cs-pin]`: mount the SD card at `/sd` at boot |
+| `/etc/secret.conf` | salt and key check for `/secret` (no key in it) |
 | `/etc/ssh/` | SSH host key |

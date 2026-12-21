@@ -152,11 +152,13 @@ Tab 補完指令和檔名、上下鍵翻歷史（`history`）、Ctrl-C 停止、
 | `du`、`df`、`stat` | `du [-s] [路徑]`、`df`、`stat 路徑` |
 | `realpath`、`basename`、`dirname` | 路徑工具 |
 | `mktemp` | `mktemp [-d]`：建立 `/tmp/tmp.XXXXXXXX` |
+| `nano` | `nano 檔案`：全螢幕編輯器（0.13.0）。方向鍵、Home/End、PgUp/PgDn；`^S` 存檔、`^O` 另存、`^X` 離開、`^K` 剪下整行、`^U` 貼上、`^W` 搜尋、`^C` 目前位置、`^G` 說明。可以打 UTF-8 和中文。檔案上限 ESP8266 16 KB、其他板子 64 KB。ESP8266 的標準 4M／16M／2M／1M 韌體沒有（請用 4M-hw） |
 | `edit`、`vi` | `edit 檔案`：行編輯器（輸入的行會加到後面，`:p` 顯示、`:d` 刪最後一行、`:wq` 存檔、`:q` 離開）；瀏覽器的 `/edit` 比較好用 |
 | `tar` | `tar -cf out.tar 路徑...`、`tar -xf in.tar [-C dir]`、`tar -tf in.tar`（`-v` 列出檔名） |
 | `backup`、`restore` | `backup [檔名.tar]` 備份 /etc /root /home /lib；`restore 檔名.tar` |
 | `chmod`、`chown`、`chgrp` | `chmod [-R] 755\|u+x\|go-w 路徑...`、`chown [-R] 使用者[:群組] 路徑...` |
-| `mount`、`mkfs` | 顯示掛載；`mkfs` 清除整個檔案系統（root） |
+| `mount`、`umount`、`mkfs` | `mount` 顯示掛載；`mount /sd [CS腳位]` 掛載 SD 卡（root，見 [SD 卡](#sd-卡0130)）；`umount /sd`；`mkfs` 清除整個檔案系統（root） |
+| `secret` | 加密資料夾 `/secret`，見 [加密的 /secret](#加密的-secret0130) |
 
 ### 文字
 
@@ -262,12 +264,14 @@ nick        8       32          2048         某一個使用者
 |---|---|
 | `ifconfig`、`ip` | 位址 |
 | `wifi` | `wifi scan`、`wifi connect SSID [密碼]`、`wifi status`、`wifi forget`、`wifi ap` |
-| `ping`、`nslookup` | `ping [-c 次數] [-p 埠] 主機`（量 TCP 連線時間）、`nslookup 主機` |
+| `ping`、`nslookup` | `ping [-c 次數] 主機` 送 ICMP echo（0.13.0；`-c 0` 一直送到 Ctrl-C）；`ping -p 埠 主機` 改成量 TCP 連線時間；`nslookup 主機` |
 | `wget`、`curl` | `wget [-q] [-k] 網址 [-O 檔案\|-]`、`curl [-k] [-o 檔案] 網址` |
 | `httpd` | 網頁伺服器狀態 |
 | `ota` | `ota check`、`ota github`、`ota http://主機/檔案.bin` |
 | `mqtt` | `mqtt pub [-r] 主題 訊息`、`mqtt sub 主題...`、`mqtt config` |
 | `ai` | `ai [-m 模型] [-e effort] 問題`（需要 /etc/ai.conf） |
+
+`ping`、`wifi scan`、`mqtt sub`、`ir recv`、`stepper wait` 會在自己的工作裡一小步一小步地跑（0.13.0）：等待的時候其他工作、shell 和網路照常運作，所以 `mqtt sub a/b &` 和 `ping -c 0 路由器 &` 可以同時跑。放在 `$(...)`、`&&` 或管線裡時還是會原地等。ESP32 板子上 `ping` 查主機名稱時仍會等 DNS 回覆。
 
 ### 套件
 
@@ -346,6 +350,80 @@ neopixel D2 -n 30 0,0,40   # 30 顆都用同一個顏色
 
 DHT 需要 10k、DS18B20 需要 4.7k 上拉電阻到 3.3 V。`neopixel` 可用 GPIO 0-15（D0 不行），最多 256 顆；5 V 燈條的資料線通常要加電位轉換。
 
+### 顯示器（0.13.0）
+
+`LC_WITH_DISPLAY`：ESP32 各板、Pico W／2 W 和 ESP8266 的 4M-hw 韌體有。
+
+```sh
+display init ssd1306           # I2C 的 128x64 OLED，位址 0x3c（1.3 吋 OLED 用 sh1106）
+display init ssd1306 0x3d 32   # 其他位址、128x32 面板
+display init st7789 5 16 17    # SPI 彩色 LCD：CS DC [RST] [寬 高]（預設 240x240；135x240、172x320 也可以）
+display text 0 0 "Hello" 2     # x y 文字 [大小 1-8] [顏色] [背景色]
+display print "一行"           # 主控台：自動換行和捲動（也可以 echo hi | display print）
+display pixel 10 10            # pixel X Y [顏色]
+display line 0 0 127 63        # line X0 Y0 X1 Y1 [顏色]
+display rect 0 0 40 20 fill    # rect X Y 寬 高 [顏色] [fill]
+display clear | fill red | on | off | info | dump
+```
+
+`display init` 會把設定存到 `/etc/display.conf`，之後的指令（以及 Python、Lua、其他 shell）重開機後也找得到。每個畫圖指令都會立刻更新畫面。顏色：`white`、`black`、`red`、`green`、`blue`、`yellow`、`cyan`、`magenta`、`orange`、`gray`、`#rrggbb` 或數字（OLED 用 0 或 1）。`display dump` 把 OLED 畫面用文字印出來（每個字元代表 2x2 像素）。I2C 用 `/etc/i2c.conf` 的腳位（預設 SDA／SCL）；LCD 用板子的硬體 SPI 腳位。文字是 5x7 字型、6x8 格子，只有 ASCII，不能顯示中文。
+
+### 紅外線遙控、步進馬達、旋轉編碼器（0.13.0）
+
+`LC_WITH_IO2`：ESP32 各板、Pico W／2 W 和 ESP8266 的 4M-hw 韌體有。
+
+```sh
+ir recv D5 10                  # 最多等 10 秒收 NEC 遙控器按鍵：addr=0x00 cmd=0x45
+ir listen D5; ir read          # 在背景解碼；讀最後一個按鍵（沒有就 exit 1）
+ir send D2 0x00 0x45           # 送 NEC 碼（腳位接電晶體推紅外線 LED）
+stepper init D1 D2 D5 D6       # 28BYJ-48 + ULN2003：四條線圈腳（半步）
+stepper init D1 D2             # 或 STEP／DIR 驅動板（A4988、DRV8825）
+stepper move 2048 500          # 相對步數，速度 步/秒（1-2000，預設 300）
+stepper wait; stepper status   # 等到停；目前位置和剩餘步數
+stepper stop | off             # 停止；off 會順便關掉線圈電流
+stepper -m 1 ...               # 第二顆馬達
+encoder init D5 D6             # 旋轉編碼器 A B（KY-040）：用中斷計數
+encoder read | reset           # 第二個用 encoder -e 1 ...
+```
+
+腳本執行時馬達在背景走。雙核心的 ESP32 和 ESP32-S3 上，步進和紅外線解碼跑在 core 0、腳本跑在 core 1；其他板子在主迴圈裡跑，腳本很忙時馬達可能會有點不平順。
+
+### SD 卡（0.13.0）
+
+`LC_WITH_SD`：ESP32 各板和 Pico 2 W 有（ESP8266 和 Pico W 放不下）。
+
+```sh
+mount /sd                      # SD 卡接硬體 SPI 腳位，CS = 板子的 SS 腳
+mount /sd 13                   # 用別的 CS 腳
+ls /sd; cp log.csv /sd/; df    # /sd 底下的檔案就在卡上（FAT）
+umount /sd
+```
+
+在 `/etc/fstab` 寫一行 `sd` 或 `sd 13`，開機時就會自動掛載。卡上的檔案不保留權限（`chmod`、擁有者）。
+
+### 加密的 /secret（0.13.0）
+
+`LC_WITH_SECRET`：ESP32 各板、Pico 2 W 和 ESP8266 的 4M-hw 韌體有（Pico W 沒有）。
+
+```sh
+secret init                    # /secret 裡的檔案用這顆晶片產生的金鑰加密
+secret init 密碼               # 或再加一組密碼：每次開機後要先解鎖
+secret unlock 密碼; secret lock
+secret passwd 舊密碼 新密碼    # 改密碼（"" 代表沒有密碼）；所有檔案會重新加密
+secret status
+```
+
+除了 `secret status` 之外都只有 root 能用；`/secret` 本身是 `drwx------ root`。檔案用 ChaCha20 加密（每個檔案有自己的隨機 nonce）；金鑰由隨機 salt、晶片 ID、flash ID 和密碼推導。沒有設密碼時，它保護的是檔案系統的複本（`backup` 的 tar 檔、在別塊板子上讀取的 flash 映像），但擋不住拿到這塊板子本身的人。設了密碼的話，`secret unlock` 之前檔案都是鎖住的。沒有完整性檢查（MAC），改密碼時每個檔案最多 32 KB。
+
+### ESP32：BLE、觸控、雙核心（0.13.0）
+
+```sh
+ble scan 5                     # 掃描 5 秒的藍牙 LE 裝置：位址、RSSI、名稱（要自己編譯，見下方）
+touchread 4                    # 電容觸控值（ESP32、S2、S3；ESP32 是摸到時數值變小）
+```
+
+`ble scan` 需要 `LC_WITH_BLE=1`，發布的韌體裡是關閉的：藍牙堆疊約 340 KB，和其他功能放不下。要用請自己替 ESP32-S3 或 C3 編譯，分割選 Huge APP（就不能 OTA 更新）；傳統 ESP32 的 IRAM 不夠。
+
 ### 底層
 
 ```sh
@@ -420,6 +498,24 @@ time.sleep_ms(180)
 hi, lo = gpio.i2c_read(0x23, 2)
 print("lux", (hi << 8 | lo) / 1.2)
 ```
+
+### Python：`display` 和新的 `gpio` 函式（0.13.0）
+
+| 函式 | 說明 |
+|---|---|
+| `display.init("ssd1306"[, 位址])`、`display.init("st7789", cs, dc[, rst, 寬, 高])` | 設定顯示器（或沿用 `/etc/display.conf`） |
+| `display.text(s, x, y[, 顏色][, 大小][, bg=])` | 文字，和 MicroPython 的 `framebuf` 一樣 |
+| `display.pixel(x, y[, c])`、`display.line(x0, y0, x1, y1[, c])`、`display.rect(x, y, w, h[, c][, fill=True])` | 畫圖 |
+| `display.clear([c])`、`display.fill(c)`、`display.print(s)`、`display.show()`、`display.power(on)` | 畫面 |
+| `display.width()`、`display.height()`、`display.rgb(r, g, b)` | 尺寸；RGB565 顏色 |
+| `gpio.ir_recv(pin)` | `None` 或 `(位址, 指令)`；第一次呼叫時開始接收 |
+| `gpio.ir_send(pin, 位址, 指令)` | NEC 碼 |
+| `gpio.stepper_init(m, [in1, in2, in3, in4])` 或 `[step, dir]` | 馬達 0 或 1 |
+| `gpio.stepper_move(m, 步數[, 速度])`、`gpio.stepper_left(m)`、`gpio.stepper_stop(m[, off])` | 在背景走 |
+| `gpio.encoder(a, b)`、`gpio.encoder(a)`、`gpio.encoder_reset(a)` | 啟動編碼器並讀計數 |
+| `gpio.touch(pin)` | 觸控值（ESP32 各板）；不是觸控腳會丟 `ValueError` |
+
+`from ssd1306 import SSD1306_I2C` 提供 MicroPython `ssd1306` 驅動的寫法（`fill`、`pixel`、`text`、`rect`、`fill_rect`、`hline`、`vline`、`line`、`show`、`poweroff`、`contrast`、`invert`），底下用 `display`。Lua 裡 `display` 是全域變數，函式相同（`display.text("hi", 0, 0)`）。
 
 ### Python：相容 MicroPython 的 `machine`、`neopixel`、`dht`、`ds18x20`
 
@@ -592,4 +688,7 @@ liftcate 內建的 `/lib` 檔案在韌體版本改變時會重寫，所以升級
 | `/etc/ota.conf` | `repo=網址`，讓 `ota github` 改從別處更新 |
 | `/etc/vnc.conf` | VNC 桌面設定 |
 | `/etc/i2c.conf` | I2C 的 `sda=`、`scl=` 腳位 |
+| `/etc/display.conf` | `display init` 設定的顯示器 |
+| `/etc/fstab` | `sd [CS腳位]`：開機時把 SD 卡掛到 `/sd` |
+| `/etc/secret.conf` | `/secret` 的 salt 和金鑰檢查值（不含金鑰） |
 | `/etc/ssh/` | SSH 主機金鑰 |

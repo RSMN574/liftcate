@@ -806,7 +806,7 @@ struct Tr {
 static const char HEAD[] PROGMEM =
   "from _lua import _t, _1, _sp, _ex, _g, _s, _m, _n, _c, _fr, _it, _tl, _va, arg, LuaError, tostring, tonumber, "
   "print_, type_, error, assert_, pcall, select, unpack, setmetatable, getmetatable, rawget, rawset, rawequal, "
-  "rawlen, next_, pairs, ipairs, table, string, math, os, io, require, sleep, gpio";
+  "rawlen, next_, pairs, ipairs, table, string, math, os, io, require, sleep, gpio, display";
 
 }  // namespace
 

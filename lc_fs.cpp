@@ -360,6 +360,10 @@ try:
     import gpio
 except Exception:
     gpio = None
+try:
+    import display
+except Exception:
+    display = None
 
 class LuaError(Exception):
     def __init__(self, v):
@@ -1397,6 +1401,60 @@ def disable_irq():
 def enable_irq(state=0):
     pass
 )PY"), force);
+#if LC_WITH_DISPLAY
+  ensureFile("/lib/ssd1306.py", F(R"PY(# ssd1306: MicroPython's SSD1306 driver API on top of liftcate's display module
+import display
+
+class SSD1306:
+    def __init__(self, width, height, addr=0x3C, kind="ssd1306"):
+        display.init(kind, addr, height)
+        self.width = width
+        self.height = height
+
+    def fill(self, c):
+        display.fill(c)
+
+    def pixel(self, x, y, c=1):
+        display.pixel(x, y, c)
+
+    def text(self, s, x, y, c=1):
+        display.text(s, x, y, c)
+
+    def line(self, x0, y0, x1, y1, c):
+        display.line(x0, y0, x1, y1, c)
+
+    def hline(self, x, y, w, c):
+        display.line(x, y, x + w - 1, y, c)
+
+    def vline(self, x, y, h, c):
+        display.line(x, y, x, y + h - 1, c)
+
+    def rect(self, x, y, w, h, c):
+        display.rect(x, y, w, h, c)
+
+    def fill_rect(self, x, y, w, h, c):
+        display.rect(x, y, w, h, c, True)
+
+    def show(self):
+        display.show()
+
+    def poweroff(self):
+        display.power(False)
+
+    def poweron(self):
+        display.power(True)
+
+    def contrast(self, v):
+        pass
+
+    def invert(self, v):
+        pass
+
+class SSD1306_I2C(SSD1306):
+    def __init__(self, width, height, i2c=None, addr=0x3C, external_vcc=False):
+        super().__init__(width, height, addr)
+)PY"), force);
+#endif
 #if LC_WITH_SENSORS
   ensureFile("/lib/neopixel.py", F(R"PY(# neopixel: WS2812 strips, MicroPython style  np = NeoPixel(Pin(4), 8); np[0] = (255, 0, 0); np.write()
 import gpio
@@ -1467,6 +1525,24 @@ bool fsInit() {
   klog(String("fs: LittleFS mounted on / (") + (uint32_t)(info.usedBytes / 1024) + "K/" +
        (uint32_t)(info.totalBytes / 1024) + F("K used)"));
   fsPopulateDefaults(false);
+#if LC_WITH_SECRET
+  secretBoot();
+  if (secretState() == SECRET_LOCKED) klog(F("fs: /secret is locked (secret unlock <passphrase>)"));
+#endif
+#if LC_WITH_SD
+  // /etc/fstab: a line "sd" or "sd <cs-pin>" mounts the SD card at boot
+  String t = fsReadFile(F("/etc/fstab"));
+  int at = t.startsWith(F("sd")) ? 0 : t.indexOf(F("\nsd"));
+  if (at >= 0) {
+    if (at) at++;
+    int e = t.indexOf('\n', at);
+    String line = t.substring(at + 2, e < 0 ? t.length() : e);
+    line.trim();
+    String err;
+    if (sdMount(line.length() ? line.toInt() : LC_SD_CS, err)) klog(F("fs: SD card mounted on /sd"));
+    else klog(String(F("fs: SD card: ")) + err);
+  }
+#endif
   return true;
 }
 

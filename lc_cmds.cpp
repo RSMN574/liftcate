@@ -8,6 +8,8 @@
 #include "lc_lpy.h"
 #include "lc_wifi.h"
 #include "lc_svc.h"
+#include "lc_hw.h"
+#include "lc_nano.h"
 #include <time.h>
 
 // ---------------- helpers ----------------
@@ -16,10 +18,11 @@ bool hasFlag(int argc, String* argv, const char* f) {
   return false;
 }
 
-String humanSize(size_t b) {
-  if (b < 1024) return String(b);
+String humanSize(uint64_t b) {
+  if (b < 1024) return String((uint32_t)b);
   if (b < 1024 * 1024) return String(b / 1024.0, 1) + "K";
-  return String(b / 1048576.0, 1) + "M";
+  if (b < 1024ULL * 1048576) return String(b / 1048576.0, 1) + "M";
+  return String(b / 1073741824.0, 1) + "G";
 }
 
 bool readAny(const String& p, String& text) {
@@ -112,7 +115,7 @@ static int cmd_ls(ARGS) {
         PermInfo pi = permGet(fsJoin(p, name));
         pi.dir = dir;
         out.printf_P(PSTR("%s %-6s %-6s %8s %s %s%s%s\n"), permModeString(pi).c_str(), pi.owner.c_str(), pi.group.c_str(),
-                     dir ? "-" : humanSize(d.fileSize()).c_str(), tb, dir ? "\x1b[1;34m" : "", name.c_str(),
+                     dir ? "-" : humanSize(d.fileSize() - (secretPath(fsJoin(p, name).c_str()) && d.fileSize() >= 16 ? 16 : 0)).c_str(), tb, dir ? "\x1b[1;34m" : "", name.c_str(),
                      dir ? "\x1b[0m/" : "");
       } else {
         out.print(dir ? String(F("\x1b[1;34m")) + name + F("\x1b[0m/") : name);
@@ -423,6 +426,21 @@ static int cmd_edit(ARGS) {
   return 0;
 }
 
+#if LC_WITH_NANO
+static int cmd_nano(ARGS) {
+  (void)in;
+  if (argc < 2) { out.println(F("usage: nano <file>")); return 1; }
+  LcSession* t = sessionOf(s);
+  if (!t) { out.println(F("nano: needs a terminal (not in background)")); return 1; }
+  String p = P(argv[1]);
+  if (fsIsDir(p)) { out.println(String(F("nano: ")) + argv[1] + F(" is a directory")); return 1; }
+  if (LittleFS.exists(p) && !chkRead(s, out, "nano", p)) return 1;
+  String err;
+  if (!nanoBegin(*t, p, err)) { out.println(String(F("nano: ")) + err); return 1; }
+  return 0;
+}
+#endif
+
 // ---------------- system info ----------------
 static int cmd_uname(ARGS) {
   bool a = hasFlag(argc, argv, "-a");
@@ -472,10 +490,33 @@ static int cmd_df(ARGS) {
                humanSize(i.totalBytes - i.usedBytes).c_str(),
                (unsigned)(i.usedBytes * 100 / (i.totalBytes ? i.totalBytes : 1)));
   out.println(F("proc              0        0        0     -   /proc"));
+  uint64_t t, u;
+  if (sdInfo(t, u))
+    out.printf_P(PSTR("sd         %8s %8s %8s  %3u%%  /sd\n"), humanSize(t).c_str(), humanSize(u).c_str(),
+                 humanSize(t - u).c_str(), (unsigned)(u * 100 / (t ? t : 1)));
   return 0;
 }
 
-static int cmd_mount(ARGS) { String t; bool ok; t = procfsRead("/proc/mounts", ok); out.print(t); return 0; }
+// mount: list; mount /sd [CS]: the SD card on the SPI bus; umount /sd
+static int cmd_mount(ARGS) {
+  if (argc < 2) { String t; bool ok; t = procfsRead("/proc/mounts", ok); out.print(t); return 0; }
+  if (argv[1] != F("/sd") && argv[1] != F("sd")) { out.println(F("usage: mount [/sd [cs-pin]]")); return 1; }
+  if (!needRoot(s, out, "mount")) return 1;
+  int cs = argc > 2 ? hwPin(argv[2]) : LC_SD_CS;
+  if (cs < 0) { out.println(F("mount: bad pin")); return 1; }
+  String err;
+  if (!sdMount(cs, err)) { out.println(String(F("mount: ")) + err); return 1; }
+  uint64_t t, u;
+  if (sdInfo(t, u)) out.printf_P(PSTR("SD card on /sd: %s, %s used\n"), humanSize(t).c_str(), humanSize(u).c_str());
+  return 0;
+}
+static int cmd_umount(ARGS) {
+  if (argc < 2 || (argv[1] != F("/sd") && argv[1] != F("sd"))) { out.println(F("usage: umount /sd")); return 1; }
+  if (!needRoot(s, out, "umount")) return 1;
+  if (!sdMounted()) { out.println(F("umount: /sd: not mounted")); return 1; }
+  sdUnmount();
+  return 0;
+}
 static int cmd_dmesg(ARGS) { klogPrint(out); return 0; }
 static int cmd_sync(ARGS) { return 0; }
 static int cmd_true(ARGS) { return 0; }
@@ -1008,6 +1049,7 @@ int cmd_printf(ARGS); int cmd_expr(ARGS); int cmd_test(ARGS); int cmd_which(ARGS
 int cmd_sha1sum(ARGS); int cmd_alias(ARGS); int cmd_unalias(ARGS); int cmd_lscpu(ARGS); int cmd_sha256sum(ARGS); int cmd_sed(ARGS); int cmd_tac(ARGS); int cmd_cmp(ARGS); int cmd_paste(ARGS); int cmd_shuf(ARGS); int cmd_realpath(ARGS); int cmd_mktemp(ARGS); int cmd_diff(ARGS); int cmd_xargs(ARGS); int cmd_yes(ARGS); int cmd_watch(ARGS); int cmd_chmod(ARGS); int cmd_chown(ARGS); int cmd_chgrp(ARGS); int cmd_groups(ARGS); int cmd_groupadd(ARGS); int cmd_groupdel(ARGS); int cmd_usermod(ARGS); int cmd_tar(ARGS); int cmd_backup(ARGS); int cmd_restore(ARGS); int cmd_crashlog(ARGS); int cmd_watchdog(ARGS); int cmd_devmem(ARGS); int cmd_memdump(ARGS); int cmd_regs(ARGS); int cmd_flashread(ARGS); int cmd_dht(ARGS); int cmd_ds18b20(ARGS); int cmd_neopixel(ARGS); int cmd_spi(ARGS); int cmd_rtcmem(ARGS); int cmd_deepsleep(ARGS);
 int cmd_base64(ARGS); int cmd_cal(ARGS);
 // defined in lc_cmds_net.cpp
+int cmd_display(ARGS); int cmd_ir(ARGS); int cmd_stepper(ARGS); int cmd_encoder(ARGS); int cmd_touchread(ARGS); int cmd_ble(ARGS); int cmd_secret(ARGS);
 int cmd_ifconfig(ARGS); int cmd_wifi(ARGS); int cmd_nslookup(ARGS); int cmd_ping(ARGS); int cmd_wget(ARGS);
 int cmd_curl(ARGS); int cmd_ota(ARGS); int cmd_mqtt(ARGS); int cmd_vncpasswd(ARGS); int cmd_gpio(ARGS); int cmd_adc(ARGS); int cmd_led(ARGS);
 int cmd_tone(ARGS); int cmd_servo(ARGS); int cmd_i2cdetect(ARGS); int cmd_i2cget(ARGS); int cmd_i2cset(ARGS);
@@ -1066,6 +1108,9 @@ const BuiltinCmd commands[] PROGMEM = {
   {"basename", cmd_basename}, {"dirname", cmd_dirname}, {"seq", cmd_seq}, {"printf", cmd_printf},
   {"expr", cmd_expr}, {"test", cmd_test}, {"[", cmd_test}, {"true", cmd_true}, {"false", cmd_false},
   {"which", cmd_which}, {"type", cmd_which}, {"edit", cmd_edit}, {"vi", cmd_edit},
+#if LC_WITH_NANO
+  {"nano", cmd_nano},
+#endif
   {"sh", cmd_sh}, {"source", cmd_sh}, {".", cmd_sh}, {"read", cmd_noop}, {"wait", cmd_noop},
   {"python", cmd_python}, {"python3", cmd_python}, {"lpy", cmd_python}, {"basic", cmd_basic},
 #if LC_WITH_LUA
@@ -1073,7 +1118,7 @@ const BuiltinCmd commands[] PROGMEM = {
 #endif
  
   {"uname", cmd_uname}, {"hostname", cmd_hostname}, {"uptime", cmd_uptime}, {"free", cmd_free},
-  {"df", cmd_df}, {"mount", cmd_mount}, {"dmesg", cmd_dmesg}, {"date", cmd_date}, {"cal", cmd_cal},
+  {"df", cmd_df}, {"mount", cmd_mount}, {"umount", cmd_umount}, {"dmesg", cmd_dmesg}, {"date", cmd_date}, {"cal", cmd_cal},
   {"env", cmd_env}, {"printenv", cmd_env}, {"export", cmd_export}, {"unset", cmd_unset}, {"alias", cmd_alias}, {"unalias", cmd_unalias},
   {"history", cmd_history}, {"clear", cmd_clear}, {"sleep", cmd_sleep}, {"time", cmd_time}, {"watch", cmd_watch},
   {"sync", cmd_sync}, {"nproc", cmd_nproc}, {"lscpu", cmd_lscpu}, {"cpufreq", cmd_cpufreq}, {"logger", cmd_logger},
@@ -1099,25 +1144,43 @@ const BuiltinCmd commands[] PROGMEM = {
 #if LC_WITH_SENSORS
   {"dht", cmd_dht}, {"ds18b20", cmd_ds18b20}, {"neopixel", cmd_neopixel},
 #endif
+#if LC_WITH_DISPLAY
+  {"display", cmd_display},
+#endif
+#if LC_WITH_IO2
+  {"ir", cmd_ir}, {"stepper", cmd_stepper}, {"encoder", cmd_encoder},
+#endif
+#if defined(LC_ESP32)
+  {"touchread", cmd_touchread},
+#endif
+#if LC_WITH_BLE
+  {"ble", cmd_ble},
+#endif
+#if LC_WITH_SECRET
+  {"secret", cmd_secret},
+#endif
   {"mkfs", cmd_mkfs}, {"reboot", cmd_reboot}, {"poweroff", cmd_poweroff}, {"liftfetch", cmd_liftfetch},
   {"apps", cmd_apps}, {"exit", cmd_exit}, {"logout", cmd_exit},
 };
 const int commandCount = sizeof(commands) / sizeof(commands[0]);
 
 static const char HELP[] PROGMEM =
-  "files      ls cd pwd cat touch mkdir rm rmdir cp mv tree find du stat edit tar backup restore chmod chown chgrp\n"
+  "files      ls cd pwd cat touch mkdir rm rmdir cp mv tree find du stat edit nano tar backup restore chmod chown chgrp\n"
   "text       echo printf head tail wc grep sed sort uniq cut tr rev tac tee nl diff cmp paste shuf\n"
   "           hexdump base64 md5sum sha1sum sha256sum xargs yes seq basename dirname realpath mktemp\n"
   "shell      sh source read test [ expr true false which export unset env alias unalias\n"
   "           history clear sleep time watch exit logout\n"
   "processes  ps top kill killall pidof jobs fg bg wait nohup service crontab rules\n"
-  "system     uname hostname uptime free meminfo df mount dmesg crashlog watchdog date cal sync nproc lscpu cpufreq\n"
+  "system     uname hostname uptime free meminfo df mount umount secret dmesg crashlog watchdog date cal sync nproc lscpu cpufreq\n"
   "           logger reboot poweroff mkfs liftfetch\n"
   "low level  devmem memdump regs flashread rtcmem deepsleep\n"
   "users      whoami id who passwd useradd userdel usermod groups groupadd groupdel su vncpasswd ulimit quota\n"
   "network    ifconfig wifi nslookup ping wget curl httpd ota mqtt ai\n"
   "hardware   gpio [readall|mode|write|toggle|read|pwm|edge|count|wait|pulse|shiftout|shiftin] adc led\n"
-  "           tone servo i2cdetect i2cget i2cset spi dht ds18b20 neopixel\n"
+  "           tone servo i2cdetect i2cget i2cset spi dht ds18b20 neopixel display ir stepper encoder\n"
+#if defined(LC_ESP32)
+  "           touchread ble\n"
+#endif
   "packages   apt update | install | remove | list | search | show | upgrade\n"
   "           git clone owner/repo [dir] [-p path] | git pull | git status | git log\n"
   "programs   python <file.py>   basic [file.bas]   lua <file.lua>   apps (C++ programs built into the firmware)\n"

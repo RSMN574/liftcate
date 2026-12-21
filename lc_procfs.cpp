@@ -53,7 +53,7 @@ String procfsRead(const String& p, bool& ok) {
   if (f == "version") {
     return String(F(LC_NAME " version " LC_VERSION " (" LC_CODENAME ") esp8266 core ")) + ESP.getCoreVersion() + "\n";
   }
-  if (f == "mounts") return F("littlefs / littlefs rw 0 0\nproc /proc proc ro 0 0\n");
+  if (f == "mounts") return String(F("littlefs / littlefs rw 0 0\nproc /proc proc ro 0 0\n")) + (sdMounted() ? F("sd /sd vfat rw 0 0\n") : F(""));
   if (f == "stat") {
     String s;
     for (int i = 0; i < LC_MAX_PROCS; i++)

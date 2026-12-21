@@ -26,6 +26,7 @@
 #include "lc_fs.h"
 #include "lc_limits.h"
 #include "lc_lua.h"
+#include "lc_dev.h"
 #include "lc_job.h"
 #include "lc_mqtt.h"
 #include "lc_perm.h"
@@ -172,6 +173,13 @@ static DictObj* newDict(Value& out) { DictObj* d = new DictObj(); out = mkObj(T_
   X(F_brd, "_b.rd") X(F_brestore, "_b.restore") X(F_bpop, "_b.pop") X(F_bix, "_b.ix") X(F_bbye, "_b.bye") X(F_bchr, "_b.chr") X(F_bseed, "_b.seed") X(F_bcls, "_b.cls") \
   X(F_shx, "_sh.x") X(F_shc, "_sh.c") X(F_shw, "_sh.w") X(F_shv, "_sh.v") X(F_shend, "_sh.end") X(F_sha, "_sh.a") X(F_sht, "_sh.t") X(F_shy, "_sh.y") \
   X(F_dataclass, "dataclasses.dataclass") X(F_dcfield, "dataclasses.field") X(F_asdict, "dataclasses.asdict") X(F_fromkeys, "_d.fromkeys") \
+  X(F_dinit, "display.init") X(F_dclear, "display.clear") X(F_dfill, "display.fill") X(F_dpixel, "display.pixel") \
+  X(F_dline, "display.line") X(F_drect, "display.rect") X(F_dtext, "display.text") X(F_dshow, "display.show") \
+  X(F_dprint, "display.print") X(F_dwidth, "display.width") X(F_dheight, "display.height") X(F_drgb, "display.rgb") \
+  X(F_dpower, "display.power") \
+  X(F_girrecv, "gpio.ir_recv") X(F_girsend, "gpio.ir_send") X(F_gstinit, "gpio.stepper_init") X(F_gstmove, "gpio.stepper_move") \
+  X(F_gstleft, "gpio.stepper_left") X(F_gststop, "gpio.stepper_stop") X(F_genc, "gpio.encoder") X(F_gencreset, "gpio.encoder_reset") \
+  X(F_gtouch, "gpio.touch") \
   X(F_owrite, "sys.stdout.write") X(F_oflush, "sys.stdout.flush") X(F_ewrite, "sys.stderr.write") X(F_eflush, "sys.stderr.flush")
 
 #define LPY_CONSTS(X) \
@@ -191,7 +199,7 @@ static DictObj* newDict(Value& out) { DictObj* d = new DictObj(); out = mkObj(T_
   X(MD_re, "re") X(MD_coll, "collections") X(MD_string, "string") X(MD_b64, "base64") \
   X(MD_requests, "requests") X(MD_gc, "gc") X(MD_mqtt, "mqtt") \
   X(MD_asyncio, "asyncio") X(MD_struct, "struct") X(MD_shelve, "shelve") X(MD_bas, "_b") X(MD_sh, "_sh") \
-  X(MD_dc, "dataclasses") X(MD_typing, "typing") X(MD_stdout, "sys.stdout") X(MD_stderr, "sys.stderr")
+  X(MD_display, "display") X(MD_dc, "dataclasses") X(MD_typing, "typing") X(MD_stdout, "sys.stdout") X(MD_stderr, "sys.stderr")
 
 #define LPY_METHODS(X) \
   X(M_append, "append") X(M_pop, "pop") X(M_insert, "insert") X(M_remove, "remove") \
@@ -4481,6 +4489,112 @@ static void callBuiltin(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Va
       for (int i = 0; i < k; i++) l->v.push_back(mkInt(b[i]));
       return;
     }
+    // ---- display, IR, steppers, encoders, touch (lc_dev)
+    case F_dinit: {   // init("ssd1306"[, addr]) / init("st7789", cs, dc[, rst, w, h])
+      NEED(1);
+#if LC_WITH_DISPLAY
+      String t = toStr(a[0]), err;
+      bool lcd = t == F("st7789");
+      auto ia = [&](int i, int d) { return n > i && a[i].t != T_NONE ? (lcd && i < 4 ? gpin(vm, a[i]) : asI(a[i])) : d; };
+      if (!dispInit(t, ia(1, -1), ia(2, -1), ia(3, -1), ia(4, 0), ia(5, 0), err)) lfail(vm, F("OSError"), "display: " + err);
+#else
+      lfail(vm, F("OSError"), F("no display support in this build"));
+#endif
+      return;
+    }
+#if LC_WITH_DISPLAY
+    case F_dclear: case F_dfill: case F_dpixel: case F_dline: case F_drect: case F_dtext: case F_dshow:
+    case F_dprint: case F_dwidth: case F_dheight: case F_dpower: {
+      if (!dispAuto()) { lfail(vm, F("OSError"), F("no display: display.init('ssd1306') first")); return; }
+      uint32_t white = dispColor() ? 0xFFFF : 1;
+      auto colv = [&](const Value& v, uint32_t d) -> uint32_t {
+        if (v.t == T_NONE) return d;
+        uint32_t c = d;
+        if (v.t == T_STR) { if (!dispParseColor(toStr(v), c)) lfail(vm, F("ValueError"), "unknown colour " + toStr(v)); return c; }
+        c = (uint32_t)asI(v);
+        return dispColor() ? c : (c ? 1 : 0);
+      };
+      auto col = [&](int i, uint32_t d) -> uint32_t { return n > i ? colv(a[i], d) : d; };
+      switch (id) {
+        case F_dclear: dispFill(col(0, 0)); break;
+        case F_dfill: dispFill(col(0, white)); break;
+        case F_dpixel: NEED(2); dispPixel(asI(a[0]), asI(a[1]), col(2, white)); break;
+        case F_dline: NEED(4); dispLine(asI(a[0]), asI(a[1]), asI(a[2]), asI(a[3]), col(4, white)); break;
+        case F_drect: {
+          NEED(4);
+          const Value* fk = kw.get("fill");
+          dispRect(asI(a[0]), asI(a[1]), asI(a[2]), asI(a[3]), col(4, white), n > 5 ? truthy(a[5]) : fk && truthy(*fk));
+          break;
+        }
+        case F_dtext: {   // text(s, x, y[, colour][, size=1][, bg=None]): like MicroPython's framebuf
+          NEED(3);
+          const Value* sk = kw.get("size");
+          const Value* bk = kw.get("bg");
+          int sz = n > 4 ? asI(a[4]) : sk ? asI(*sk) : 1;
+          int32_t bg = -1;
+          if (bk && bk->t != T_NONE) bg = colv(*bk, 0);
+          dispText(asI(a[1]), asI(a[2]), toStr(a[0]), sz, col(3, white), bg);
+          break;
+        }
+        case F_dshow: dispShow(); break;
+        case F_dprint: NEED(1); dispPrint(toStr(a[0])); dispShow(); break;
+        case F_dwidth: r = mkInt(dispWidth()); break;
+        case F_dheight: r = mkInt(dispHeight()); break;
+        case F_dpower: dispPower(n < 1 || truthy(a[0])); break;
+      }
+      return;
+    }
+#endif
+    case F_drgb: NEED(3); r = mkInt(LC_WITH_DISPLAY ? dispRgb(asI(a[0]), asI(a[1]), asI(a[2])) : 0); return;
+#if LC_WITH_IO2
+    case F_girrecv: {   // ir_recv(pin) -> None or (address, command); starts listening on the first call
+      NEED(1);
+      int p = gpin(vm, a[0]);
+      if (p < 0) return;
+      irListen(p);
+      uint16_t ad; uint8_t c; bool rep;
+      if (irRead(ad, c, rep) && !rep) { ListObj* l = newList(r, true); l->v.push_back(mkInt(ad)); l->v.push_back(mkInt(c)); }
+      return;
+    }
+    case F_girsend: { NEED(3); int p = gpin(vm, a[0]); if (p >= 0) irSend(p, asI(a[1]), asI(a[2])); return; }
+    case F_gstinit: {   // stepper_init(motor, [in1, in2, in3, in4]) or [step, dir]
+      NEED(2);
+      if (a[1].t != T_LIST) { lfail(vm, F("TypeError"), F("stepper_init wants a list of pins")); return; }
+      int pins[4], k = 0;
+      for (auto& x : LST(a[1])->v) { if (k < 4) { pins[k] = gpin(vm, x); if (pins[k] < 0) return; } k++; }
+      if (!stepInit(asI(a[0]), pins, k)) lfail(vm, F("ValueError"), F("motor 0 or 1, with 4 coil pins or [step, dir]"));
+      return;
+    }
+    case F_gstmove: NEED(2); if (!stepMove(asI(a[0]), asI(a[1]), n > 2 ? asI(a[2]) : 300)) lfail(vm, F("ValueError"), F("stepper_init first")); return;
+    case F_gstleft: NEED(1); r = mkInt(stepLeft(asI(a[0]))); return;
+    case F_gststop: NEED(1); stepStop(asI(a[0]), n > 1 && truthy(a[1])); return;
+    case F_genc: {   // encoder(a, b) starts an encoder and returns its count; encoder(a) reads it
+      NEED(1);
+      int pa = gpin(vm, a[0]);
+      if (pa < 0) return;
+      int e = encFind(pa);
+      if (e < 0) {
+        if (n < 2) { lfail(vm, F("ValueError"), F("encoder(a, b) the first time")); return; }
+        int pb = gpin(vm, a[1]);
+        e = encFind(-1);
+        if (pb < 0 || e < 0 || !encInit(e, pa, pb)) { if (pb >= 0) lfail(vm, F("ValueError"), F("two encoders at most, on interrupt pins")); return; }
+      }
+      r = mkInt(encRead(e));
+      return;
+    }
+    case F_gencreset: { NEED(1); int p = gpin(vm, a[0]); if (p >= 0) encReset(encFind(p)); return; }
+#else
+    case F_girrecv: case F_girsend: case F_gstinit: case F_gstmove: case F_gstleft: case F_gststop: case F_genc: case F_gencreset:
+      lfail(vm, F("OSError"), F("IR, stepper and encoder support is not in this build"));
+      return;
+#endif
+    case F_gtouch: { NEED(1); int p = gpin(vm, a[0]); if (p < 0) return; int v = touchValue(p); if (v < 0) lfail(vm, F("ValueError"), F("not a touch pin on this chip")); else r = mkInt(v); return; }
+#if !LC_WITH_DISPLAY
+    case F_dclear: case F_dfill: case F_dpixel: case F_dline: case F_drect: case F_dtext: case F_dshow:
+    case F_dprint: case F_dwidth: case F_dheight: case F_dpower:
+      lfail(vm, F("OSError"), F("no display support in this build"));
+      return;
+#endif
     case F_grtc: {  // rtc_mem(slot) reads, rtc_mem(slot, value) writes (64 slots)
       NEED(1);
       uint32_t v = n > 1 ? (uint32_t)asI(a[1]) : 0;

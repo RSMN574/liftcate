@@ -1,3 +1,4 @@
+#include "lc_dev.h"
 #include "lc_kernel.h"
 #include "lc_fs.h"
 #include "lc_limits.h"
@@ -233,6 +234,7 @@ void lcIdle() {
   shellLoop();
   heapEnd(h, &shellMem);
   schedTick();
+  devPoll();
   idleDepth--;
   delay(1);
 }

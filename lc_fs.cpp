@@ -1507,6 +1507,31 @@ class DS18X20:
     def read_temp(self, rom):
         return self.last.get(rom)
 )PY"), force);
+#if LC_WITH_CLUSTER
+  libFile("/lib/cluster.py", F(R"PY(# cluster: work on several boards. cluster.map("python /root/work.py {}", range(10)) -> outputs in order
+import os, json
+class ClusterError(Exception): pass
+def _q(s): return "'" + str(s).replace("'", "'\"'\"'") + "'"
+def _do(cmd):
+    t = os.popen("cluster " + cmd).read()
+    if not t.startswith("["): raise ClusterError(t.strip())
+    return json.loads(t)
+def nodes():
+    """names of the boards, this one included"""
+    return [n["node"] for n in _do("nodes -json")]
+def run(cmd, node=None, timeout=60):
+    """run cmd on every board (or on one): a list of {"node", "rc", "out"}"""
+    return _do("run -json -t " + str(timeout) + (" -n " + _q(node) if node else "") + " " + _q(cmd))
+def map(cmd, items, timeout=60):
+    """cmd once for each item ({} is replaced), shared among the boards; the outputs in the order of the items"""
+    items = [str(i) for i in items]
+    if not items: return []
+    r = _do("map -json -t " + str(timeout) + " " + _q(cmd) + " " + " ".join([_q(i) for i in items]))
+    for i in range(len(r)):
+        if r[i]["rc"]: raise ClusterError(items[i] + ": " + r[i]["out"].strip())
+    return [x["out"].rstrip("\n") for x in r]
+)PY"), force);
+#endif
 #if LC_WITH_ENGINES
   libFile("/lib/sqlite3.py", F(R"PY(# sqlite3: databases, as in Python. con = sqlite3.connect("/root/data.db"); con.execute("SELECT ...").fetchall()
 import _sql

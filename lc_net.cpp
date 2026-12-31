@@ -105,6 +105,7 @@ static void otaTick() { ArduinoOTA.handle(); }
 #if LC_WITH_HTTPD
 ESP8266WebServer* web = nullptr;
 void webSetupApps(ESP8266WebServer& w);  // lc_web.cpp: terminal + file manager
+void webHook();                           // lc_web.cpp: /hook/NAME
 bool webServeWww();                       // lc_web.cpp: /var/www (markdown, folder listings)
 String webContentType(const String& path);
 
@@ -168,6 +169,9 @@ static void webStart() {
     });
   webSetupApps(*web);
   web->onNotFound([]() {
+#if LC_WITH_AUTO
+    if (web->uri().startsWith("/hook/")) { webHook(); return; }
+#endif
     if (webServeWww()) return;
     if (web->uri() == "/") {
       web->send(200, "text/html", String(F("<!doctype html><meta name=viewport content='width=device-width'><title>")) + shellHostname() +
@@ -202,6 +206,9 @@ void wsdStart(); void wsdStop(); void wsdTick(); bool wsdWanted();
 #if LC_WITH_BUS
 void modbusdStart(); void modbusdStop(); void modbusdTick(); bool modbusdWanted();  // lc_bus.cpp
 void coapdStart(); void coapdStop(); void coapdTick(); bool coapdWanted();
+#endif
+#if LC_WITH_CLUSTER
+void clusterdStart(); void clusterdStop(); void clusterdTick(); bool clusterdWanted();  // lc_cluster.cpp
 #endif
 #if LC_WITH_BLE
 void bledStart(); void bledStop(); bool bledWanted();  // lc_ble.cpp
@@ -239,6 +246,9 @@ Service services[] = {
 #if LC_WITH_BUS
   {"modbusd", modbusdStart, modbusdStop, modbusdTick, 0},
   {"coapd",   coapdStart,  coapdStop,  coapdTick,  0},
+#endif
+#if LC_WITH_CLUSTER
+  {"clusterd", clusterdStart, clusterdStop, clusterdTick, 0},
 #endif
 #if LC_WITH_BLE
   {"bled",    bledStart,   bledStop,   nullptr,    0},
@@ -376,6 +386,9 @@ void netInit() {
 #if LC_WITH_BUS
   if (modbusdWanted()) serviceAutostart("modbusd");
   if (coapdWanted()) serviceAutostart("coapd");
+#endif
+#if LC_WITH_CLUSTER
+  if (clusterdWanted()) serviceAutostart("clusterd");
 #endif
 #if LC_WITH_BLE
   if (bledWanted()) serviceAutostart("bled");

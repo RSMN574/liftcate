@@ -495,6 +495,68 @@ Modbus、沒有 DTLS 的 CoAP、藍牙序列服務都沒有密碼：請在信任
 
 有 PSRAM 時，`range()` 和產生器做出的 list 上限從 2000 項變成 100000 項，`free` 會分開顯示晶片內 RAM 和 PSRAM。晶片內 RAM 低於 110 KB 時，小物件會改放 PSRAM，所以大程式執行時 WiFi 和 TLS 仍能運作。
 
+#### 資料庫：SQLite
+
+```sh
+sqlite data.db "CREATE TABLE t(id INTEGER PRIMARY KEY, at TEXT, temp REAL)"
+sqlite data.db "INSERT INTO t(at, temp) VALUES(datetime('now'), ?1)" 21.5     # SQL 後面的值會填入 ?1 ?2 ...，任何文字都安全
+sqlite -header data.db "SELECT * FROM t WHERE temp > 20"      # 給其他程式用：-csv 或 -json
+sqlite data.db .tables                # .schema 顯示建表語法
+echo "SELECT count(*) FROM t;" | sqlite data.db
+sqlite :memory: "SELECT json_extract('{\"a\":[1,2]}', '$.a[1]')"
+```
+
+SQLite 3.54.1，含 JSON 函式，資料庫可放內建 Flash 或 SD 卡。使用者只能開自己有權限的檔案，`ATTACH` 關閉。在內建 Flash 上，每次修改都會重抄檔案後段，所以多筆修改請包在一個 `BEGIN; ... COMMIT;` 裡，資料庫最好保持在幾百 KB 以內。寫入時斷電，會保留舊內容或新內容其中之一。
+
+Python 用一般的模組：`import sqlite3; con = sqlite3.connect("data.db")`，支援 `execute`、`executemany`、`executescript`、`fetchone/fetchall`、`commit`、`rollback`、`row_factory = sqlite3.Row`。超過 32 位元的整數會變成文字，一個敘述最多跑 20 秒。
+
+#### JavaScript 和 WebAssembly
+
+```sh
+js -e '[1,2,3].map(function(x) { return x * x })'
+js app.js one two                     # args 是 ["one", "two"]
+echo 'print(6 * 7)' | js              # -m KB：記憶體（1024）
+
+wasm run app.wasm one two             # WASI 程式（C、C++、Rust、Zig、TinyGo...）
+wasm call lib.wasm add 2 3            # 呼叫一個匯出的函式
+wasm run -t 10 -m 512 unknown.wasm    # 最多 10 秒、512 KB
+wasm info app.wasm                    # 看它匯入、匯出什麼
+```
+
+`js` 用 MicroQuickJS：ES5 加上部分新語法，固定為嚴格模式。可用 `print` / `console.log`、`sh("指令")`、`readFile`、`writeFile`、`appendFile`、`load`、`sleep(ms)`、`setTimeout`、`exit(n)`、`gpio.read(腳)`、`gpio.write(腳, 值)`、`gpio.mode(腳, "in|out|up|od")`、`gpio.adc(腳)`。
+
+`wasm` 是沙箱：程式只能計算、輸出、讀輸入，沒有檔案也沒有網路。`-g` 允許用 GPIO，`-s` 允許以你的身分跑 shell 指令。記憶體預設 2048 KB，用 `-m` 調整。Rust 用 `--target wasm32-wasip1` 編譯。板子的函式在 `liftcate` 模組：`gpio_mode(腳, 0 輸入 | 1 輸出 | 2 上拉 | 3 開汲極)`、`gpio_write(腳, 值)`、`gpio_read(腳)`、`adc_read(腳)`、`delay(ms)`、`millis()`、`print(ptr, len)`、`sh(cmd, len, buf, size)`。一次只能跑一個；很長又沒有迴圈或呼叫的程式碼，可能以 "stack overflow" 結束。
+
+這兩種程式都在第二個核心執行，shell 和服務照常運作。
+
+#### 自動化：事件
+
+`/etc/rules.conf` 除了 `let` 和 `when`，也能對事件反應。指令的 `$1` 是訊息，`$2` 是來源（請寫成 `"$1"`）：
+
+```sh
+when temp > 30 for 5m do gpio write 5 1            # 持續成立 5 分鐘才執行（s、m、h）
+on gpio 4 falling pullup 50ms do ws send doorbell  # rising falling change；50ms：忽略接點彈跳
+on time 07:30 weekdays do audio say 早安            # 或 mon,wed,sun / weekend
+on mqtt home/+/set do sh /root/set.sh "$1" "$2"    # broker 設定在 /etc/mqtt.conf
+on ws = lamp on do gpio write 5 1                  # 「= 文字」：只在訊息相同時執行
+on ble do echo "$1" >> /root/phone.txt             # 還有 on espnow [MAC]、on uart1、on uart2、on coap 名稱
+on hook door key s3cret do gpio write 5 1          # http://板子/hook/door?key=s3cret&d=訊息
+```
+
+`rules check` 顯示哪些行看得懂，`rules` 顯示各跑了幾次，`rules fire ws - "lamp on"` 可以試跑。指令以 root 執行。用了 `ws`、`ble`、`espnow` 或 `uart1` 的行會取走那些訊息，`ws recv` 和 Python 就收不到。沒有 `key` 的 hook 需要用 root 登入。
+
+#### 多塊板子：`cluster`
+
+```sh
+cluster join my-long-key kitchen      # 每塊板子都要：同一把金鑰（至少 8 個字元）、各自的名稱
+cluster nodes                         # 目前有誰；其他網段的板子用 cluster add IP
+cluster run uptime                    # 在每塊板子執行；-n kitchen：只在一塊
+cluster map "python /root/work.py {}" 1..100       # 每個項目一個工作，分給各板子，結果照順序
+cluster push work.py                  # 把檔案複製到其他板子
+```
+
+Python：`import cluster; cluster.map("python /root/work.py {}", range(100))`、`cluster.run("uptime")`、`cluster.nodes()`。有板子斷線時，會由別塊重做該項目，所以同一項目可能執行兩次。**拿到金鑰的人可以在每塊板子上以 root 執行指令。** 請求有簽章，也無法重送，但內容沒有加密。使用 TCP 5691、UDP 5690。
+
 ### 底層
 
 ```sh

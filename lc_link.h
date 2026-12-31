@@ -82,6 +82,11 @@ bool canSend(const CanFrame& f, String& err);
 bool canRecv(CanFrame& f);
 #endif
 
+// ---------------- lc_cluster.cpp
+#if LC_WITH_CLUSTER
+StepCmd* clusterStepNew(ShellCtx& s, int argc, String* argv);   // run, map, push; nullptr: another subcommand
+#endif
+
 // ---------------- lc_ble.cpp
 #if LC_WITH_BLE
 StepCmd* bleStepNew(int argc, String* argv);

@@ -123,6 +123,12 @@
 #ifndef LC_WITH_AUDIO
 #define LC_WITH_AUDIO LC_S3_16M   // audio: I2S amplifier, tones, WAV, MP3, Chinese speech
 #endif
+#ifndef LC_WITH_AUTO
+#define LC_WITH_AUTO  LC_S3_16M   // "on gpio/mqtt/ws/ble/hook/time ... do" and "when ... for 30s do" in rules.conf
+#endif
+#ifndef LC_WITH_CLUSTER
+#define LC_WITH_CLUSTER LC_S3_16M   // cluster: commands and files on several boards
+#endif
 #ifndef LC_WITH_ENGINES
 #define LC_WITH_ENGINES LC_S3_16M   // sqlite, js, wasm: C code in src/, put there by tools/vendor-s3.sh; needs PSRAM
 #endif

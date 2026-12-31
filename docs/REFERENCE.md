@@ -495,6 +495,68 @@ Modbus, CoAP without DTLS and the Bluetooth serial service have no password: use
 
 With PSRAM, lists from `range()` and generators may have 100000 items instead of 2000, and `free` shows the chip's own RAM and the PSRAM separately. Small objects move to PSRAM when the chip's RAM falls below 110 KB, so WiFi and TLS keep working next to a big program.
 
+#### Database: SQLite
+
+```sh
+sqlite data.db "CREATE TABLE t(id INTEGER PRIMARY KEY, at TEXT, temp REAL)"
+sqlite data.db "INSERT INTO t(at, temp) VALUES(datetime('now'), ?1)" 21.5     # values after the SQL fill ?1 ?2 ...: safe with any text
+sqlite -header data.db "SELECT * FROM t WHERE temp > 20"      # -csv or -json for other programs
+sqlite data.db .tables                # .schema shows how they were made
+echo "SELECT count(*) FROM t;" | sqlite data.db
+sqlite :memory: "SELECT json_extract('{\"a\":[1,2]}', '$.a[1]')"
+```
+
+SQLite 3.54.1 with JSON, on the internal flash or the SD card. Each user reaches only files they may read or write; `ATTACH` is off. On the internal flash a change copies the rest of the file, so put many changes into one `BEGIN; ... COMMIT;` and keep databases there below a few hundred KB. A power cut leaves the old or the new content.
+
+Python has the usual module: `import sqlite3; con = sqlite3.connect("data.db")`, `execute`, `executemany`, `executescript`, `fetchone/fetchall`, `commit`, `rollback`, `row_factory = sqlite3.Row`. Integers beyond 32 bits come back as text, and one statement may take 20 seconds at most.
+
+#### JavaScript and WebAssembly
+
+```sh
+js -e '[1,2,3].map(function(x) { return x * x })'
+js app.js one two                     # args is ["one", "two"]
+echo 'print(6 * 7)' | js              # -m KB: memory (1024)
+
+wasm run app.wasm one two             # a WASI program (C, C++, Rust, Zig, TinyGo ...)
+wasm call lib.wasm add 2 3            # one exported function
+wasm run -t 10 -m 512 unknown.wasm    # at most 10 s and 512 KB
+wasm info app.wasm                    # what it imports and exports
+```
+
+`js` is MicroQuickJS: ES5 with some newer parts, always in strict mode. There are `print` / `console.log`, `sh("cmd")`, `readFile`, `writeFile`, `appendFile`, `load`, `sleep(ms)`, `setTimeout`, `exit(n)`, `gpio.read(pin)`, `gpio.write(pin, v)`, `gpio.mode(pin, "in|out|up|od")` and `gpio.adc(pin)`.
+
+`wasm` is a sandbox: a program only computes, prints and reads its input. It has no files and no network. `-g` lets it use GPIO, `-s` lets it run shell commands as you. It gets 2048 KB of memory unless `-m` says otherwise. Build Rust with `--target wasm32-wasip1`. The board's own functions are in the module `liftcate`: `gpio_mode(pin, 0 in | 1 out | 2 pull-up | 3 open drain)`, `gpio_write(pin, v)`, `gpio_read(pin)`, `adc_read(pin)`, `delay(ms)`, `millis()`, `print(ptr, len)`, `sh(cmd, len, buf, size)`. One program at a time; very long code without a loop or a call can end in "stack overflow".
+
+Programs of both kinds run on the second core, so the shell and the services go on.
+
+#### Automation: events
+
+Next to `let` and `when`, `/etc/rules.conf` can react to events. The command gets the message as `$1` and its source as `$2` (write `"$1"`):
+
+```sh
+when temp > 30 for 5m do gpio write 5 1            # only when it stays true for 5 minutes (s, m, h)
+on gpio 4 falling pullup 50ms do ws send doorbell  # rising falling change; 50ms: ignore bouncing contacts
+on time 07:30 weekdays do audio say 早安            # or mon,wed,sun / weekend
+on mqtt home/+/set do sh /root/set.sh "$1" "$2"    # broker from /etc/mqtt.conf
+on ws = lamp on do gpio write 5 1                  # "= TEXT": only this message
+on ble do echo "$1" >> /root/phone.txt             # also: on espnow [MAC], on uart1, on uart2, on coap NAME
+on hook door key s3cret do gpio write 5 1          # http://BOARD/hook/door?key=s3cret&d=message
+```
+
+`rules check` tells which lines it understands, `rules` how often each ran, `rules fire ws - "lamp on"` tries one. Commands run as root. A line that wants `ws`, `ble`, `espnow` or `uart1` takes those messages, so `ws recv` and Python no longer see them. A hook without a `key` needs the root login.
+
+#### Several boards: `cluster`
+
+```sh
+cluster join my-long-key kitchen      # on every board: the same key (8 or more characters), a name of its own
+cluster nodes                         # who is there; cluster add IP for a board in another network
+cluster run uptime                    # on every board; -n kitchen: on one
+cluster map "python /root/work.py {}" 1..100       # one job per item, shared among the boards, answers in order
+cluster push work.py                  # copy a file to all others
+```
+
+Python: `import cluster; cluster.map("python /root/work.py {}", range(100))`, `cluster.run("uptime")`, `cluster.nodes()`. If a board disappears, another one does its item again, so an item may run twice. **Whoever has the key can run commands as root on every board.** Requests are signed and cannot be replayed, but the content is not encrypted. TCP 5691, UDP 5690.
+
 ### Low level
 
 ```sh

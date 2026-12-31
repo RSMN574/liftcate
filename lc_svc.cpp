@@ -26,6 +26,7 @@
 #include "lc_job.h"
 #include "lc_shell.h"
 #include "lc_auth.h"
+#include "lc_auto.h"
 
 static const char SVC_DIR[] PROGMEM = "/etc/services";
 static const char RULES[] PROGMEM = "/etc/rules.conf";
@@ -306,13 +307,27 @@ static bool rCond(String c, bool& known) {
   return known && acc;
 }
 
-static void runAction(const String& cmd) {
+#if LC_WITH_AUTO
+static std::vector<uint32_t> rsince;   // "for 30s": when the condition became true, 0 = it is not
+// takes " for 30s" off the end of a condition: the time in ms, 0 when there is none
+static uint32_t ruleHold(String& cond) {
+  int f = cond.lastIndexOf(F(" for "));
+  if (f < 0 || !isDigit(cond[f + 5])) return 0;
+  uint32_t n = cond.substring(f + 5).toInt();
+  char u = cond[cond.length() - 1];
+  cond = cond.substring(0, f);
+  return n * (u == 'h' ? 3600000 : u == 'm' ? 60000 : 1000);
+}
+void runAction(const String& cmd, const String* args, int nargs) {
+#else
+static void runAction(const String& cmd, const String* args = nullptr, int nargs = 0) {
+#endif
   ShellCtx ctx;
   ctx.user = "root";
   ctx.cwd = "/root";
-  Proc* p = jobSpawn(cmd, cmd, nullptr, ctx, 1, -1, false);
+  Proc* p = jobSpawn(cmd, cmd, nullptr, ctx, 1, -1, false, args, nargs);
   if (p && p->job) p->job->jout.logFile = F("/var/log/rules.log");
-  logAppend(F("/var/log/rules.log"), String(F("-- ")) + logStamp() + F(" run: ") + cmd + '\n');
+  logAppend(F("/var/log/rules.log"), String(F("-- ")) + logStamp() + (p ? F(" run: ") : F(" no free process for: ")) + cmd + '\n');
 }
 
 // one pass over /etc/rules.conf; out != nullptr: print what happens (rules check)
@@ -360,8 +375,21 @@ static uint32_t rulesPass(Print* out, bool fire) {
       String cond = l.substring(5, d), cmd = l.substring(d + 4);
       cond.trim();
       cmd.trim();
+#if LC_WITH_AUTO
+      uint32_t hold = ruleHold(cond);
+#endif
       bool known, now = rCond(cond, known);
       if (wi >= (int)rstate.size()) rstate.resize(wi + 1, 0);
+#if LC_WITH_AUTO
+      if (wi >= (int)rsince.size()) rsince.resize(wi + 1, 0);
+      if (!now || !known) rsince[wi] = 0;
+      else if (!rsince[wi]) rsince[wi] = max<uint32_t>(1, millis());
+      if (hold && now && known && millis() - rsince[wi] < hold) {
+        if (out) out->printf_P(PSTR("when %s: true for %lu of %lu s\n"), cond.c_str(), (unsigned long)(millis() - rsince[wi]) / 1000, (unsigned long)hold / 1000);
+        wi++;
+        continue;
+      }
+#endif
       bool was = rstate[wi];
       if (known) rstate[wi] = now;
       if (out) out->printf_P(PSTR("when %s: %s%s\n"), cond.c_str(), !known ? "unknown" : now ? "true" : "false",
@@ -370,6 +398,13 @@ static uint32_t rulesPass(Print* out, bool fire) {
       wi++;
       continue;
     }
+#if LC_WITH_AUTO
+    if (l.startsWith(F("on "))) {
+      String err = autoCheck(l.substring(3));
+      if (out) out->println(err.length() ? String(F("rules: ")) + err + ": " + l : l.substring(0, l.indexOf(F(" do "))) + F(": ok, waits for the event"));
+      continue;
+    }
+#endif
     if (out) out->println(String(F("rules: not understood: ")) + l);
   }
   return every;
@@ -387,6 +422,9 @@ int rulesCommand(const String& arg, Print& out) {
   out.print(fsReadFile(FPSTR(RULES)));
   out.println(F("-- values:"));
   for (auto& r : rvals) out.printf_P(PSTR("%s = %s\n"), r.name.c_str(), r.ok ? String(r.v, 2).c_str() : "?");
+#if LC_WITH_AUTO
+  autoShow(out);
+#endif
   out.println(svcUp ? F("(svcd is running)") : F("(svcd is stopped: service svcd start)"));
   return 0;
 }
@@ -420,10 +458,16 @@ void svcStart() {
 
 void svcStop() {
   svcUp = false;
+#if LC_WITH_AUTO
+  autoStop();
+#endif
   for (auto& u : usvcs) u.restartAt = 0;  // services keep running, they just are not restarted
 }
 
 void svcTick() {
+#if LC_WITH_AUTO
+  autoTick();
+#endif
   uint32_t now = millis();
   for (auto& u : usvcs)
     if (u.want && !u.pid && u.restartAt && (int32_t)(now - u.restartAt) >= 0) {

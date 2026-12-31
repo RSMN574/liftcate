@@ -67,6 +67,7 @@ struct Sink {
       size_t w = toFile ? f.write((uint8_t*)b, k * 4) : audI2s.write((uint8_t*)b, k * 4);
       if (w != (size_t)k * 4) { st->print(toFile ? F("audio: the disk is full\n") : F("audio: the I2S port takes no data\n")); return false; }
       bytes += w;
+      if (toFile && !(bytes & 0x3FFF)) delay(1);    // a file does not slow us down as the amplifier does
       d += k * ch;
       n -= k;
     }

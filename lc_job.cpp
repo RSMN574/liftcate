@@ -22,6 +22,9 @@ void JobOut::flushLog() {
   pending = String();
 }
 size_t JobOut::write(const uint8_t* b, size_t n) {
+#if LC_WITH_CLUSTER
+  if (keep) { if (keep->length() < 65536) for (size_t i = 0; i < n; i++) if (b[i] != '\r') *keep += (char)b[i]; return n; }
+#endif
   if (logFile.length()) {
     for (size_t i = 0; i < n; i++) if (b[i] != '\r') pending += (char)b[i];
     if (pending.length() > 200 || (n && b[n - 1] == '\n')) flushLog();

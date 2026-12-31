@@ -368,6 +368,9 @@ StepCmd* stepCmdNew(ShellCtx& s, int argc, String* argv) {
 #if LC_WITH_AUDIO
   if (argv[0] == "audio") return audioStepNew(s, argc, argv);
 #endif
+#if LC_WITH_CLUSTER
+  if (argv[0] == "cluster") if (StepCmd* t = clusterStepNew(s, argc, argv)) return t;
+#endif
 #if LC_WITH_ENGINES
   if (argv[0] == "js" || argv[0] == "wasm" || argv[0] == "sqlite") return engineStepNew(s, argc, argv, nullptr);
 #endif

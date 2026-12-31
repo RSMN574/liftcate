@@ -116,6 +116,9 @@ void procExit(Proc* p, int code) {
   }
   shellOnProcExit(*p);
   if (p->type == P_JOB) { svcProcExit(pid, code); cronProcExit(pid, code); }
+#if LC_WITH_CLUSTER
+  if (p->type == P_JOB) clusterProcExit(pid, code);
+#endif
   if (p->job) { jobDestroy(p->job); p->job = nullptr; }
   p->pid = 0;
   p->cmd = String();

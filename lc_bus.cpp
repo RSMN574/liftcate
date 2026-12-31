@@ -3,6 +3,7 @@
 #if LC_WITH_BUS
 #include "lc_cmds.h"
 #include "lc_job.h"
+#include "lc_auto.h"
 #include "lc_hw.h"
 #include "lc_net.h"
 #include <WiFi.h>
@@ -709,6 +710,9 @@ bool coapVarSet(const String& n, const String& v) {
   bool same = i != coapVars.end() && i->second == v;
   coapVars[n] = v;
   if (same) return true;
+#if LC_WITH_AUTO
+  autoEvent("coap", n, n, v);
+#endif
   for (auto& w : coapWatch) {
     if (w.name != n) continue;
     w.mid = ++coapMid;

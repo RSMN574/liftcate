@@ -1,5 +1,6 @@
 // lc_cmds.cpp : built-in commands - files, system, processes, users
 #include "lc_cmds.h"
+#include "lc_auto.h"
 #include "lc_basic.h"
 #include "lc_job.h"
 #include "lc_limits.h"
@@ -945,6 +946,15 @@ static int cmd_service(ARGS) {
 
 static int cmd_rules(ARGS) {
   if (argc > 1 && argv[1] == "run" && !needRoot(s, out, "rules")) return 1;
+#if LC_WITH_AUTO
+  if (argc > 2 && argv[1] == "fire") {     // rules fire mqtt home/door open   rules fire ws - "text"
+    if (!needRoot(s, out, "rules")) return 1;
+    String key = argc > 3 && argv[3] != "-" ? argv[3] : String();
+    if (autoEvent(argv[2].c_str(), key, "test", argc > 4 ? argv[4] : String())) return 0;
+    out.println(F("rules: no \"on\" line for this (svcd reads the file every 2 seconds)"));
+    return 1;
+  }
+#endif
   return rulesCommand(argc > 1 ? argv[1] : String(), out);
 }
 
@@ -1079,6 +1089,9 @@ int cmd_modbus(ARGS); int cmd_coap(ARGS); int cmd_can(ARGS);  // lc_bus.cpp
 #if LC_WITH_AUDIO
 int cmd_audio(ARGS);  // lc_audio.cpp
 #endif
+#if LC_WITH_CLUSTER
+int cmd_cluster(ARGS);  // lc_cluster.cpp
+#endif
 #if LC_WITH_ENGINES
 int cmd_engine(ARGS);  // lc_engine.cpp
 #endif
@@ -1200,6 +1213,9 @@ const BuiltinCmd commands[] PROGMEM = {
 #if LC_WITH_AUDIO
   {"audio", cmd_audio},
 #endif
+#if LC_WITH_CLUSTER
+  {"cluster", cmd_cluster},
+#endif
 #if LC_WITH_ENGINES
   {"js", cmd_engine}, {"wasm", cmd_engine}, {"sqlite", cmd_engine},
 #endif
@@ -1242,6 +1258,9 @@ static const char HELP[] PROGMEM =
 #endif
 #if LC_WITH_ENGINES
   "programs   js wasm sqlite\n"
+#endif
+#if LC_WITH_CLUSTER
+  "boards     cluster [join|nodes|run|map|push]\n"
 #endif
   "hardware   gpio [readall|mode|write|toggle|read|pwm|edge|count|wait|pulse|shiftout|shiftin] adc led\n"
   "           tone servo i2cdetect i2cget i2cset spi dht ds18b20 neopixel display ir stepper encoder\n"

@@ -1169,34 +1169,35 @@ class date(datetime):
 )PY"), force);
 #endif
 #if LC_WITH_LINK
-#define LC_PY_UART R"PY(import uart as _uart
-class UART:
-    # port 1 or 2 (0 is the serial console); read() returns None when nothing has arrived
-    def __init__(self, id=1, baudrate=115200, bits=8, parity=None, stop=1, tx=17, rx=18):
-        self.id = id
-        self.init(baudrate, bits, parity, stop, tx, rx)
-    def init(self, baudrate=115200, bits=8, parity=None, stop=1, tx=17, rx=18):
-        p = "N" if parity is None else "O" if parity else "E"
-        _uart.open(_p(tx), _p(rx), baudrate, str(bits) + p + str(stop), self.id)
-        self.buf = ""
-    def any(self):
-        return len(self.buf) + _uart.any(self.id)
-    def write(self, b):
-        return _uart.write(b, self.id)
-    def read(self, n=None):
-        self.buf += _uart.read(None, self.id)
-        if n is None:
-            n = len(self.buf)
-        r = self.buf[:n]
-        self.buf = self.buf[n:]
-        return r if r else None
-    def readline(self):
-        self.buf += _uart.read(None, self.id)
-        i = self.buf.find("\n")
-        return self.read(i + 1) if i >= 0 else None
-    def deinit(self):
-        _uart.close(self.id)
-)PY"
+// ordinary string literals: GCC 10 (ESP8266) rejects a raw string of several lines in a #define
+#define LC_PY_UART \
+  "import uart as _uart\n" \
+  "class UART:\n" \
+  "    # port 1 or 2 (0 is the serial console); read() returns None when nothing has arrived\n" \
+  "    def __init__(self, id=1, baudrate=115200, bits=8, parity=None, stop=1, tx=17, rx=18):\n" \
+  "        self.id = id\n" \
+  "        self.init(baudrate, bits, parity, stop, tx, rx)\n" \
+  "    def init(self, baudrate=115200, bits=8, parity=None, stop=1, tx=17, rx=18):\n" \
+  "        p = \"N\" if parity is None else \"O\" if parity else \"E\"\n" \
+  "        _uart.open(_p(tx), _p(rx), baudrate, str(bits) + p + str(stop), self.id)\n" \
+  "        self.buf = \"\"\n" \
+  "    def any(self):\n" \
+  "        return len(self.buf) + _uart.any(self.id)\n" \
+  "    def write(self, b):\n" \
+  "        return _uart.write(b, self.id)\n" \
+  "    def read(self, n=None):\n" \
+  "        self.buf += _uart.read(None, self.id)\n" \
+  "        if n is None:\n" \
+  "            n = len(self.buf)\n" \
+  "        r = self.buf[:n]\n" \
+  "        self.buf = self.buf[n:]\n" \
+  "        return r if r else None\n" \
+  "    def readline(self):\n" \
+  "        self.buf += _uart.read(None, self.id)\n" \
+  "        i = self.buf.find(\"\\n\")\n" \
+  "        return self.read(i + 1) if i >= 0 else None\n" \
+  "    def deinit(self):\n" \
+  "        _uart.close(self.id)\n"
 #else
 #define LC_PY_UART
 #endif

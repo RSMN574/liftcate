@@ -12,6 +12,9 @@
 #include <LittleFS.h>
 #include <time.h>
 #include <new>
+#if defined(LC_ESP32)
+#include <lwip/sockets.h>
+#endif
 #include "lc_crypto.h"
 #include "lc_kernel.h"
 #include "lc_fs.h"
@@ -158,12 +161,13 @@ static void fillMonitor() {
   uint32_t freeH = ESP.getFreeHeap();
   FSInfo fi;
   fsInfo(fi);
-  int memPct = 100 - (int)(freeH * 100 / 81920);
+  const uint32_t total = lcRamTotal();
+  int memPct = 100 - (int)((uint64_t)freeH * 100 / total);
   int diskPct = fi.totalBytes ? (int)(fi.usedBytes * 100 / fi.totalBytes) : 0;
   setLine(W_MON, 0, String(F("Host     ")) + shellHostname());
   setLine(W_MON, 1, String(F("Uptime   ")) + uptimeString());
   setLine(W_MON, 2, String(F("Load     ")) + String(loadAvg[0], 2) + ' ' + String(loadAvg[1], 2) + ' ' + String(loadAvg[2], 2));
-  setLine(W_MON, 3, String(F("Memory   ")) + (81920 - freeH) / 1024 + F("K used"), memPct, memPct > 75 ? C_BARWARN : C_TEXT);
+  setLine(W_MON, 3, String(F("Memory   ")) + (total - freeH) / 1024 + F("K used"), memPct, memPct > 75 ? C_BARWARN : C_TEXT);
   setLine(W_MON, 4, String(F("         largest free block ")) + ESP.getMaxFreeBlockSize() / 1024 + 'K', -1, C_DIM);
   setLine(W_MON, 5, String(F("Disk     ")) + (uint32_t)(fi.usedBytes / 1024) + '/' + (uint32_t)(fi.totalBytes / 1024) + 'K', diskPct);
   int rssi = WiFi.RSSI();
@@ -618,14 +622,27 @@ static void serverInit() {
   buildPixels();
 }
 
+// hands the TCP stack as much as it takes right now, without waiting; 0 = no room (or closed)
+static size_t sendSome(const uint8_t* b, size_t n) {
+#if defined(LC_ESP32)
+  // WiFiClient has no availableForWrite() on the ESP32 (Print's version always says 0)
+  // and its write() waits for room, so ask the socket itself
+  int fd = V->c.fd();
+  if (fd < 0) return 0;
+  int w = ::send(fd, b, n, MSG_DONTWAIT);
+  if (w < 0 && errno != EAGAIN && errno != EWOULDBLOCK) V->c.stop();  // vncTick() cleans up
+  return w > 0 ? w : 0;
+#else
+  size_t room = V->c.availableForWrite();
+  return room ? V->c.write(b, min<size_t>(room, n)) : 0;
+#endif
+}
+
 // writes what fits of the pending row; true when it is all out
 static bool flushOut() {
   for (;;) {
     while (V->outPos < V->outLen) {
-      size_t room = V->c.availableForWrite();
-      if (!room) return false;
-      size_t n = min<size_t>(room, V->outLen - V->outPos);
-      size_t w = V->c.write(V->out + V->outPos, n);
+      size_t w = sendSome(V->out + V->outPos, V->outLen - V->outPos);
       if (!w) return false;
       V->outPos += w;
     }

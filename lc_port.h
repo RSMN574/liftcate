@@ -141,6 +141,16 @@ bool lcSetCpuMHz(int mhz);  // false if this board cannot run at that speed
 #define RANDOM_REG32 rp2040.hwrand32()
 #endif
 
+// the RAM that getFreeHeap() is measured against: on the ESP32 only the heap itself, on the
+// others all of it (static data included, see staticRam())
+inline uint32_t lcRamTotal() {
+#if defined(LC_ESP32)
+  return heap_caps_get_total_size(MALLOC_CAP_INTERNAL);  // what the core's getFreeHeap() counts, without PSRAM
+#else
+  return LC_RAM_KB * 1024;
+#endif
+}
+
 // directory listing: the ESP8266 and Pico cores have LittleFS.openDir(); the ESP32 core only
 // walks a directory with File::openNextFile(), so LcDir wraps that in the same next() loop
 #include <FS.h>

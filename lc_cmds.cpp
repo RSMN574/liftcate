@@ -473,7 +473,7 @@ static int cmd_uptime(ARGS) {
 
 static int cmd_free(ARGS) {
   uint32_t freeH = ESP.getFreeHeap();
-  const uint32_t total = 81920;
+  const uint32_t total = lcRamTotal();
   out.println(F("              total        used        free   largest   frag"));
   out.printf_P(PSTR("Mem:   %12u %11u %11u %9u %5u%%\n"), total, total - freeH, freeH, ESP.getMaxFreeBlockSize(),
                ESP.getHeapFragmentation());
@@ -761,9 +761,9 @@ static int cmd_top(ARGS) {
 
 // meminfo: where the RAM goes
 static int cmd_meminfo(ARGS) {
-  const uint32_t total = 81920, stat = staticRam(), freeH = ESP.getFreeHeap();
+  const uint32_t total = lcRamTotal(), stat = staticRam(), freeH = ESP.getFreeHeap();
   const uint32_t heap = stat ? total - stat : total;
-  out.println(F("RAM (80 KB for programs)"));
+  out.printf_P(PSTR("RAM (%u KB for programs)\n"), (unsigned)(total / 1024));
   if (stat) out.printf_P(PSTR("  static data (.data/.bss)  %7s\n"), memK(stat).c_str());
   out.printf_P(PSTR("  heap                      %7s\n"), memK(heap).c_str());
   out.printf_P(PSTR("    used                    %7s  %u%%\n"), memK(heap - freeH).c_str(), (unsigned)((heap - freeH) * 100 / heap));

@@ -195,6 +195,11 @@ void sshStart(); void sshStop(); void sshTick();  // lc_ssh.cpp
 void vncStart(); void vncStop(); void vncTick();  // lc_vnc.cpp
 #endif
 
+#if LC_WITH_LINK
+void uartdStart(); void uartdStop(); void uartdTick(); bool uartdWanted();  // lc_link.cpp
+void wsdStart(); void wsdStop(); void wsdTick(); bool wsdWanted();
+#endif
+
 Service services[] = {
   {"telnetd", telnetStart, telnetStop, telnetTick, 0},
   {"ntpd",    ntpStart,    nullptr,    nullptr,    0},
@@ -219,6 +224,10 @@ Service services[] = {
 #endif
 #if LC_WITH_VNC
   {"vncd",    vncStart,    vncStop,    vncTick,    0},
+#endif
+#if LC_WITH_LINK
+  {"uartd",   uartdStart,  uartdStop,  uartdTick,  0},
+  {"wsd",     wsdStart,    wsdStop,    wsdTick,    0},
 #endif
 };
 const int serviceCount = sizeof(services) / sizeof(services[0]);
@@ -255,7 +264,7 @@ LcTls* netNewTls(const String& host, bool insecure, Print& out) {
   }
   // small buffers if the server supports it, otherwise TLS needs a 16 KB receive buffer
   if (BearSSL::WiFiClientSecure::probeMaxFragmentLength(host, 443, 1024)) c->setBufferSizes(1024, 1024);
-  else if (ESP.getMaxFreeBlockSize() < 22000) {
+  else if (lcMaxInternalBlock() < 22000) {
     out.printf_P(PSTR("tls: not enough memory (%u bytes free, need ~22000). Stop some jobs/services and retry.\n"),
                  ESP.getMaxFreeBlockSize());
     delete c;
@@ -345,6 +354,10 @@ void netInit() {
 #endif
 #if LC_WITH_VNC
   serviceAutostart("vncd");
+#endif
+#if LC_WITH_LINK
+  if (uartdWanted()) serviceAutostart("uartd");   // `uart bridge on` / `ws serve on` leave a config file
+  if (wsdWanted()) serviceAutostart("wsd");
 #endif
 }
 

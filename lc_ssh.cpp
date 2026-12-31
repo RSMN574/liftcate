@@ -1200,7 +1200,7 @@ static void closeConn(PGM_P why) {
 // A connection needs about 16 KB in total, and the key exchange needs one
 // contiguous 6.2 KB block for the BearSSL stack unless TLS already holds it.
 static bool sshMemoryOk() {
-  if (ESP.getFreeHeap() < 16000) return false;
+  if (lcFreeInternal() < 16000) return false;
 #ifndef HOST_MOCK
   if (stack_thunk_get_refcnt() == 0 && ESP.getMaxFreeBlockSize() < 6200 + 256) return false;
 #endif

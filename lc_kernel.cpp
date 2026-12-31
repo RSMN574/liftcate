@@ -211,6 +211,7 @@ void schedTick() {
       p.inStep = false;
     }
     heapEnd(h0, p.pid ? &p.mem : nullptr);
+    lcHeapTune();
     if (p.type == P_JOB && p.pid && p.killed) procExit(&p, 130);
 #if LC_WITH_LIMITS
     else if (p.type == P_JOB && p.pid && !limitsMemCheck(p)) procExit(&p, 137);

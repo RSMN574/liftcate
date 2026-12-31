@@ -21,6 +21,8 @@ LcEsp lcEsp;
 #include <esp_sleep.h>
 #include <esp_mac.h>
 #include <esp_flash.h>
+#include <esp_ota_ops.h>
+#include <esp_partition.h>
 #include <esp_heap_caps.h>
 #include <esp_idf_version.h>
 static RTC_NOINIT_ATTR uint32_t rtcWords[128];
@@ -34,18 +36,45 @@ extern "C" uint8_t __flash_binary_end;
 
 uint32_t LcEsp::getFreeHeap() {
 #if defined(LC_ESP32)
-  return ::ESP.getFreeHeap();
+  uint32_t f = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+#if LC_PSRAM
+  f += heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+#endif
+  return f;
 #else
   return rp2040.getFreeHeap();
 #endif
 }
 uint32_t LcEsp::getMaxFreeBlockSize() {
 #if defined(LC_ESP32)
-  return ::ESP.getMaxAllocHeap();
+  uint32_t m = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+#if LC_PSRAM
+  m = max<uint32_t>(m, heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
+#endif
+  return m;
 #else
   return rp2040.getFreeHeap();  // newlib does not say; the heap is one region
 #endif
 }
+#if LC_PSRAM
+// malloc() takes small blocks from the internal RAM and large ones from PSRAM. Internal RAM is
+// faster, but WiFi and TLS can use nothing else: keep LC_INT_RESERVE of it for them
+static const uint32_t LC_INT_RESERVE = 110 * 1024;
+bool lcHasPsram() {
+  static int8_t has = -1;
+  if (has < 0) has = heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0;
+  return has;
+}
+void lcHeapTune() {
+  static int8_t low = -1;
+  if (!lcHasPsram()) return;
+  uint32_t f = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+  int8_t want = f < LC_INT_RESERVE ? 1 : f > LC_INT_RESERVE + 16 * 1024 ? 0 : low < 0 ? 0 : low;
+  if (want == low) return;
+  low = want;
+  heap_caps_malloc_extmem_enable(low ? 0 : 1024);
+}
+#endif
 uint8_t LcEsp::getHeapFragmentation() {
   uint32_t f = getFreeHeap(), m = getMaxFreeBlockSize();
   return f ? 100 - (uint64_t)m * 100 / f : 0;
@@ -114,7 +143,21 @@ const char* LcEsp::getSdkVersion() {
 }
 uint32_t LcEsp::getSketchSize() {
 #if defined(LC_ESP32)
-  return ::ESP.getSketchSize();
+  // the core's own getSketchSize() maps and hashes the whole program each time. Add up the segment
+  // headers instead: image header (24), segments (8 + size), checksum to 16 bytes, SHA-256 (32)
+  static uint32_t size = 0;
+  if (size) return size;
+  const esp_partition_t* p = esp_ota_get_running_partition();
+  uint8_t h[24];
+  if (!p || esp_partition_read(p, 0, h, sizeof h) != ESP_OK || h[0] != 0xE9) return 0;
+  uint32_t o = 24, seg[2];
+  for (int i = 0; i < h[1]; i++) {
+    if (esp_partition_read(p, o, seg, 8) != ESP_OK || seg[1] > p->size) return 0;
+    o += 8 + seg[1];
+  }
+  o = (o + 16) & ~15u;
+  if (h[23]) o += 32;
+  return size = o;
 #else
   return (uint32_t)&__flash_binary_end - XIP_BASE;
 #endif

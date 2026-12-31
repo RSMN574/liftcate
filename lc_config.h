@@ -16,6 +16,12 @@
 #define LC_HW_BUILD 0
 #endif
 
+// LC_S3_16M=1: the ESP32-S3 firmware for 16 MB flash + 8 MB PSRAM (N16R8 modules), built by
+// tools/build-s3-16m.sh. Its app slots are 4 MB, so it has room for what the 4 MB boards leave out
+#ifndef LC_S3_16M
+#define LC_S3_16M 0
+#endif
+
 #ifndef LC_WITH_TLS
 #define LC_WITH_TLS   1   // https (ai, wget https://, ota https://)  (~ +110 KB flash)
 #endif
@@ -100,7 +106,16 @@
 #define LC_WITH_IO2   LC_NEW_DEF   // ir (NEC remotes), stepper motors, rotary encoders
 #endif
 #ifndef LC_WITH_BLE
-#define LC_WITH_BLE   0   // ble scan (ESP32, S3, C3): ~340 KB, too big next to the rest; needs a bigger app partition
+#define LC_WITH_BLE   LC_S3_16M   // ble scan (ESP32, S3, C3): ~340 KB, too big next to the rest; needs a bigger app partition
+#endif
+#ifndef LC_WITH_LINK
+#define LC_WITH_LINK  LC_S3_16M   // uart, espnow, ws: other boards and programs (~ +45 KB)
+#endif
+#ifndef LC_WITH_USB
+#define LC_WITH_USB   LC_S3_16M   // usb: keyboard and mouse on the native USB port (needs USBMode=default)
+#endif
+#ifndef LC_WITH_NETTOOLS
+#define LC_WITH_NETTOOLS LC_S3_16M   // arp netstat nmap traceroute dig nc iperf wol
 #endif
 #ifndef LC_WITH_NANO
 #define LC_WITH_NANO  LC_NEW_DEF   // nano: full-screen text editor

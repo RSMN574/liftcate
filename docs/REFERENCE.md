@@ -424,6 +424,44 @@ touchread 4                    # capacitive touch value (ESP32, S2, S3; lower = 
 
 `ble scan` needs `LC_WITH_BLE=1`, which is off in the released images: the Bluetooth stack adds about 340 KB and does not fit next to the rest. Build it yourself for the ESP32-S3 or C3 with the Huge APP partition scheme (no OTA updates then); on the classic ESP32 it runs out of IRAM.
 
+### ESP32-S3 16 MB build: links to other devices (unreleased)
+
+Only in the `esp32s3-16M` firmware (16 MB flash, 8 MB PSRAM; `tools/build-s3-16m.sh`).
+
+```sh
+uart open 17 18 115200 8N1     # TX pin, RX pin, speed, format; remembered in /etc/uart.conf. -u 2 = the second port
+uart cmd AT+GMR                # send a line and print the answer (ESP8266 AT firmware, STM32, GPS...)
+uart send hello; uart recv 5   # send a line; print what arrives for 5 s (-x: as hex)
+uart write \x01\x03\x00        # raw bytes
+uart bridge on 3001            # TCP 3001 = port 1, 3002 = port 2, for PuTTY and other tools. No password! `uart bridge off`
+
+usb type "hello\n"            # types on the computer that the S3's native USB port is plugged into (US layout, ASCII)
+usb key CTRL+ALT+T GUI+r F5    # key combinations; usb media play|next|prev|mute|volup|voldown
+usb move 100 -20; usb click right; usb scroll -3     # root only
+
+ws connect wss://host/path -m hello -n 1   # WebSocket client: send, print messages (-n how many, -t seconds, -k no certificate check)
+ws serve on 81 secret          # server at ws://board:81/?key=secret, started at boot from now on; `ws serve off`
+ws send "to every client"; ws recv 10
+
+espnow send all "hi"           # ESP-NOW: up to 250 bytes to one address or all boards, without a router
+espnow recv 30                 # address, signal, text
+espnow on 6                    # channel; both boards must be on the same one (the router's when WiFi is connected)
+espnow peer aa:bb:cc:dd:ee:ff passphrase   # encrypt messages with that board (do the same there)
+```
+
+| Command | Usage |
+|---|---|
+| `arp`, `netstat` | hosts and connections this board knows |
+| `nmap` | `nmap host [-p 22,80,1-1000]` open TCP ports, `nmap -sn` hosts on this network (ARP) |
+| `traceroute`, `dig` | `traceroute [-m hops] host`, `dig name [A\|AAAA\|MX\|TXT\|NS\|CNAME\|SOA\|SRV\|PTR] [@server]` |
+| `nc` | `nc [-u] [-w seconds] host port [text]`, `nc -l [-u] port` |
+| `iperf` | `iperf -c host [-t s]`, `iperf -s`: TCP speed, works with iperf 2 |
+| `wol` | `wol aa:bb:cc:dd:ee:ff` wakes a computer |
+
+Python: `uart.open(tx, rx, baud, fmt, port)`, `uart.write/read/any/close`, and MicroPython's `machine.UART(1, 115200, tx=17, rx=18)`; `espnow.send(mac, text)`, `espnow.recv()` -> `(mac, text)` or `None`, `espnow.on/peer`; `ws.connect(url)`, `ws.send`, `ws.recv()` (a message or `None`), `ws.close`, and for the server `ws.broadcast(text)`, `ws.next()` -> `(client, text)`, `ws.clients()`; `usb.type/key/move/click/scroll/media/ready`.
+
+With PSRAM, lists from `range()` and generators may have 100000 items instead of 2000, and `free` shows the chip's own RAM and the PSRAM separately. Small objects move to PSRAM when the chip's RAM falls below 110 KB, so WiFi and TLS keep working next to a big program.
+
 ### Low level
 
 ```sh

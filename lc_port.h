@@ -145,11 +145,36 @@ bool lcSetCpuMHz(int mhz);  // false if this board cannot run at that speed
 // others all of it (static data included, see staticRam())
 inline uint32_t lcRamTotal() {
 #if defined(LC_ESP32)
-  return heap_caps_get_total_size(MALLOC_CAP_INTERNAL);  // what the core's getFreeHeap() counts, without PSRAM
+  return heap_caps_get_total_size(MALLOC_CAP_INTERNAL) + heap_caps_get_total_size(MALLOC_CAP_SPIRAM);
 #else
   return LC_RAM_KB * 1024;
 #endif
 }
+// The RAM inside the chip. WiFi, TLS and the SSH key exchange need it even when there is PSRAM,
+// so "is there enough memory" checks for those ask here
+inline uint32_t lcFreeInternal() {
+#if defined(LC_ESP32)
+  return heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+#else
+  return ESP.getFreeHeap();
+#endif
+}
+inline uint32_t lcMaxInternalBlock() {
+#if defined(LC_ESP32)
+  return heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+#else
+  return ESP.getMaxFreeBlockSize();
+#endif
+}
+#if defined(LC_ESP32) && defined(BOARD_HAS_PSRAM)
+#define LC_PSRAM 1
+bool lcHasPsram();
+void lcHeapTune();   // from the main loop: small blocks move to PSRAM when the internal RAM gets short
+#else
+#define LC_PSRAM 0
+inline bool lcHasPsram() { return false; }
+inline void lcHeapTune() {}
+#endif
 
 // directory listing: the ESP8266 and Pico cores have LittleFS.openDir(); the ESP32 core only
 // walks a directory with File::openNextFile(), so LcDir wraps that in the same next() loop

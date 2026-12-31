@@ -6,7 +6,7 @@
 
 #define LC_MAX_ARGS   24
 #define LC_HISTORY    8
-#define LC_PIPE_MAX   6144
+#define LC_PIPE_MAX   (LC_S3_16M ? 65536 : 6144)
 
 // Buffers output (one TCP packet per line instead of per byte) and converts
 // "\n" to "\r\n" so it looks right on serial and telnet terminals.

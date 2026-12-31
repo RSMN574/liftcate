@@ -424,6 +424,44 @@ touchread 4                    # 電容觸控值（ESP32、S2、S3；ESP32 是�
 
 `ble scan` 需要 `LC_WITH_BLE=1`，發布的韌體裡是關閉的：藍牙堆疊約 340 KB，和其他功能放不下。要用請自己替 ESP32-S3 或 C3 編譯，分割選 Huge APP（就不能 OTA 更新）；傳統 ESP32 的 IRAM 不夠。
 
+### ESP32-S3 16 MB 版：連接其他裝置（尚未發佈）
+
+只有 `esp32s3-16M` 韌體有（16 MB Flash、8 MB PSRAM，用 `tools/build-s3-16m.sh` 編譯）。
+
+```sh
+uart open 17 18 115200 8N1     # TX 腳、RX 腳、速度、格式，會記在 /etc/uart.conf。-u 2 是第二個埠
+uart cmd AT+GMR                # 送出一行並印出回應（ESP8266 AT 韌體、STM32、GPS…）
+uart send hello; uart recv 5   # 送出一行；印出 5 秒內收到的資料（-x：十六進位）
+uart write \x01\x03\x00        # 原始位元組
+uart bridge on 3001            # TCP 3001 = 第 1 埠、3002 = 第 2 埠，給 PuTTY 等工具用。沒有密碼！關閉：uart bridge off
+
+usb type "hello\n"            # 在 S3 原生 USB 接上的電腦打字（美式鍵盤，只能打 ASCII）
+usb key CTRL+ALT+T GUI+r F5    # 組合鍵；usb media play|next|prev|mute|volup|voldown
+usb move 100 -20; usb click right; usb scroll -3     # 只有 root 能用
+
+ws connect wss://host/path -m hello -n 1   # WebSocket 用戶端：送出並印出訊息（-n 幾則、-t 秒數、-k 不檢查憑證）
+ws serve on 81 secret          # 伺服器在 ws://板子:81/?key=secret，之後開機自動啟動；關閉：ws serve off
+ws send "給所有用戶端"; ws recv 10
+
+espnow send all "hi"           # ESP-NOW：不用路由器，傳最多 250 位元組給一塊板子或全部
+espnow recv 30                 # 印出位址、訊號、內容
+espnow on 6                    # 頻道；兩塊板子要在同一個頻道（連上 WiFi 時就是路由器的頻道）
+espnow peer aa:bb:cc:dd:ee:ff 通關密語   # 和那塊板子的訊息加密（對方也要設定）
+```
+
+| 指令 | 用法 |
+|---|---|
+| `arp`、`netstat` | 板子知道的主機與連線 |
+| `nmap` | `nmap host [-p 22,80,1-1000]` 找開著的 TCP 埠，`nmap -sn` 找同網路的主機（ARP） |
+| `traceroute`、`dig` | `traceroute [-m 躍點] host`、`dig 名稱 [A\|AAAA\|MX\|TXT\|NS\|CNAME\|SOA\|SRV\|PTR] [@伺服器]` |
+| `nc` | `nc [-u] [-w 秒] host port [文字]`、`nc -l [-u] port` |
+| `iperf` | `iperf -c host [-t 秒]`、`iperf -s`：測 TCP 速度，可和電腦上的 iperf 2 互測 |
+| `wol` | `wol aa:bb:cc:dd:ee:ff` 喚醒電腦 |
+
+Python：`uart.open(tx, rx, baud, fmt, port)`、`uart.write/read/any/close`，以及 MicroPython 的 `machine.UART(1, 115200, tx=17, rx=18)`；`espnow.send(mac, text)`、`espnow.recv()` 回傳 `(mac, text)` 或 `None`、`espnow.on/peer`；`ws.connect(url)`、`ws.send`、`ws.recv()`（一則訊息或 `None`）、`ws.close`，伺服器端是 `ws.broadcast(text)`、`ws.next()` 回傳 `(用戶端, text)`、`ws.clients()`；`usb.type/key/move/click/scroll/media/ready`。
+
+有 PSRAM 時，`range()` 和產生器做出的 list 上限從 2000 項變成 100000 項，`free` 會分開顯示晶片內 RAM 和 PSRAM。晶片內 RAM 低於 110 KB 時，小物件會改放 PSRAM，所以大程式執行時 WiFi 和 TLS 仍能運作。
+
 ### 底層
 
 ```sh

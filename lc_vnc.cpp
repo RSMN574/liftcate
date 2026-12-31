@@ -862,7 +862,7 @@ void vncTick() {
   }
   if (!V) return;
   if (!V->c.connected()) { closeVnc(F("closed")); return; }
-  if (ESP.getFreeHeap() < VNC_LOW_HEAP) { closeVnc(F("memory is running low")); return; }
+  if (lcFreeInternal() < VNC_LOW_HEAP) { closeVnc(F("memory is running low")); return; }
   while (V->c.available() && V->rx.size() < RXCAP) V->rx.push_back(V->c.read());
   if (V->rx.size()) V->last = millis();
   size_t used = 0;

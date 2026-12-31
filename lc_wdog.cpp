@@ -148,7 +148,7 @@ void wdogBoot() {
 
 void wdogTick() {
   uint32_t now = millis();
-  uint32_t f = ESP.getFreeHeap();
+  uint32_t f = lcFreeInternal();
   if (f < minHeap) { minHeap = f; RTC[W_MINHEAP] = f; }
   if (now - lastSec < 1000) return;
   lastSec = now;

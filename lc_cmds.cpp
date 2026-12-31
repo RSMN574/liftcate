@@ -477,6 +477,13 @@ static int cmd_free(ARGS) {
   out.println(F("              total        used        free   largest   frag"));
   out.printf_P(PSTR("Mem:   %12u %11u %11u %9u %5u%%\n"), total, total - freeH, freeH, ESP.getMaxFreeBlockSize(),
                ESP.getHeapFragmentation());
+#if LC_PSRAM
+  if (lcHasPsram()) {
+    const uint32_t it = heap_caps_get_total_size(MALLOC_CAP_INTERNAL), fi = lcFreeInternal();
+    out.printf_P(PSTR(" chip: %12u %11u %11u %9u\n"), it, it - fi, fi, lcMaxInternalBlock());
+    out.printf_P(PSTR(" psram:%12u %11u %11u %9u\n"), total - it, total - it - (freeH - fi), freeH - fi, heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
+  }
+#endif
   out.printf_P(PSTR("Flash: %12u    (system %u, free for OTA %u)\n"), ESP.getFlashChipRealSize(), ESP.getSketchSize(),
                ESP.getFreeSketchSpace());
   return 0;
@@ -1056,6 +1063,12 @@ int cmd_tone(ARGS); int cmd_servo(ARGS); int cmd_i2cdetect(ARGS); int cmd_i2cget
 int cmd_ai(ARGS); int cmd_httpd(ARGS);
 int cmd_apt(ARGS);  // lc_apt.cpp
 int cmd_git(ARGS);  // lc_git.cpp
+#if LC_WITH_LINK
+int cmd_uart(ARGS); int cmd_espnow(ARGS); int cmd_ws(ARGS); int cmd_usb(ARGS);  // lc_link.cpp
+#endif
+#if LC_WITH_NETTOOLS
+int cmd_arp(ARGS); int cmd_netstat(ARGS); int cmd_nettool(ARGS); int cmd_wol(ARGS);  // lc_nettools.cpp
+#endif
 int cmd_ulimit(ARGS); int cmd_quota(ARGS);  // lc_limits.cpp
 static int cmd_help(ARGS);
 static int cmd_apps(ARGS);
@@ -1159,6 +1172,16 @@ const BuiltinCmd commands[] PROGMEM = {
 #if LC_WITH_SECRET
   {"secret", cmd_secret},
 #endif
+#if LC_WITH_LINK
+  {"uart", cmd_uart}, {"espnow", cmd_espnow}, {"ws", cmd_ws},
+#endif
+#if LC_WITH_USB
+  {"usb", cmd_usb},
+#endif
+#if LC_WITH_NETTOOLS
+  {"arp", cmd_arp}, {"netstat", cmd_netstat}, {"nmap", cmd_nettool}, {"traceroute", cmd_nettool}, {"dig", cmd_nettool},
+  {"nc", cmd_nettool}, {"iperf", cmd_nettool}, {"wol", cmd_wol},
+#endif
   {"mkfs", cmd_mkfs}, {"reboot", cmd_reboot}, {"poweroff", cmd_poweroff}, {"liftfetch", cmd_liftfetch},
   {"apps", cmd_apps}, {"exit", cmd_exit}, {"logout", cmd_exit},
 };
@@ -1176,6 +1199,16 @@ static const char HELP[] PROGMEM =
   "low level  devmem memdump regs flashread rtcmem deepsleep\n"
   "users      whoami id who passwd useradd userdel usermod groups groupadd groupdel su vncpasswd ulimit quota\n"
   "network    ifconfig wifi nslookup ping wget curl httpd ota mqtt ai\n"
+#if LC_WITH_NETTOOLS
+  "           arp netstat nmap traceroute dig nc iperf wol\n"
+#endif
+#if LC_WITH_LINK
+  "devices    uart espnow ws"
+#if LC_WITH_USB
+  " usb"
+#endif
+  "\n"
+#endif
   "hardware   gpio [readall|mode|write|toggle|read|pwm|edge|count|wait|pulse|shiftout|shiftin] adc led\n"
   "           tone servo i2cdetect i2cget i2cset spi dht ds18b20 neopixel display ir stepper encoder\n"
 #if defined(LC_ESP32)

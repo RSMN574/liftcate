@@ -3937,6 +3937,9 @@ static void linkCall(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Value
       vm.ws = new WsConn;
       v = kw.get("insecure");
       ok = vm.ws->connect(toStr(a[0]), v && truthy(*v), *vm.out);
+      int up = 0;                    // so that send() really sends, even when the program never calls recv()
+      while (ok && !(up = vm.ws->ready())) if (!lcSleep(5)) { up = -1; vm.ws->err = F("stopped"); }
+      ok = ok && up > 0;
       if (!ok) { err = vm.ws->err; delete vm.ws; vm.ws = nullptr; }
       break;
     }

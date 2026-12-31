@@ -40,6 +40,7 @@ class WsConn {
   bool accept(const WiFiClient& c) { cl.reset(new WiFiClient(c)); client = false; return true; }
   bool send(const String& data, uint8_t op = 1);
   int poll(String& msg);                   // 1: a message, 0: nothing yet, -1: closed
+  int ready() { return waiting ? handshake() : 1; }   // 1: connected, 0: handshake not finished, -1: refused
   void close();
   std::unique_ptr<WiFiClient> cl;
   String rx, part, err;

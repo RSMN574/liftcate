@@ -5,13 +5,15 @@
 # BOOTLOADER      a bootloader.bin to use instead of the stock one
 # CTAGS           folder with a ctags program, when arduino-cli could not install its own
 # EXTRA_FLAGS     more compiler defines
+# LC_VENDOR       where the fetched C engines are kept (see vendor-s3.sh)
 # The partition table is copied into a copy of the sketch: a partitions.csv in the sketch
 # folder itself would also change the 4 MB ESP32 builds.
 set -e
 SRC=$(cd "$(dirname "$0")/.." && pwd)
 OUT=$(realpath -m "${1:?usage: build-s3-16m.sh OUTDIR}")
 mkdir -p "$OUT/sketch/liftcate" "$OUT/bin"
-rm -rf "$OUT/sketch/liftcate"/*
+find "$OUT/sketch/liftcate" -maxdepth 1 -type f -delete
+"$SRC/tools/vendor-s3.sh" "$OUT/sketch/liftcate"   # SQLite, MicroQuickJS, wasm3 in src/
 cp -p "$SRC"/*.cpp "$SRC"/*.h "$SRC"/*.ino "$SRC/boards/esp32s3-16M/partitions.csv" "$OUT/sketch/liftcate/"
 [ -z "$BOOTLOADER" ] || cp -p "$BOOTLOADER" "$OUT/sketch/liftcate/bootloader.bin"
 ${ARDUINO_CLI:-arduino-cli} compile \

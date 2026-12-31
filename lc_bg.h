@@ -12,6 +12,17 @@ struct BgState {
   BgState() { mx = xSemaphoreCreateMutex(); }
   ~BgState() { vSemaphoreDelete(mx); }
   void print(const String& s) { xSemaphoreTake(mx, portMAX_DELAY); if (buf.length() < 16384) buf += s; xSemaphoreGive(mx); }
+  // for programs: waits while the reader is behind instead of dropping text
+  void write(const char* d, size_t n) {
+    while (!stop) {
+      xSemaphoreTake(mx, portMAX_DELAY);
+      bool room = buf.length() < 8192;
+      if (room) buf.concat(d, n);
+      xSemaphoreGive(mx);
+      if (room) return;
+      delay(5);
+    }
+  }
   String take() { String s; xSemaphoreTake(mx, portMAX_DELAY); s = std::move(buf); buf = String(); xSemaphoreGive(mx); return s; }
  private:
   SemaphoreHandle_t mx;

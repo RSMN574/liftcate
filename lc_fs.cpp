@@ -1507,6 +1507,125 @@ class DS18X20:
     def read_temp(self, rom):
         return self.last.get(rom)
 )PY"), force);
+#if LC_WITH_ENGINES
+  libFile("/lib/sqlite3.py", F(R"PY(# sqlite3: databases, as in Python. con = sqlite3.connect("/root/data.db"); con.execute("SELECT ...").fetchall()
+import _sql
+apilevel = "2.0"
+paramstyle = "qmark"
+class Error(Exception): pass
+class DatabaseError(Error): pass
+class OperationalError(DatabaseError): pass
+class IntegrityError(DatabaseError): pass
+class ProgrammingError(DatabaseError): pass
+
+def _run(h, sql, args, script):
+    try:
+        return _sql.run(h, sql, args, script)
+    except OSError as e:
+        m = str(e)
+        if "constraint failed" in m: raise IntegrityError(m)
+        if "parameters, got" in m or "one statement" in m or "closed" in m: raise ProgrammingError(m)
+        raise OperationalError(m)
+
+class Row:
+    def __init__(self, cur, vals):
+        self._k = [d[0] for d in cur.description]
+        self._v = vals
+    def keys(self): return self._k
+    def __getitem__(self, i): return self._v[self._k.index(i)] if isinstance(i, str) else self._v[i]
+    def __len__(self): return len(self._v)
+    def __iter__(self): return iter(self._v)
+    def __repr__(self): return "<Row " + str(dict(zip(self._k, self._v))) + ">"
+
+class Cursor:
+    def __init__(self, con):
+        self.connection = con
+        self.description = None
+        self.lastrowid = None
+        self.rowcount = -1
+        self._rows = []
+        self._i = 0
+    def _do(self, sql, args):
+        w = sql.strip()[:7].upper()
+        if self.connection.isolation_level is not None and (w[:6] in ("INSERT", "UPDATE", "DELETE") or w == "REPLACE"):
+            self.connection._begin()
+        r = _run(self.connection._h, sql, args, False)
+        if w[:5] == "BEGIN": self.connection.in_transaction = True
+        elif w[:6] == "COMMIT" or w[:3] == "END" or w == "ROLLBAC": self.connection.in_transaction = False
+        self.description = None if r[0] is None else [(c, None, None, None, None, None, None) for c in r[0]]
+        self._rows = r[1]
+        self._i = 0
+        self.rowcount = r[2] if r[0] is None else -1
+        if w[:6] == "INSERT" or w == "REPLACE": self.lastrowid = r[3]
+    def execute(self, sql, args=()):
+        self._do(sql, args)
+        return self
+    def executemany(self, sql, rows):
+        n = 0
+        for a in rows:
+            self._do(sql, a)
+            n += self.rowcount
+        self.rowcount = n
+        return self
+    def executescript(self, sql):
+        self.connection.commit()
+        _run(self.connection._h, sql, (), True)
+        return self
+    def fetchone(self):
+        if self._i >= len(self._rows): return None
+        r = self._rows[self._i]
+        self._i += 1
+        f = self.connection.row_factory
+        return f(self, r) if f else r
+    def fetchmany(self, n=1):
+        l = []
+        while len(l) < n and self._i < len(self._rows): l.append(self.fetchone())
+        return l
+    def fetchall(self): return self.fetchmany(len(self._rows))
+    def __iter__(self): return self
+    def __next__(self):
+        r = self.fetchone()
+        if r is None: raise StopIteration
+        return r
+    def close(self): self._rows = []
+
+class Connection:
+    def __init__(self, path):
+        try:
+            self._h = _sql.open(path)
+        except OSError as e:
+            raise OperationalError(str(e))
+        self.row_factory = None
+        self.isolation_level = ""
+        self.in_transaction = False
+    def _begin(self):
+        if not self.in_transaction:
+            _run(self._h, "BEGIN", (), False)
+            self.in_transaction = True
+    def cursor(self): return Cursor(self)
+    def execute(self, sql, args=()): return Cursor(self).execute(sql, args)
+    def executemany(self, sql, rows): return Cursor(self).executemany(sql, rows)
+    def executescript(self, sql): return Cursor(self).executescript(sql)
+    def commit(self):
+        if self.in_transaction:
+            _run(self._h, "COMMIT", (), False)
+            self.in_transaction = False
+    def rollback(self):
+        if self.in_transaction:
+            _run(self._h, "ROLLBACK", (), False)
+            self.in_transaction = False
+    def close(self):
+        if self._h >= 0: _sql.close(self._h)
+        self._h = -1
+    def __enter__(self): return self
+    def __exit__(self, t, v, tb):
+        if t is None: self.commit()
+        else: self.rollback()
+        return False
+
+def connect(database, timeout=5): return Connection(database)
+)PY"), force);
+#endif
 #endif
 }
 

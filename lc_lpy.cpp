@@ -30,6 +30,7 @@
 #include "lc_job.h"
 #include "lc_mqtt.h"
 #include "lc_link.h"
+#include "lc_engine.h"
 #include "lc_perm.h"
 #include "lc_mem.h"
 #include "lc_hw.h"
@@ -156,7 +157,14 @@ static DictObj* newDict(Value& out) { DictObj* d = new DictObj(); out = mkObj(T_
 #define LPY_AUD_FUNCS(X)
 #define LPY_AUD_MODS(X)
 #endif
-#define LPY_FUNCS(X) LPY_LINK_FUNCS(X) LPY_USB_FUNCS(X) LPY_BUS_FUNCS(X) LPY_BLE_FUNCS(X) LPY_AUD_FUNCS(X) \
+#if LC_WITH_ENGINES
+#define LPY_ENG_FUNCS(X) X(F_sqopen, "_sql.open") X(F_sqrun, "_sql.run") X(F_sqclose, "_sql.close")
+#define LPY_ENG_MODS(X) X(MD__sql, "_sql")
+#else
+#define LPY_ENG_FUNCS(X)
+#define LPY_ENG_MODS(X)
+#endif
+#define LPY_FUNCS(X) LPY_LINK_FUNCS(X) LPY_ENG_FUNCS(X) LPY_USB_FUNCS(X) LPY_BUS_FUNCS(X) LPY_BLE_FUNCS(X) LPY_AUD_FUNCS(X) \
   X(F_print, "print") X(F_len, "len") X(F_str, "str") X(F_int, "int") X(F_float, "float") \
   X(F_bool, "bool") X(F_range, "range") X(F_abs, "abs") X(F_min, "min") X(F_max, "max") \
   X(F_sum, "sum") X(F_input, "input") X(F_type, "type") X(F_list, "list") X(F_tuple, "tuple") \
@@ -245,7 +253,7 @@ static DictObj* newDict(Value& out) { DictObj* d = new DictObj(); out = mkObj(T_
   X(C_punct, "string.punctuation") X(C_ws, "string.whitespace") X(C_printable, "string.printable") \
   X(C_versioninfo, "sys.version_info") X(C_environ, "os.environ")
 
-#define LPY_MODULES(X) LPY_LINK_MODS(X) LPY_USB_MODS(X) LPY_BUS_MODS(X) LPY_BLE_MODS(X) LPY_AUD_MODS(X) X(MD_time, "time") X(MD_math, "math") X(MD_random, "random") \
+#define LPY_MODULES(X) LPY_LINK_MODS(X) LPY_USB_MODS(X) LPY_BUS_MODS(X) LPY_BLE_MODS(X) LPY_AUD_MODS(X) LPY_ENG_MODS(X) X(MD_time, "time") X(MD_math, "math") X(MD_random, "random") \
   X(MD_os, "os") X(MD_sys, "sys") X(MD_gpio, "gpio") X(MD_path, "os.path") X(MD_json, "json") \
   X(MD_re, "re") X(MD_coll, "collections") X(MD_string, "string") X(MD_b64, "base64") \
   X(MD_requests, "requests") X(MD_gc, "gc") X(MD_mqtt, "mqtt") \
@@ -415,6 +423,9 @@ static void shelfKeys(LpyVM& vm, ShelfObj* sh, std::vector<Value>& keys, std::ve
 
 class MqttClient;
 struct LpyVM {
+#if LC_WITH_ENGINES
+  std::vector<int> sql;        // open databases (/lib/sqlite3.py)
+#endif
 #if LC_WITH_LINK
   WsConn* ws = nullptr;        // ws.connect() of this program
 #endif
@@ -3875,6 +3886,10 @@ static void lpyNetCleanup(LpyVM& vm) {   // the program ended: close its connect
 #if LC_WITH_LINK
   if (vm.ws) { vm.ws->close(); delete vm.ws; vm.ws = nullptr; }
 #endif
+#if LC_WITH_ENGINES
+  for (int h : vm.sql) sqlClose(h);
+  vm.sql.clear();
+#endif
 }
 
 #if LC_WITH_LINK || LC_WITH_BLE
@@ -4095,6 +4110,54 @@ static void busCall(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Value&
 #endif
   }
   if (!ok) lfail(vm, F("OSError"), err);
+}
+#endif
+
+#if LC_WITH_ENGINES
+// _sql: what /lib/sqlite3.py is made of. run() -> [columns or None, rows, changes, last row id]
+static void sqlCall(LpyVM& vm, int id, Value* a, int n, Value& r) {
+  String err;
+  if (n < (id == F_sqrun ? 4 : 1)) { lfail(vm, F("TypeError"), F("missing arguments")); return; }
+  if (id == F_sqclose) { int h = asI(a[0]); sqlClose(h); for (size_t i = 0; i < vm.sql.size(); i++) if (vm.sql[i] == h) vm.sql.erase(vm.sql.begin() + i--); return; }
+  if (id == F_sqopen) {
+    int h = sqlOpen(*vm.ctx, toStr(a[0]), err);
+    if (h < 0) { lfail(vm, F("OSError"), err); return; }
+    vm.sql.push_back(h);
+    r = mkInt(h);
+    return;
+  }
+  bool mine = false;
+  for (int h : vm.sql) mine |= h == asI(a[0]);
+  std::vector<Value> p;
+  if (!toVec(vm, a[2], p)) return;
+  std::vector<SqlVal> v;
+  for (auto& x : p) {
+    if (x.t == T_NONE) v.push_back({'n', 0, 0, String()});
+    else if (x.t == T_INT || x.t == T_BOOL) v.push_back({'i', asI(x), 0, String()});
+    else if (x.t == T_FLOAT) { char b[24]; snprintf(b, sizeof b, "%.7g", asF(x)); v.push_back({'f', 0, atof(b), String()}); }   // 0.1 stays 0.1
+    else v.push_back({'s', 0, 0, toStr(x)});
+  }
+  SqlResult q;
+  if (!mine) err = F("Cannot operate on a closed database.");
+  if (!mine || !sqlRun(asI(a[0]), toStr(a[1]), v, truthy(a[3]), q, err)) { lfail(vm, F("OSError"), err); return; }
+  std::vector<Value> cols, rows, out;
+  for (auto& c : q.cols) cols.push_back(mkStr(c));
+  for (auto& row : q.rows) {
+    std::vector<Value> l;
+    for (auto& x : row) {
+      if (x.t == 'n') l.push_back(Value());
+      else if (x.t == 'i' && x.i == (int32_t)x.i) l.push_back(mkInt(x.i));
+      else if (x.t == 'i') l.push_back(mkStr(String((long long)x.i)));     // does not fit Python's 32 bits here
+      else if (x.t == 'f') l.push_back(mkFloat(x.f));
+      else l.push_back(mkStr(x.s));
+    }
+    rows.push_back(listFrom(std::move(l), true));
+  }
+  out.push_back(q.isQuery ? listFrom(std::move(cols), false) : Value());
+  out.push_back(listFrom(std::move(rows), false));
+  out.push_back(mkInt(q.changes));
+  out.push_back(mkInt(q.lastId));
+  r = listFrom(std::move(out), false);
 }
 #endif
 
@@ -5466,6 +5529,9 @@ static void callBuiltin(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Va
     case F_autone: case F_auplay: case F_ausay: case F_aubusy: case F_austop: case F_auvol:
       busCall(vm, id, a, n, kw, r);
       return;
+#endif
+#if LC_WITH_ENGINES
+    case F_sqopen: case F_sqrun: case F_sqclose: sqlCall(vm, id, a, n, r); return;
 #endif
     case F_mqconnect: case F_mqpub: case F_mqsub: case F_mqcheck: case F_mqclose:
       mqttCall(vm, id, a, n, kw, r);

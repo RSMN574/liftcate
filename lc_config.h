@@ -123,6 +123,9 @@
 #ifndef LC_WITH_AUDIO
 #define LC_WITH_AUDIO LC_S3_16M   // audio: I2S amplifier, tones, WAV, MP3, Chinese speech
 #endif
+#ifndef LC_WITH_ENGINES
+#define LC_WITH_ENGINES LC_S3_16M   // sqlite, js, wasm: C code in src/, put there by tools/vendor-s3.sh; needs PSRAM
+#endif
 #ifndef LC_WITH_NANO
 #define LC_WITH_NANO  LC_NEW_DEF   // nano: full-screen text editor
 #endif

@@ -15,6 +15,7 @@
 #include "lc_job.h"
 #include "lc_mqtt.h"
 #include "lc_link.h"
+#include "lc_engine.h"
 StepCmd* devStepNew(int argc, String* argv);  // lc_cmds_dev.cpp
 // ping sends real ICMP echo requests: lwIP raw API on ESP8266 / Pico, a raw socket on ESP32.
 // The emulator (and `ping -p PORT`) times a TCP connect instead
@@ -366,6 +367,9 @@ StepCmd* stepCmdNew(ShellCtx& s, int argc, String* argv) {
 #endif
 #if LC_WITH_AUDIO
   if (argv[0] == "audio") return audioStepNew(s, argc, argv);
+#endif
+#if LC_WITH_ENGINES
+  if (argv[0] == "js" || argv[0] == "wasm" || argv[0] == "sqlite") return engineStepNew(s, argc, argv, nullptr);
 #endif
 #if LC_WITH_NETTOOLS
   if (StepCmd* t = nettoolStepNew(argc, argv)) return t;

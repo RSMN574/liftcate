@@ -685,7 +685,14 @@ static int cmd_logger(ARGS) {
 
 static int cmd_time(ARGS) {
   String c;
-  for (int i = 1; i < argc; i++) { if (i > 1) c += ' '; c += argv[i]; }
+  for (int i = 1; i < argc; i++) {   // time 'a command line'  or  time cmd arg...: an argument stays one word
+    if (i > 1) c += ' ';
+    bool plain = argc == 2 || (argv[i].length() && strcspn(argv[i].c_str(), " ;|&<>()$`\\\"'*?#~\t\n") == argv[i].length());
+    if (plain) { c += argv[i]; continue; }
+    String q = argv[i];
+    q.replace("'", "'\"'\"'");
+    c += '\'' + q + '\'';
+  }
   uint32_t t0 = micros();
   int rc = jobRunSync(c, s, out);
   uint32_t us = micros() - t0;
@@ -1072,6 +1079,9 @@ int cmd_modbus(ARGS); int cmd_coap(ARGS); int cmd_can(ARGS);  // lc_bus.cpp
 #if LC_WITH_AUDIO
 int cmd_audio(ARGS);  // lc_audio.cpp
 #endif
+#if LC_WITH_ENGINES
+int cmd_engine(ARGS);  // lc_engine.cpp
+#endif
 #if LC_WITH_NETTOOLS
 int cmd_arp(ARGS); int cmd_netstat(ARGS); int cmd_nettool(ARGS); int cmd_wol(ARGS);  // lc_nettools.cpp
 #endif
@@ -1190,6 +1200,9 @@ const BuiltinCmd commands[] PROGMEM = {
 #if LC_WITH_AUDIO
   {"audio", cmd_audio},
 #endif
+#if LC_WITH_ENGINES
+  {"js", cmd_engine}, {"wasm", cmd_engine}, {"sqlite", cmd_engine},
+#endif
 #if LC_WITH_NETTOOLS
   {"arp", cmd_arp}, {"netstat", cmd_netstat}, {"nmap", cmd_nettool}, {"traceroute", cmd_nettool}, {"dig", cmd_nettool},
   {"nc", cmd_nettool}, {"iperf", cmd_nettool}, {"wol", cmd_wol},
@@ -1226,6 +1239,9 @@ static const char HELP[] PROGMEM =
   " audio"
 #endif
   "\n"
+#endif
+#if LC_WITH_ENGINES
+  "programs   js wasm sqlite\n"
 #endif
   "hardware   gpio [readall|mode|write|toggle|read|pwm|edge|count|wait|pulse|shiftout|shiftin] adc led\n"
   "           tone servo i2cdetect i2cget i2cset spi dht ds18b20 neopixel display ir stepper encoder\n"

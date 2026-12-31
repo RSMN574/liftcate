@@ -7,6 +7,7 @@
 #include "lc_shell.h"
 #include "lc_fs.h"
 #include "lc_kernel.h"
+#include "lc_auto.h"
 #include "lc_webgz.h"
 
 extern String webUser;
@@ -131,6 +132,18 @@ static void sendDirIndex(const String& url, const String& dir) {
   h += F("</table></body></html>");
   W->send(200, F("text/html; charset=utf-8"), h);
 }
+
+#if LC_WITH_AUTO
+// /hook/NAME runs the "on hook NAME" lines of rules.conf. The message is the body or ?d=; the caller
+// needs the line's key (?key=) or a login as root
+void webHook() {
+  String name = ESP8266WebServer::urlDecode(W->uri()).substring(6);
+  if (!autoHookKey(name, W->arg("key")) && !webAuth(true)) return;
+  String msg = W->hasArg("d") ? W->arg("d") : W->arg("plain");
+  bool ok = autoEvent("hook", name, W->client().remoteIP().toString(), msg);
+  W->send(ok ? 200 : 404, F("text/plain"), ok ? F("ok\n") : F("no such hook\n"));
+}
+#endif
 
 bool webServeWww() {
   if (!W) return false;

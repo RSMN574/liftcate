@@ -418,11 +418,144 @@ secret status
 ### ESP32：BLE、觸控、雙核心（0.13.0）
 
 ```sh
-ble scan 5                     # 掃描 5 秒的藍牙 LE 裝置：位址、RSSI、名稱（要自己編譯，見下方）
+ble scan 5                     # 掃描 5 秒的藍牙 LE 裝置：位址、RSSI、名稱（S3 16 MB 版，或自己編譯，見下方）
 touchread 4                    # 電容觸控值（ESP32、S2、S3；ESP32 是摸到時數值變小）
 ```
 
-`ble scan` 需要 `LC_WITH_BLE=1`，發布的韌體裡是關閉的：藍牙堆疊約 340 KB，和其他功能放不下。要用請自己替 ESP32-S3 或 C3 編譯，分割選 Huge APP（就不能 OTA 更新）；傳統 ESP32 的 IRAM 不夠。
+`ble scan` 需要 `LC_WITH_BLE=1`，只有 ESP32-S3 16 MB 版（下一節）有開，其他韌體是關閉的：藍牙堆疊約 340 KB，和其他功能放不下。要用請自己替 ESP32-S3 或 C3 編譯，分割選 Huge APP（就不能 OTA 更新）；傳統 ESP32 的 IRAM 不夠。
+
+### ESP32-S3 16 MB 版：連接其他裝置（尚未發佈）
+
+只有 `esp32s3-16M` 韌體有（16 MB Flash、8 MB PSRAM，用 `tools/build-s3-16m.sh` 編譯）。
+
+```sh
+uart open 17 18 115200 8N1     # TX 腳、RX 腳、速度、格式，會記在 /etc/uart.conf。-u 2 是第二個埠
+uart cmd AT+GMR                # 送出一行並印出回應（ESP8266 AT 韌體、STM32、GPS…）
+uart send hello; uart recv 5   # 送出一行；印出 5 秒內收到的資料（-x：十六進位）
+uart write \x01\x03\x00        # 原始位元組
+uart bridge on 3001            # TCP 3001 = 第 1 埠、3002 = 第 2 埠，給 PuTTY 等工具用。沒有密碼！關閉：uart bridge off
+
+usb type "hello\n"            # 在 S3 原生 USB 接上的電腦打字（美式鍵盤，只能打 ASCII）
+usb key CTRL+ALT+T GUI+r F5    # 組合鍵；usb media play|next|prev|mute|volup|voldown
+usb move 100 -20; usb click right; usb scroll -3     # 只有 root 能用
+
+ws connect wss://host/path -m hello -n 1   # WebSocket 用戶端：送出並印出訊息（-n 幾則、-t 秒數、-k 不檢查憑證）
+ws serve on 81 secret          # 伺服器在 ws://板子:81/?key=secret，之後開機自動啟動；關閉：ws serve off
+ws send "給所有用戶端"; ws recv 10
+
+espnow send all "hi"           # ESP-NOW：不用路由器，傳最多 250 位元組給一塊板子或全部
+espnow recv 30                 # 印出位址、訊號、內容
+espnow on 6                    # 頻道；兩塊板子要在同一個頻道（連上 WiFi 時就是路由器的頻道）
+espnow peer aa:bb:cc:dd:ee:ff 通關密語   # 和那塊板子的訊息加密（對方也要設定）
+```
+
+| 指令 | 用法 |
+|---|---|
+| `arp`、`netstat` | 板子知道的主機與連線 |
+| `nmap` | `nmap host [-p 22,80,1-1000]` 找開著的 TCP 埠，`nmap -sn` 找同網路的主機（ARP） |
+| `traceroute`、`dig` | `traceroute [-m 躍點] host`、`dig 名稱 [A\|AAAA\|MX\|TXT\|NS\|CNAME\|SOA\|SRV\|PTR] [@伺服器]` |
+| `nc` | `nc [-u] [-w 秒] host port [文字]`、`nc -l [-u] port` |
+| `iperf` | `iperf -c host [-t 秒]`、`iperf -s`：測 TCP 速度，可和電腦上的 iperf 2 互測 |
+| `wol` | `wol aa:bb:cc:dd:ee:ff` 喚醒電腦 |
+
+Python：`uart.open(tx, rx, baud, fmt, port)`、`uart.write/read/any/close`，以及 MicroPython 的 `machine.UART(1, 115200, tx=17, rx=18)`；`espnow.send(mac, text)`、`espnow.recv()` 回傳 `(mac, text)` 或 `None`、`espnow.on/peer`；`ws.connect(url)`、`ws.send`、`ws.recv()`（一則訊息或 `None`）、`ws.close`，伺服器端是 `ws.broadcast(text)`、`ws.next()` 回傳 `(用戶端, text)`、`ws.clients()`；`usb.type/key/move/click/scroll/media/ready`。
+
+```sh
+ble scan 5                     # 附近裝置的位址、訊號、名稱和服務
+ble services "Mi Band"         # 列出一個裝置（位址或名稱）的服務，再對其中一個特徵 read / write / notify
+ble read aa:bb:cc:dd:ee:ff 2a19 -x;  ble write 裝置 UUID -x 01ff;  ble notify 裝置 2a37 30
+ble serve on my-board          # 讓板子當藍牙裝置：給手機 App 用的序列服務（Nordic UART），之後開機也會自動開啟
+ble send "23.5 C"; ble recv 30 # 和手機互傳文字。沒有配對、沒有密碼
+ble add 181a 2a6e rn 21.5      # 自己的服務和特徵（r 讀、w 寫、n 通知），在 ble serve on 或重開機後生效
+ble set 2a6e 22.0; ble get 2a6e
+
+modbus read 192.168.1.50 0 10             # 用 TCP 讀 10 個保持暫存器；-t ir|co|di、-i 站號、-f s16|hex|u32|s32|f32、-w 低字組在前
+modbus write 192.168.1.50 20 3.25 -f f32
+uart open 17 18 9600 8E1 21               # RTU：先開序列埠；21 是 RS-485 收發器的 DE/RE 腳（由硬體控制）
+modbus read uart1 -i 7 0 2
+modbus serve tcp; modbus serve rtu 1 9    # 讓板子當設備（UART 1、站號 9）：hr、ir、co、di 各 0-255；關閉：modbus serve off
+modbus set hr 0 215; modbus get co 0 8    # 板子自己伺服器的暫存器
+
+coap get coap://host/path;  coap put coap://host/path 文字;  coap observe coap://host/path 60
+coap serve on [埠] [ro]        # /var/名稱 的值（可讀、寫、觀察）、/sys/uptime free temp version、/.well-known/core
+coap var lamp on; coap var lamp   # 在板子上設定（會通知觀察者）和讀取一個值
+
+can open 4 5 500               # TX RX kbit/s，要接收發器（SN65HVD230、TJA1051）；-l 只聽，-t 自我測試（TX 直接接 RX）
+can send 123#DEADBEEF 18DAF110#0201; can recv 10 -i 123; can status
+
+audio pins 15 16 17            # I2S 擴大機（MAX98357A）或 DAC（PCM5102）的 BCLK LRC DIN
+audio beep; audio tone 440:200 0:50 880:200; audio volume 60
+audio play song.mp3 -b         # MP3 或 PCM WAV；-b 立刻返回，-o out.wav 改成寫入檔案
+audio voice get; audio say 現在溫度25度   # 中文語音；語音檔（2.9 MB）是 Espressif 的，第一次要從他們的 esp-sr 下載
+```
+
+Python：`modbus.read(target, addr, count, type="hr", unit=1)` 回傳 list、`modbus.write(target, addr, 值或 list, ...)`、自己的伺服器用 `modbus.get/set(type, addr)`；`coap.get(url)`、`coap.put/post(url, text)`、`coap.var(name[, value])`；`can.open(tx, rx, 500)`、`can.send(id, [位元組])`、`can.recv()` 回傳 `(id, [位元組])` 或 `None`；`ble.serve(name)`、`ble.send(text)`、`ble.recv()` 回傳 `(特徵或 "uart", text)` 或 `None`、`ble.set/get(uuid)`；`audio.tone(hz, ms)`、`audio.play(file)`、`audio.say(text)`、`audio.busy()`、`audio.stop()`、`audio.volume(n)`。聲音在背景播放。
+
+Modbus、沒有 DTLS 的 CoAP、藍牙序列服務都沒有密碼：請在信任的網路使用。
+
+有 PSRAM 時，`range()` 和產生器做出的 list 上限從 2000 項變成 100000 項，`free` 會分開顯示晶片內 RAM 和 PSRAM。晶片內 RAM 低於 110 KB 時，小物件會改放 PSRAM，所以大程式執行時 WiFi 和 TLS 仍能運作。
+
+#### 資料庫：SQLite
+
+```sh
+sqlite data.db "CREATE TABLE t(id INTEGER PRIMARY KEY, at TEXT, temp REAL)"
+sqlite data.db "INSERT INTO t(at, temp) VALUES(datetime('now'), ?1)" 21.5     # SQL 後面的值會填入 ?1 ?2 ...，任何文字都安全
+sqlite -header data.db "SELECT * FROM t WHERE temp > 20"      # 給其他程式用：-csv 或 -json
+sqlite data.db .tables                # .schema 顯示建表語法
+echo "SELECT count(*) FROM t;" | sqlite data.db
+sqlite :memory: "SELECT json_extract('{\"a\":[1,2]}', '$.a[1]')"
+```
+
+SQLite 3.54.1，含 JSON 函式，資料庫可放內建 Flash 或 SD 卡。使用者只能開自己有權限的檔案，`ATTACH` 關閉。在內建 Flash 上，每次修改都會重抄檔案後段，所以多筆修改請包在一個 `BEGIN; ... COMMIT;` 裡，資料庫最好保持在幾百 KB 以內。寫入時斷電，會保留舊內容或新內容其中之一。
+
+Python 用一般的模組：`import sqlite3; con = sqlite3.connect("data.db")`，支援 `execute`、`executemany`、`executescript`、`fetchone/fetchall`、`commit`、`rollback`、`row_factory = sqlite3.Row`。超過 32 位元的整數會變成文字，一個敘述最多跑 20 秒。
+
+#### JavaScript 和 WebAssembly
+
+```sh
+js -e '[1,2,3].map(function(x) { return x * x })'
+js app.js one two                     # args 是 ["one", "two"]
+echo 'print(6 * 7)' | js              # -m KB：記憶體（1024）
+
+wasm run app.wasm one two             # WASI 程式（C、C++、Rust、Zig、TinyGo...）
+wasm call lib.wasm add 2 3            # 呼叫一個匯出的函式
+wasm run -t 10 -m 512 unknown.wasm    # 最多 10 秒、512 KB
+wasm info app.wasm                    # 看它匯入、匯出什麼
+```
+
+`js` 用 MicroQuickJS：ES5 加上部分新語法，固定為嚴格模式。可用 `print` / `console.log`、`sh("指令")`、`readFile`、`writeFile`、`appendFile`、`load`、`sleep(ms)`、`setTimeout`、`exit(n)`、`gpio.read(腳)`、`gpio.write(腳, 值)`、`gpio.mode(腳, "in|out|up|od")`、`gpio.adc(腳)`。
+
+`wasm` 是沙箱：程式只能計算、輸出、讀輸入，沒有檔案也沒有網路。`-g` 允許用 GPIO，`-s` 允許以你的身分跑 shell 指令。記憶體預設 2048 KB，用 `-m` 調整。Rust 用 `--target wasm32-wasip1` 編譯。板子的函式在 `liftcate` 模組：`gpio_mode(腳, 0 輸入 | 1 輸出 | 2 上拉 | 3 開汲極)`、`gpio_write(腳, 值)`、`gpio_read(腳)`、`adc_read(腳)`、`delay(ms)`、`millis()`、`print(ptr, len)`、`sh(cmd, len, buf, size)`。一次只能跑一個；很長又沒有迴圈或呼叫的程式碼，可能以 "stack overflow" 結束。
+
+這兩種程式都在第二個核心執行，shell 和服務照常運作。
+
+#### 自動化：事件
+
+`/etc/rules.conf` 除了 `let` 和 `when`，也能對事件反應。指令的 `$1` 是訊息，`$2` 是來源（請寫成 `"$1"`）：
+
+```sh
+when temp > 30 for 5m do gpio write 5 1            # 持續成立 5 分鐘才執行（s、m、h）
+on gpio 4 falling pullup 50ms do ws send doorbell  # rising falling change；50ms：忽略接點彈跳
+on time 07:30 weekdays do audio say 早安            # 或 mon,wed,sun / weekend
+on mqtt home/+/set do sh /root/set.sh "$1" "$2"    # broker 設定在 /etc/mqtt.conf
+on ws = lamp on do gpio write 5 1                  # 「= 文字」：只在訊息相同時執行
+on ble do echo "$1" >> /root/phone.txt             # 還有 on espnow [MAC]、on uart1、on uart2、on coap 名稱
+on hook door key s3cret do gpio write 5 1          # http://板子/hook/door?key=s3cret&d=訊息
+```
+
+`rules check` 顯示哪些行看得懂，`rules` 顯示各跑了幾次，`rules fire ws - "lamp on"` 可以試跑。指令以 root 執行。用了 `ws`、`ble`、`espnow` 或 `uart1` 的行會取走那些訊息，`ws recv` 和 Python 就收不到。沒有 `key` 的 hook 需要用 root 登入。
+
+#### 多塊板子：`cluster`
+
+```sh
+cluster join my-long-key kitchen      # 每塊板子都要：同一把金鑰（至少 8 個字元）、各自的名稱
+cluster nodes                         # 目前有誰；其他網段的板子用 cluster add IP
+cluster run uptime                    # 在每塊板子執行；-n kitchen：只在一塊
+cluster map "python /root/work.py {}" 1..100       # 每個項目一個工作，分給各板子，結果照順序
+cluster push work.py                  # 把檔案複製到其他板子
+```
+
+Python：`import cluster; cluster.map("python /root/work.py {}", range(100))`、`cluster.run("uptime")`、`cluster.nodes()`。有板子斷線時，會由別塊重做該項目，所以同一項目可能執行兩次。**拿到金鑰的人可以在每塊板子上以 root 執行指令。** 請求有簽章，也無法重送，但內容沒有加密。使用 TCP 5691、UDP 5690。
 
 ### 底層
 
@@ -603,7 +736,7 @@ while True:
 
 2M 和 1M 版本為了省 flash 不內建 `/lib/enum.py`、`abc.py`、`io.py`、`datetime.py`：用 `apt install pystd` 安裝。
 
-liftcate 內建的 `/lib` 檔案在韌體版本改變時會重寫，所以升級後會拿到新版。自己的模組請用別的名字。
+liftcate 內建的 `/lib` 檔案在韌體版本改變時會重寫，所以升級後會拿到新版。自己的模組請用別的名字。檔案系統小於 512 KB 時（4 MB 的 ESP32 板子、ESP8266 的 2M 和 1M 版本），這些模組會留在韌體裡：`import` 照常可用，但 `ls /lib` 不會列出。`/lib` 裡有同名檔案時會優先使用。
 
 ### Lua
 

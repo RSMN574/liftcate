@@ -29,6 +29,8 @@
 #include "lc_dev.h"
 #include "lc_job.h"
 #include "lc_mqtt.h"
+#include "lc_link.h"
+#include "lc_engine.h"
 #include "lc_perm.h"
 #include "lc_mem.h"
 #include "lc_hw.h"
@@ -66,7 +68,14 @@ struct StrObj : LObj { String s; };
 struct ListObj : LObj { std::vector<Value> v; bool tuple = false, set = false; };
 // dflt: defaultdict factory. ix: hash index over k (positions + 1, 0 = empty slot) for
 // dicts with 8+ keys, covering k[0..ixN); rebuilt when keys were removed.
-struct DictObj : LObj { std::vector<Value> k, v; Value dflt; std::vector<uint16_t> ix; uint16_t ixN = 0; };
+#if LC_S3_16M
+typedef uint32_t DictIx;   // PSRAM: dicts may grow far past 30000 keys
+static const size_t DICT_HASHED = 1000000;
+#else
+typedef uint16_t DictIx;
+static const size_t DICT_HASHED = 30000;
+#endif
+struct DictObj : LObj { std::vector<Value> k, v; Value dflt; std::vector<DictIx> ix; DictIx ixN = 0; };
 struct RangeObj : LObj { int32_t a = 0, b = 0, s = 1; };
 // kind: 0 plain, 1 enumerate, 2 zip, 3 map, 4 filter (lazy forms, made when an argument is an iterator)
 struct IterObj : LObj { Value src, fn; int32_t i = 0; uint8_t kind = 0; std::vector<Value> its; };
@@ -105,7 +114,57 @@ static ListObj* newList(Value& out, bool tuple = false) {
 static DictObj* newDict(Value& out) { DictObj* d = new DictObj(); out = mkObj(T_DICT, d); return d; }
 
 // ============================================================ name tables (in flash)
-#define LPY_FUNCS(X) \
+#if LC_WITH_LINK
+#define LPY_LINK_FUNCS(X) \
+  X(F_uopen, "uart.open") X(F_uwrite, "uart.write") X(F_uread, "uart.read") X(F_uany, "uart.any") X(F_uclose, "uart.close") \
+  X(F_nowon, "espnow.on") X(F_nowsend, "espnow.send") X(F_nowrecv, "espnow.recv") X(F_nowpeer, "espnow.peer") \
+  X(F_wsconn, "ws.connect") X(F_wssend, "ws.send") X(F_wsrecv, "ws.recv") X(F_wsclose, "ws.close") \
+  X(F_wsbcast, "ws.broadcast") X(F_wsnext, "ws.next") X(F_wsclients, "ws.clients")
+#define LPY_LINK_MODS(X) X(MD_uart, "uart") X(MD_espnow, "espnow") X(MD_ws, "ws")
+#else
+#define LPY_LINK_FUNCS(X)
+#define LPY_LINK_MODS(X)
+#endif
+#if LC_WITH_USB
+#define LPY_USB_FUNCS(X) X(F_usbtype, "usb.type") X(F_usbkey, "usb.key") X(F_usbmove, "usb.move") X(F_usbclick, "usb.click") \
+  X(F_usbscroll, "usb.scroll") X(F_usbmedia, "usb.media") X(F_usbready, "usb.ready")
+#define LPY_USB_MODS(X) X(MD_usb, "usb")
+#else
+#define LPY_USB_FUNCS(X)
+#define LPY_USB_MODS(X)
+#endif
+#if LC_WITH_BUS
+#define LPY_BUS_FUNCS(X) X(F_mbread, "modbus.read") X(F_mbwrite, "modbus.write") X(F_mbget, "modbus.get") X(F_mbset, "modbus.set") \
+  X(F_coget, "coap.get") X(F_coput, "coap.put") X(F_copost, "coap.post") X(F_covar, "coap.var") \
+  X(F_canopen, "can.open") X(F_cansend, "can.send") X(F_canrecv, "can.recv") X(F_canclose, "can.close")
+#define LPY_BUS_MODS(X) X(MD_modbus, "modbus") X(MD_coap, "coap") X(MD_can, "can")
+#else
+#define LPY_BUS_FUNCS(X)
+#define LPY_BUS_MODS(X)
+#endif
+#if LC_WITH_BLE
+#define LPY_BLE_FUNCS(X) X(F_blserve, "ble.serve") X(F_blsend, "ble.send") X(F_blrecv, "ble.recv") X(F_blset, "ble.set") X(F_blget, "ble.get")
+#define LPY_BLE_MODS(X) X(MD_ble, "ble")
+#else
+#define LPY_BLE_FUNCS(X)
+#define LPY_BLE_MODS(X)
+#endif
+#if LC_WITH_AUDIO
+#define LPY_AUD_FUNCS(X) X(F_autone, "audio.tone") X(F_auplay, "audio.play") X(F_ausay, "audio.say") X(F_aubusy, "audio.busy") \
+  X(F_austop, "audio.stop") X(F_auvol, "audio.volume")
+#define LPY_AUD_MODS(X) X(MD_audio, "audio")
+#else
+#define LPY_AUD_FUNCS(X)
+#define LPY_AUD_MODS(X)
+#endif
+#if LC_WITH_ENGINES
+#define LPY_ENG_FUNCS(X) X(F_sqopen, "_sql.open") X(F_sqrun, "_sql.run") X(F_sqclose, "_sql.close")
+#define LPY_ENG_MODS(X) X(MD__sql, "_sql")
+#else
+#define LPY_ENG_FUNCS(X)
+#define LPY_ENG_MODS(X)
+#endif
+#define LPY_FUNCS(X) LPY_LINK_FUNCS(X) LPY_ENG_FUNCS(X) LPY_USB_FUNCS(X) LPY_BUS_FUNCS(X) LPY_BLE_FUNCS(X) LPY_AUD_FUNCS(X) \
   X(F_print, "print") X(F_len, "len") X(F_str, "str") X(F_int, "int") X(F_float, "float") \
   X(F_bool, "bool") X(F_range, "range") X(F_abs, "abs") X(F_min, "min") X(F_max, "max") \
   X(F_sum, "sum") X(F_input, "input") X(F_type, "type") X(F_list, "list") X(F_tuple, "tuple") \
@@ -194,7 +253,7 @@ static DictObj* newDict(Value& out) { DictObj* d = new DictObj(); out = mkObj(T_
   X(C_punct, "string.punctuation") X(C_ws, "string.whitespace") X(C_printable, "string.printable") \
   X(C_versioninfo, "sys.version_info") X(C_environ, "os.environ")
 
-#define LPY_MODULES(X) X(MD_time, "time") X(MD_math, "math") X(MD_random, "random") \
+#define LPY_MODULES(X) LPY_LINK_MODS(X) LPY_USB_MODS(X) LPY_BUS_MODS(X) LPY_BLE_MODS(X) LPY_AUD_MODS(X) LPY_ENG_MODS(X) X(MD_time, "time") X(MD_math, "math") X(MD_random, "random") \
   X(MD_os, "os") X(MD_sys, "sys") X(MD_gpio, "gpio") X(MD_path, "os.path") X(MD_json, "json") \
   X(MD_re, "re") X(MD_coll, "collections") X(MD_string, "string") X(MD_b64, "base64") \
   X(MD_requests, "requests") X(MD_gc, "gc") X(MD_mqtt, "mqtt") \
@@ -289,6 +348,8 @@ enum BinOp : uint8_t {
 };
 
 static const uint16_t NO_NAME = 0xFFFF;
+// longest list that range(), list() and generators build: a guard against filling the heap by mistake
+static inline size_t lpyMaxItems() { return lcHasPsram() ? 100000 : 2000; }
 #ifdef ESP8266
 #define LPY_DEPTH 64   // nested calls (frames live on the heap, not the C stack)
 #else
@@ -362,6 +423,12 @@ static void shelfKeys(LpyVM& vm, ShelfObj* sh, std::vector<Value>& keys, std::ve
 
 class MqttClient;
 struct LpyVM {
+#if LC_WITH_ENGINES
+  std::vector<int> sql;        // open databases (/lib/sqlite3.py)
+#endif
+#if LC_WITH_LINK
+  WsConn* ws = nullptr;        // ws.connect() of this program
+#endif
   MqttClient* mqtt = nullptr;  // mqtt.connect() of this program, closed when it ends
   std::vector<uint8_t> code;
   std::vector<Value> consts;
@@ -802,7 +869,7 @@ static void dictDirty(DictObj* d) { d->ix.clear(); d->ixN = 0; }
 static int dictFind(DictObj* d, const Value& k) {
   size_t n = d->k.size();
   uint32_t h;
-  if (n < 8 || n > 30000 || !hashKey(k, h)) {
+  if (n < 8 || n > DICT_HASHED || !hashKey(k, h)) {
     for (size_t i = 0; i < n; i++) if (eqv(d->k[i], k)) return i;
     return -1;
   }
@@ -851,7 +918,7 @@ static bool toVec(LpyVM& vm, const Value& v, std::vector<Value>& out) {
       Value x;
       while (iterNext(vm, (IterObj*)it.u.o, x)) {
         out.push_back(x);
-        if (out.size() > 2000) { lfail(vm, F("MemoryError"), F("too many items")); return false; }
+        if (out.size() > lpyMaxItems()) { lfail(vm, F("MemoryError"), F("too many items")); return false; }
       }
       return !vm.err;
     }
@@ -862,7 +929,7 @@ static bool toVec(LpyVM& vm, const Value& v, std::vector<Value>& out) {
     case T_RANGE: {
       RangeObj* r = (RangeObj*)v.u.o;
       int32_t n = rangeLen(r);
-      if (n > 2000) { lfail(vm, F("MemoryError"), F("range too large for a list")); return false; }
+      if (n > (long long)lpyMaxItems()) { lfail(vm, F("MemoryError"), F("range too large for a list")); return false; }
       out.reserve(n);
       for (int32_t i = 0; i < n; i++) out.push_back(mkInt(r->a + i * r->s));
       return true;
@@ -2344,13 +2411,14 @@ struct Comp {
     String path;
     if (gLpyDir.length() && LittleFS.exists(fsJoin(gLpyDir, rel + ".py"))) path = fsJoin(gLpyDir, rel + ".py");
     else if (LittleFS.exists("/lib/" + rel + ".py")) path = "/lib/" + rel + ".py";
-    if (!path.length()) { e8(O_IMPORT); e16(m); return; }  // alias, or fails at run time with ImportError
+    const __FlashStringHelper* rom = path.length() ? nullptr : fsRomLib("/lib/" + rel + ".py");
+    if (!path.length() && !rom) { e8(O_IMPORT); e16(m); return; }  // alias, or fails at run time with ImportError
     bool done = false;
     for (auto x : included) if (x == m) done = true;
     if (!done) {
       if (incDepth >= 4) { fail(F("modules nested too deeply")); return; }
       included.push_back(m);
-      String src = fsReadFile(path);
+      String src = rom ? String(rom) : fsReadFile(path);
       Lexer sub(src.c_str(), src.length());
       Lexer* sl = lx;
       Tok st = tok, sa = ahead;
@@ -2896,7 +2964,7 @@ static bool arith(LpyVM& vm, uint8_t op, const Value& a, const Value& b, Value& 
   }
   if (op == A_MUL && isIntish(a) && b.t == T_LIST) {
     std::vector<Value> v;
-    for (int i = 0; i < a.u.i && v.size() < 2000; i++) v.insert(v.end(), LST(b)->v.begin(), LST(b)->v.end());
+    for (int i = 0; i < a.u.i && v.size() < lpyMaxItems(); i++) v.insert(v.end(), LST(b)->v.begin(), LST(b)->v.end());
     r = listFrom(std::move(v), LST(b)->tuple);
     return true;
   }
@@ -3191,7 +3259,7 @@ static void jsonStr(String& o, const String& s) {
   o += '"';
 }
 static void jsonDump(LpyVM& vm, String& o, const Value& v, int indent, int level) {
-  if (o.length() > 16000) { lfail(vm, F("MemoryError"), F("JSON too large")); return; }
+  if (o.length() > (lcHasPsram() ? 200000u : 16000u)) { lfail(vm, F("MemoryError"), F("JSON too large")); return; }
   auto newl = [&](int lv) {
     if (indent < 0) return;
     o += '\n';
@@ -3812,6 +3880,286 @@ static String b64dec(const String& in) {
 static void lpyMqttCleanup(LpyVM& vm) {
   if (vm.mqtt) { vm.mqtt->close(); delete vm.mqtt; vm.mqtt = nullptr; }
 }
+
+static void lpyNetCleanup(LpyVM& vm) {   // the program ended: close its connections
+  lpyMqttCleanup(vm);
+#if LC_WITH_LINK
+  if (vm.ws) { vm.ws->close(); delete vm.ws; vm.ws = nullptr; }
+#endif
+#if LC_WITH_ENGINES
+  for (int h : vm.sql) sqlClose(h);
+  vm.sql.clear();
+#endif
+}
+
+#if LC_WITH_LINK || LC_WITH_BLE
+// bytes for a port or a message: a string as it is, or a list of numbers 0-255
+static String linkBytes(const Value& v) {
+  if (v.t != T_LIST) return toStr(v);
+  String s;
+  for (auto& x : LST(v)->v) s += (char)asI(x);
+  return s;
+}
+#endif
+
+// ============================================================ uart, espnow, ws, usb
+#if LC_WITH_LINK
+static void linkCall(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Value& r) {
+  auto need = [&](int k) { if (n < k) lfail(vm, F("TypeError"), F("missing arguments")); return n >= k; };
+  auto arg = [&](int i, const char* k) { return i < n ? &a[i] : kw.get(k); };
+  auto pair = [&](const Value& x, const Value& y) { std::vector<Value> v; v.push_back(x); v.push_back(y); r = listFrom(std::move(v), true); };
+  const Value* v;
+  String err;
+  bool ok = true;
+  int port = 1;
+  switch (id) {
+    // uart.open(tx, rx, baud=115200, fmt="8N1", port=1); the others take the port last
+    case F_uopen: {
+      if (!need(2)) return;
+      int tx = hwPin(toStr(a[0])), rx = hwPin(toStr(a[1]));
+      int baud = (v = arg(2, "baud")) ? asI(*v) : 115200;
+      String fmt = (v = arg(3, "fmt")) ? toStr(*v) : String("8N1");
+      if ((v = arg(4, "port"))) port = asI(*v);
+      ok = uartOpen(port, tx, rx, baud, fmt, err);
+      break;
+    }
+    case F_uwrite:
+      if (!need(1)) return;
+      if ((v = arg(1, "port"))) port = asI(*v);
+      if (!(ok = uartReady(port))) err = F("uart is not open");
+      else r = mkInt(uartWrite(port, linkBytes(a[0])));
+      break;
+    case F_uread:   // up to n bytes that are already here; "" when there are none
+      if ((v = arg(1, "port"))) port = asI(*v);
+      if (!(ok = uartReady(port))) err = F("uart is not open");
+      else r = mkStr(uartRead(port, n > 0 && a[0].t != T_NONE ? asI(a[0]) : 4096));
+      break;
+    case F_uany: r = mkInt(uartAny(n > 0 ? asI(a[0]) : 1)); return;
+    case F_uclose: uartClose(n > 0 ? asI(a[0]) : 1); return;
+    case F_nowon: ok = espnowOn(n > 0 ? asI(a[0]) : 0, err); break;
+    case F_nowpeer: if (!need(1)) return; ok = espnowPeer(toStr(a[0]), n > 1 ? toStr(a[1]) : String(), err); break;
+    case F_nowsend: if (!need(2)) return; ok = espnowSend(toStr(a[0]), linkBytes(a[1]), err); break;
+    case F_nowrecv: {   // (mac, text) or None
+      String m, d;
+      int rssi;
+      if (!(ok = espnowOn(0, err))) break;
+      if (espnowRecv(m, d, rssi)) pair(mkStr(m), mkStr(d));
+      return;
+    }
+    case F_wsconn: {
+      if (!need(1)) return;
+      if (vm.ws) { vm.ws->close(); delete vm.ws; }
+      vm.ws = new WsConn;
+      v = kw.get("insecure");
+      ok = vm.ws->connect(toStr(a[0]), v && truthy(*v), *vm.out);
+      int up = 0;                    // so that send() really sends, even when the program never calls recv()
+      while (ok && !(up = vm.ws->ready())) if (!lcSleep(5)) { up = -1; vm.ws->err = F("stopped"); }
+      ok = ok && up > 0;
+      if (!ok) { err = vm.ws->err; delete vm.ws; vm.ws = nullptr; }
+      break;
+    }
+    case F_wssend: if (!need(1)) return; ok = vm.ws && vm.ws->send(toStr(a[0])); err = F("not connected"); break;
+    case F_wsrecv: {    // a message, or None when there is none yet
+      String m;
+      int got = vm.ws ? vm.ws->poll(m) : -1;
+      if (got > 0) r = mkStr(m);
+      ok = got >= 0;
+      err = vm.ws && vm.ws->err.length() ? vm.ws->err : String(F("connection closed"));
+      break;
+    }
+    case F_wsclose: if (vm.ws) { vm.ws->close(); delete vm.ws; vm.ws = nullptr; } return;
+    case F_wsbcast: if (!need(1)) return; r = mkInt(wsBroadcast(toStr(a[0]))); return;
+    case F_wsclients: r = mkInt(wsClients()); return;
+    case F_wsnext: {    // (client number, text) from the server's queue, or None
+      int c;
+      String m;
+      if (wsNext(c, m)) pair(mkInt(c), mkStr(m));
+      return;
+    }
+#if LC_WITH_USB
+    default: {
+      if (vm.ctx->user != "root") { lfail(vm, F("PermissionError"), F("usb: only root can use the keyboard")); return; }
+      ok = usbReady(err);
+      if (id == F_usbready) { r = mkBool(ok); return; }
+      if (!ok) break;
+      if (id != F_usbclick && !need(id == F_usbmove ? 2 : 1)) return;
+      if (id == F_usbtype) { String t = toStr(a[0]); for (unsigned i = 0; i < t.length(); i++) usbTypeChar(t[i]); }
+      else if (id == F_usbkey) ok = usbKey(toStr(a[0]), err);
+      else if (id == F_usbmove) usbMouse(asI(a[0]), asI(a[1]), 0);
+      else if (id == F_usbscroll) usbMouse(0, 0, asI(a[0]));
+      else if (id == F_usbclick) { ok = usbClick(n ? toStr(a[0]) : String()); err = F("left, right or middle"); }
+      else { ok = usbMedia(toStr(a[0])); err = F("play next prev mute volup voldown"); }
+    }
+#endif
+  }
+  if (!ok) lfail(vm, F("OSError"), err);
+}
+#endif
+
+// ============================================================ modbus, coap, can, ble, audio
+#if LC_WITH_BUS || LC_WITH_BLE || LC_WITH_AUDIO
+static void busCall(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Value& r) {
+  auto need = [&](int k) { if (n < k) lfail(vm, F("TypeError"), F("missing arguments")); return n >= k; };
+  auto arg = [&](int i, const char* k) { return i < n ? &a[i] : kw.get(k); };
+  auto pair = [&](const Value& x, const Value& y) { std::vector<Value> v; v.push_back(x); v.push_back(y); r = listFrom(std::move(v), true); };
+  const Value* v;
+  String err;
+  bool ok = true;
+  switch (id) {
+#if LC_WITH_BUS
+    case F_mbread: {     // modbus.read(target, addr, count=1, type="hr", unit=1) -> list of 0-65535
+      if (!need(2)) return;
+      int cnt = (v = arg(2, "count")) ? asI(*v) : 1;
+      String kind = (v = arg(3, "type")) ? toStr(*v) : String("hr");
+      int unit = (v = arg(4, "unit")) ? asI(*v) : 1;
+      std::vector<uint16_t> w;
+      if (!(ok = modbusRead(toStr(a[0]), unit, kind, asI(a[1]), cnt, w, err))) break;
+      std::vector<Value> l;
+      for (uint16_t x : w) l.push_back(mkInt(x));
+      r = listFrom(std::move(l), false);
+      return;
+    }
+    case F_mbwrite: {    // modbus.write(target, addr, value or list, type="hr", unit=1)
+      if (!need(3)) return;
+      String kind = (v = arg(3, "type")) ? toStr(*v) : String("hr");
+      int unit = (v = arg(4, "unit")) ? asI(*v) : 1;
+      std::vector<uint16_t> w;
+      if (a[2].t == T_LIST) for (auto& x : LST(a[2])->v) w.push_back(asI(x)); else w.push_back(asI(a[2]));
+      ok = modbusWrite(toStr(a[0]), unit, kind, asI(a[1]), w, err);
+      break;
+    }
+    case F_mbget: case F_mbset: {   // the registers of this board's server
+      if (!need(id == F_mbget ? 2 : 3)) return;
+      uint16_t* p = modbusReg(toStr(a[0]), asI(a[1]));
+      if (!(ok = p != nullptr)) { err = F("hr, ir, co or di, 0-255"); break; }
+      if (id == F_mbget) r = mkInt(*p); else *p = asI(a[2]);
+      return;
+    }
+    case F_coget: case F_coput: case F_copost: {
+      if (!need(id == F_coget ? 1 : 2)) return;
+      String ans;
+      ok = coapCall(id == F_coget ? 1 : id == F_copost ? 2 : 3, toStr(a[0]), id == F_coget ? String() : toStr(a[1]), ans, err);
+      if (ok) r = mkStr(ans);
+      break;
+    }
+    case F_covar: {      // coap.var(name) -> text or None, coap.var(name, value)
+      if (!need(1)) return;
+      String t;
+      if (n > 1) { ok = coapVarSet(toStr(a[0]), toStr(a[1])); err = F("bad name, value too long or too many values"); }
+      else if (coapVarGet(toStr(a[0]), t)) r = mkStr(t);
+      break;
+    }
+    case F_canopen: {    // can.open(tx, rx, speed=500, mode="")  "l" listen only, "t" self test
+      if (!need(2)) return;
+      int k = (v = arg(2, "speed")) ? asI(*v) : 500;
+      String m = (v = arg(3, "mode")) ? toStr(*v) : String();
+      ok = canOpen(hwPin(toStr(a[0])), hwPin(toStr(a[1])), k, m.length() ? m[0] : 0, err);
+      break;
+    }
+    case F_cansend: {    // can.send(id, data, ext=False)
+      if (!need(1)) return;
+      CanFrame f = {};
+      f.id = asI(a[0]);
+      f.ext = f.id > 0x7FF || ((v = arg(2, "ext")) && truthy(*v));
+      String d = n > 1 ? linkBytes(a[1]) : String();
+      if (!(ok = d.length() <= 8 && f.id <= 0x1FFFFFFF)) { err = F("at most 8 bytes, 29-bit id"); break; }
+      f.len = d.length();
+      memcpy(f.data, d.c_str(), f.len);
+      ok = canSend(f, err);
+      break;
+    }
+    case F_canrecv: {    // (id, [bytes]) or None
+      CanFrame f;
+      if (!canRecv(f)) return;
+      std::vector<Value> l;
+      for (int i = 0; i < f.len && !f.rtr; i++) l.push_back(mkInt(f.data[i]));
+      pair(mkInt(f.id), listFrom(std::move(l), false));
+      return;
+    }
+    case F_canclose: canClose(); return;
+#endif
+#if LC_WITH_BLE
+    case F_blserve: ok = bleServe(n ? toStr(a[0]) : String(), err); break;
+    case F_blsend: if (!need(1)) return; ok = bleSend(linkBytes(a[0]), err); break;
+    case F_blrecv: {     // (characteristic or "uart", text) or None
+      String c, d;
+      if (bleNext(c, d)) pair(mkStr(c), mkStr(d));
+      return;
+    }
+    case F_blset: if (!need(2)) return; ok = bleSet(toStr(a[0]), linkBytes(a[1]), err); break;
+    case F_blget: {
+      String t;
+      if (!need(1)) return;
+      if (bleGet(toStr(a[0]), t)) r = mkStr(t);
+      return;
+    }
+#endif
+#if LC_WITH_AUDIO
+    case F_autone: if (!need(1)) return; ok = audioTone(asF(a[0]), (v = arg(1, "ms")) ? asI(*v) : 300, err); break;
+    case F_auplay: {
+      if (!need(1)) return;
+      String p = fsResolve(vm.ctx->cwd, homeOf(vm.ctx->user), toStr(a[0]));
+      if (!permCanRead(vm.ctx->user, p)) { lfail(vm, F("PermissionError"), p); return; }
+      ok = audioPlay(p, err);
+      break;
+    }
+    case F_ausay: if (!need(1)) return; ok = audioSay(toStr(a[0]), err); break;
+    case F_aubusy: r = mkBool(audioBusy()); return;
+    case F_austop: audioStop(); return;
+    case F_auvol: r = mkInt(audioVolume(n ? constrain(asI(a[0]), 0, 100) : -1)); return;
+#endif
+  }
+  if (!ok) lfail(vm, F("OSError"), err);
+}
+#endif
+
+#if LC_WITH_ENGINES
+// _sql: what /lib/sqlite3.py is made of. run() -> [columns or None, rows, changes, last row id]
+static void sqlCall(LpyVM& vm, int id, Value* a, int n, Value& r) {
+  String err;
+  if (n < (id == F_sqrun ? 4 : 1)) { lfail(vm, F("TypeError"), F("missing arguments")); return; }
+  if (id == F_sqclose) { int h = asI(a[0]); sqlClose(h); for (size_t i = 0; i < vm.sql.size(); i++) if (vm.sql[i] == h) vm.sql.erase(vm.sql.begin() + i--); return; }
+  if (id == F_sqopen) {
+    int h = sqlOpen(*vm.ctx, toStr(a[0]), err);
+    if (h < 0) { lfail(vm, F("OSError"), err); return; }
+    vm.sql.push_back(h);
+    r = mkInt(h);
+    return;
+  }
+  bool mine = false;
+  for (int h : vm.sql) mine |= h == asI(a[0]);
+  std::vector<Value> p;
+  if (!toVec(vm, a[2], p)) return;
+  std::vector<SqlVal> v;
+  for (auto& x : p) {
+    if (x.t == T_NONE) v.push_back({'n', 0, 0, String()});
+    else if (x.t == T_INT || x.t == T_BOOL) v.push_back({'i', asI(x), 0, String()});
+    else if (x.t == T_FLOAT) { char b[24]; snprintf(b, sizeof b, "%.7g", asF(x)); v.push_back({'f', 0, atof(b), String()}); }   // 0.1 stays 0.1
+    else v.push_back({'s', 0, 0, toStr(x)});
+  }
+  SqlResult q;
+  if (!mine) err = F("Cannot operate on a closed database.");
+  if (!mine || !sqlRun(asI(a[0]), toStr(a[1]), v, truthy(a[3]), q, err)) { lfail(vm, F("OSError"), err); return; }
+  std::vector<Value> cols, rows, out;
+  for (auto& c : q.cols) cols.push_back(mkStr(c));
+  for (auto& row : q.rows) {
+    std::vector<Value> l;
+    for (auto& x : row) {
+      if (x.t == 'n') l.push_back(Value());
+      else if (x.t == 'i' && x.i == (int32_t)x.i) l.push_back(mkInt(x.i));
+      else if (x.t == 'i') l.push_back(mkStr(String((long long)x.i)));     // does not fit Python's 32 bits here
+      else if (x.t == 'f') l.push_back(mkFloat(x.f));
+      else l.push_back(mkStr(x.s));
+    }
+    rows.push_back(listFrom(std::move(l), true));
+  }
+  out.push_back(q.isQuery ? listFrom(std::move(cols), false) : Value());
+  out.push_back(listFrom(std::move(rows), false));
+  out.push_back(mkInt(q.changes));
+  out.push_back(mkInt(q.lastId));
+  r = listFrom(std::move(out), false);
+}
+#endif
 
 static void mqttCall(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Value& r) {
   if (id == F_mqconnect) {
@@ -5155,6 +5503,36 @@ static void callBuiltin(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Va
     case F_rqdelete: httpCall(vm, "DELETE", a, n, kw, r); return;
     case F_freemem: r = mkInt(ESP.getFreeHeap()); return;
     case F_gccollect: return;
+#if LC_WITH_LINK
+    case F_uopen: case F_uwrite: case F_uread: case F_uany: case F_uclose: case F_nowon: case F_nowsend: case F_nowrecv:
+    case F_nowpeer: case F_wsconn: case F_wssend: case F_wsrecv: case F_wsclose: case F_wsbcast: case F_wsnext: case F_wsclients:
+      linkCall(vm, id, a, n, kw, r);
+      return;
+#endif
+#if LC_WITH_USB
+    case F_usbtype: case F_usbkey: case F_usbmove: case F_usbclick: case F_usbscroll: case F_usbmedia: case F_usbready:
+      linkCall(vm, id, a, n, kw, r);
+      return;
+#endif
+#if LC_WITH_BUS
+    case F_mbread: case F_mbwrite: case F_mbget: case F_mbset: case F_coget: case F_coput: case F_copost: case F_covar:
+    case F_canopen: case F_cansend: case F_canrecv: case F_canclose:
+      busCall(vm, id, a, n, kw, r);
+      return;
+#endif
+#if LC_WITH_BLE
+    case F_blserve: case F_blsend: case F_blrecv: case F_blset: case F_blget:
+      busCall(vm, id, a, n, kw, r);
+      return;
+#endif
+#if LC_WITH_AUDIO
+    case F_autone: case F_auplay: case F_ausay: case F_aubusy: case F_austop: case F_auvol:
+      busCall(vm, id, a, n, kw, r);
+      return;
+#endif
+#if LC_WITH_ENGINES
+    case F_sqopen: case F_sqrun: case F_sqclose: sqlCall(vm, id, a, n, r); return;
+#endif
     case F_mqconnect: case F_mqpub: case F_mqsub: case F_mqcheck: case F_mqclose:
       mqttCall(vm, id, a, n, kw, r);
       return;
@@ -7442,7 +7820,7 @@ static int run(LpyVM& vm, Proc* p, uint32_t sliceMs, int stopDepth) {
           break;
         }
         if (g.t != T_LIST) { lfail(vm, F("SyntaxError"), F("'yield' outside function")); break; }
-        if (LST(g)->v.size() >= 2000) { lfail(vm, F("MemoryError"), F("generator produced too many values")); break; }
+        if (LST(g)->v.size() >= lpyMaxItems()) { lfail(vm, F("MemoryError"), F("generator produced too many values")); break; }
         if (ext) { std::vector<Value> items; if (toVec(vm, v, items)) LST(g)->v.insert(LST(g)->v.end(), items.begin(), items.end()); }
         else LST(g)->v.push_back(std::move(v));
         break;
@@ -7733,7 +8111,7 @@ LpyVM* lpyCreate(const String& prog, String& err, const String& dir) {
   gVM = vm;
   bool ok = compileProg(*vm, prog, err);
   gLpyDir = String();
-  if (!ok) { lpyMqttCleanup(*vm); delete vm; return nullptr; }
+  if (!ok) { lpyNetCleanup(*vm); delete vm; return nullptr; }
   return vm;
 }
 
@@ -7744,7 +8122,7 @@ static String scriptDir(ShellCtx& ctx, const String* argv, int argc) {
   return ctx.cwd;
 }
 
-void lpyDestroy(LpyVM* vm) { if (gVM == vm) gVM = nullptr; lpyMqttCleanup(*vm); delete vm; }
+void lpyDestroy(LpyVM* vm) { if (gVM == vm) gVM = nullptr; lpyNetCleanup(*vm); delete vm; }
 
 int lpyStep(LpyVM* vm, ShellCtx& ctx, Print& out, String* args, int nargs, Proc& p, uint32_t sliceMs) {
   vm->ctx = &ctx;
@@ -7771,7 +8149,7 @@ int lpyRunSync(const String& prog, ShellCtx& ctx, Print& out, String* argv, int 
   vm->sync = true;
   gVM = vm;
   int rc = run(*vm, nullptr, 0);
-  lpyMqttCleanup(*vm);
+  lpyNetCleanup(*vm);
   delete vm;
   gVM = prev;
   return rc;
@@ -7793,7 +8171,7 @@ int lpyRunSyncLua(const String& src, ShellCtx& ctx, Print& out, String* argv, in
   vm->sync = true;
   gVM = vm;
   int rc = run(*vm, nullptr, 0);
-  lpyMqttCleanup(*vm);
+  lpyNetCleanup(*vm);
   delete vm;
   gVM = prev;
   return rc;

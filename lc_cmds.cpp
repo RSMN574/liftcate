@@ -1,5 +1,6 @@
 // lc_cmds.cpp : built-in commands - files, system, processes, users
 #include "lc_cmds.h"
+#include "lc_auto.h"
 #include "lc_basic.h"
 #include "lc_job.h"
 #include "lc_limits.h"
@@ -473,10 +474,17 @@ static int cmd_uptime(ARGS) {
 
 static int cmd_free(ARGS) {
   uint32_t freeH = ESP.getFreeHeap();
-  const uint32_t total = 81920;
+  const uint32_t total = lcRamTotal();
   out.println(F("              total        used        free   largest   frag"));
   out.printf_P(PSTR("Mem:   %12u %11u %11u %9u %5u%%\n"), total, total - freeH, freeH, ESP.getMaxFreeBlockSize(),
                ESP.getHeapFragmentation());
+#if LC_PSRAM
+  if (lcHasPsram()) {
+    const uint32_t it = heap_caps_get_total_size(MALLOC_CAP_INTERNAL), fi = lcFreeInternal();
+    out.printf_P(PSTR(" chip: %12u %11u %11u %9u\n"), it, it - fi, fi, lcMaxInternalBlock());
+    out.printf_P(PSTR(" psram:%12u %11u %11u %9u\n"), total - it, total - it - (freeH - fi), freeH - fi, heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
+  }
+#endif
   out.printf_P(PSTR("Flash: %12u    (system %u, free for OTA %u)\n"), ESP.getFlashChipRealSize(), ESP.getSketchSize(),
                ESP.getFreeSketchSpace());
   return 0;
@@ -678,7 +686,14 @@ static int cmd_logger(ARGS) {
 
 static int cmd_time(ARGS) {
   String c;
-  for (int i = 1; i < argc; i++) { if (i > 1) c += ' '; c += argv[i]; }
+  for (int i = 1; i < argc; i++) {   // time 'a command line'  or  time cmd arg...: an argument stays one word
+    if (i > 1) c += ' ';
+    bool plain = argc == 2 || (argv[i].length() && strcspn(argv[i].c_str(), " ;|&<>()$`\\\"'*?#~\t\n") == argv[i].length());
+    if (plain) { c += argv[i]; continue; }
+    String q = argv[i];
+    q.replace("'", "'\"'\"'");
+    c += '\'' + q + '\'';
+  }
   uint32_t t0 = micros();
   int rc = jobRunSync(c, s, out);
   uint32_t us = micros() - t0;
@@ -761,9 +776,9 @@ static int cmd_top(ARGS) {
 
 // meminfo: where the RAM goes
 static int cmd_meminfo(ARGS) {
-  const uint32_t total = 81920, stat = staticRam(), freeH = ESP.getFreeHeap();
+  const uint32_t total = lcRamTotal(), stat = staticRam(), freeH = ESP.getFreeHeap();
   const uint32_t heap = stat ? total - stat : total;
-  out.println(F("RAM (80 KB for programs)"));
+  out.printf_P(PSTR("RAM (%u KB for programs)\n"), (unsigned)(total / 1024));
   if (stat) out.printf_P(PSTR("  static data (.data/.bss)  %7s\n"), memK(stat).c_str());
   out.printf_P(PSTR("  heap                      %7s\n"), memK(heap).c_str());
   out.printf_P(PSTR("    used                    %7s  %u%%\n"), memK(heap - freeH).c_str(), (unsigned)((heap - freeH) * 100 / heap));
@@ -931,6 +946,15 @@ static int cmd_service(ARGS) {
 
 static int cmd_rules(ARGS) {
   if (argc > 1 && argv[1] == "run" && !needRoot(s, out, "rules")) return 1;
+#if LC_WITH_AUTO
+  if (argc > 2 && argv[1] == "fire") {     // rules fire mqtt home/door open   rules fire ws - "text"
+    if (!needRoot(s, out, "rules")) return 1;
+    String key = argc > 3 && argv[3] != "-" ? argv[3] : String();
+    if (autoEvent(argv[2].c_str(), key, "test", argc > 4 ? argv[4] : String())) return 0;
+    out.println(F("rules: no \"on\" line for this (svcd reads the file every 2 seconds)"));
+    return 1;
+  }
+#endif
   return rulesCommand(argc > 1 ? argv[1] : String(), out);
 }
 
@@ -1056,6 +1080,24 @@ int cmd_tone(ARGS); int cmd_servo(ARGS); int cmd_i2cdetect(ARGS); int cmd_i2cget
 int cmd_ai(ARGS); int cmd_httpd(ARGS);
 int cmd_apt(ARGS);  // lc_apt.cpp
 int cmd_git(ARGS);  // lc_git.cpp
+#if LC_WITH_LINK
+int cmd_uart(ARGS); int cmd_espnow(ARGS); int cmd_ws(ARGS); int cmd_usb(ARGS);  // lc_link.cpp
+#endif
+#if LC_WITH_BUS
+int cmd_modbus(ARGS); int cmd_coap(ARGS); int cmd_can(ARGS);  // lc_bus.cpp
+#endif
+#if LC_WITH_AUDIO
+int cmd_audio(ARGS);  // lc_audio.cpp
+#endif
+#if LC_WITH_CLUSTER
+int cmd_cluster(ARGS);  // lc_cluster.cpp
+#endif
+#if LC_WITH_ENGINES
+int cmd_engine(ARGS);  // lc_engine.cpp
+#endif
+#if LC_WITH_NETTOOLS
+int cmd_arp(ARGS); int cmd_netstat(ARGS); int cmd_nettool(ARGS); int cmd_wol(ARGS);  // lc_nettools.cpp
+#endif
 int cmd_ulimit(ARGS); int cmd_quota(ARGS);  // lc_limits.cpp
 static int cmd_help(ARGS);
 static int cmd_apps(ARGS);
@@ -1159,6 +1201,28 @@ const BuiltinCmd commands[] PROGMEM = {
 #if LC_WITH_SECRET
   {"secret", cmd_secret},
 #endif
+#if LC_WITH_LINK
+  {"uart", cmd_uart}, {"espnow", cmd_espnow}, {"ws", cmd_ws},
+#endif
+#if LC_WITH_USB
+  {"usb", cmd_usb},
+#endif
+#if LC_WITH_BUS
+  {"modbus", cmd_modbus}, {"coap", cmd_coap}, {"can", cmd_can},
+#endif
+#if LC_WITH_AUDIO
+  {"audio", cmd_audio},
+#endif
+#if LC_WITH_CLUSTER
+  {"cluster", cmd_cluster},
+#endif
+#if LC_WITH_ENGINES
+  {"js", cmd_engine}, {"wasm", cmd_engine}, {"sqlite", cmd_engine},
+#endif
+#if LC_WITH_NETTOOLS
+  {"arp", cmd_arp}, {"netstat", cmd_netstat}, {"nmap", cmd_nettool}, {"traceroute", cmd_nettool}, {"dig", cmd_nettool},
+  {"nc", cmd_nettool}, {"iperf", cmd_nettool}, {"wol", cmd_wol},
+#endif
   {"mkfs", cmd_mkfs}, {"reboot", cmd_reboot}, {"poweroff", cmd_poweroff}, {"liftfetch", cmd_liftfetch},
   {"apps", cmd_apps}, {"exit", cmd_exit}, {"logout", cmd_exit},
 };
@@ -1176,6 +1240,28 @@ static const char HELP[] PROGMEM =
   "low level  devmem memdump regs flashread rtcmem deepsleep\n"
   "users      whoami id who passwd useradd userdel usermod groups groupadd groupdel su vncpasswd ulimit quota\n"
   "network    ifconfig wifi nslookup ping wget curl httpd ota mqtt ai\n"
+#if LC_WITH_NETTOOLS
+  "           arp netstat nmap traceroute dig nc iperf wol\n"
+#endif
+#if LC_WITH_LINK
+  "devices    uart espnow ws"
+#if LC_WITH_USB
+  " usb"
+#endif
+#if LC_WITH_BUS
+  " modbus coap can"
+#endif
+#if LC_WITH_AUDIO
+  " audio"
+#endif
+  "\n"
+#endif
+#if LC_WITH_ENGINES
+  "programs   js wasm sqlite\n"
+#endif
+#if LC_WITH_CLUSTER
+  "boards     cluster [join|nodes|run|map|push]\n"
+#endif
   "hardware   gpio [readall|mode|write|toggle|read|pwm|edge|count|wait|pulse|shiftout|shiftin] adc led\n"
   "           tone servo i2cdetect i2cget i2cset spi dht ds18b20 neopixel display ir stepper encoder\n"
 #if defined(LC_ESP32)

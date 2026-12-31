@@ -13,5 +13,6 @@ bool fsMkdirs(const String& path);   // mkdir -p
 String fsDirname(const String& path);
 String fsReadFile(const String& path);
 bool fsWriteFile(const String& path, const String& data, bool append = false);
+const __FlashStringHelper* fsRomLib(const String& path);  // /lib module kept in the firmware (small filesystem), or nullptr
 String fsBasename(const String& path);
 String fsJoin(const String& dir, const String& name);

@@ -418,11 +418,144 @@ Everything is root only except `secret status`; `/secret` itself is `drwx------ 
 ### ESP32: BLE, touch, dual core (0.13.0)
 
 ```sh
-ble scan 5                     # Bluetooth LE devices for 5 s: address, RSSI, name (own build only, see below)
+ble scan 5                     # Bluetooth LE devices for 5 s: address, RSSI, name (16 MB S3 build, or your own; see below)
 touchread 4                    # capacitive touch value (ESP32, S2, S3; lower = touched on the ESP32)
 ```
 
-`ble scan` needs `LC_WITH_BLE=1`, which is off in the released images: the Bluetooth stack adds about 340 KB and does not fit next to the rest. Build it yourself for the ESP32-S3 or C3 with the Huge APP partition scheme (no OTA updates then); on the classic ESP32 it runs out of IRAM.
+`ble scan` needs `LC_WITH_BLE=1`, which is on only in the 16 MB ESP32-S3 build (next section) and off in the other images: the Bluetooth stack adds about 340 KB and does not fit next to the rest. Build it yourself for the ESP32-S3 or C3 with the Huge APP partition scheme (no OTA updates then); on the classic ESP32 it runs out of IRAM.
+
+### ESP32-S3 16 MB build: links to other devices (unreleased)
+
+Only in the `esp32s3-16M` firmware (16 MB flash, 8 MB PSRAM; `tools/build-s3-16m.sh`).
+
+```sh
+uart open 17 18 115200 8N1     # TX pin, RX pin, speed, format; remembered in /etc/uart.conf. -u 2 = the second port
+uart cmd AT+GMR                # send a line and print the answer (ESP8266 AT firmware, STM32, GPS...)
+uart send hello; uart recv 5   # send a line; print what arrives for 5 s (-x: as hex)
+uart write \x01\x03\x00        # raw bytes
+uart bridge on 3001            # TCP 3001 = port 1, 3002 = port 2, for PuTTY and other tools. No password! `uart bridge off`
+
+usb type "hello\n"            # types on the computer that the S3's native USB port is plugged into (US layout, ASCII)
+usb key CTRL+ALT+T GUI+r F5    # key combinations; usb media play|next|prev|mute|volup|voldown
+usb move 100 -20; usb click right; usb scroll -3     # root only
+
+ws connect wss://host/path -m hello -n 1   # WebSocket client: send, print messages (-n how many, -t seconds, -k no certificate check)
+ws serve on 81 secret          # server at ws://board:81/?key=secret, started at boot from now on; `ws serve off`
+ws send "to every client"; ws recv 10
+
+espnow send all "hi"           # ESP-NOW: up to 250 bytes to one address or all boards, without a router
+espnow recv 30                 # address, signal, text
+espnow on 6                    # channel; both boards must be on the same one (the router's when WiFi is connected)
+espnow peer aa:bb:cc:dd:ee:ff passphrase   # encrypt messages with that board (do the same there)
+```
+
+| Command | Usage |
+|---|---|
+| `arp`, `netstat` | hosts and connections this board knows |
+| `nmap` | `nmap host [-p 22,80,1-1000]` open TCP ports, `nmap -sn` hosts on this network (ARP) |
+| `traceroute`, `dig` | `traceroute [-m hops] host`, `dig name [A\|AAAA\|MX\|TXT\|NS\|CNAME\|SOA\|SRV\|PTR] [@server]` |
+| `nc` | `nc [-u] [-w seconds] host port [text]`, `nc -l [-u] port` |
+| `iperf` | `iperf -c host [-t s]`, `iperf -s`: TCP speed, works with iperf 2 |
+| `wol` | `wol aa:bb:cc:dd:ee:ff` wakes a computer |
+
+Python: `uart.open(tx, rx, baud, fmt, port)`, `uart.write/read/any/close`, and MicroPython's `machine.UART(1, 115200, tx=17, rx=18)`; `espnow.send(mac, text)`, `espnow.recv()` -> `(mac, text)` or `None`, `espnow.on/peer`; `ws.connect(url)`, `ws.send`, `ws.recv()` (a message or `None`), `ws.close`, and for the server `ws.broadcast(text)`, `ws.next()` -> `(client, text)`, `ws.clients()`; `usb.type/key/move/click/scroll/media/ready`.
+
+```sh
+ble scan 5                     # address, signal, name and services of the devices nearby
+ble services "Mi Band"         # what a device offers (address or name); then read / write / notify one characteristic
+ble read aa:bb:cc:dd:ee:ff 2a19 -x;  ble write DEV UUID -x 01ff;  ble notify DEV 2a37 30
+ble serve on my-board          # be a device: a serial service (Nordic UART) for phone apps, from now on also after a reboot
+ble send "23.5 C"; ble recv 30 # text to and from the phone. No pairing, no password
+ble add 181a 2a6e rn 21.5      # own service and characteristic (r read, w write, n notify), there after `ble serve on` or a reboot
+ble set 2a6e 22.0; ble get 2a6e
+
+modbus read 192.168.1.50 0 10             # 10 holding registers over TCP; -t ir|co|di, -i unit, -f s16|hex|u32|s32|f32, -w low word first
+modbus write 192.168.1.50 20 3.25 -f f32
+uart open 17 18 9600 8E1 21               # RTU: open the port; 21 is the RS-485 transceiver's DE/RE pin (hardware controlled)
+modbus read uart1 -i 7 0 2
+modbus serve tcp; modbus serve rtu 1 9    # be a device (unit 9 on UART 1): hr, ir, co and di 0-255; `modbus serve off`
+modbus set hr 0 215; modbus get co 0 8    # the registers of this board's server
+
+coap get coap://host/path;  coap put coap://host/path text;  coap observe coap://host/path 60
+coap serve on [port] [ro]      # /var/NAME values (read, write, observe), /sys/uptime free temp version, /.well-known/core
+coap var lamp on; coap var lamp   # set (observers are told) and read a value here
+
+can open 4 5 500               # TX RX kbit/s, through a transceiver (SN65HVD230, TJA1051); -l only listen, -t self test with TX wired to RX
+can send 123#DEADBEEF 18DAF110#0201; can recv 10 -i 123; can status
+
+audio pins 15 16 17            # BCLK LRC DIN of an I2S amplifier (MAX98357A) or DAC (PCM5102)
+audio beep; audio tone 440:200 0:50 880:200; audio volume 60
+audio play song.mp3 -b         # MP3 or PCM WAV; -b returns at once, -o out.wav writes a file instead of playing
+audio voice get; audio say 現在溫度25度   # Chinese speech; the voice (2.9 MB) is Espressif's and is fetched from their esp-sr repository once
+```
+
+Python: `modbus.read(target, addr, count, type="hr", unit=1)` -> list, `modbus.write(target, addr, value or list, ...)`, `modbus.get/set(type, addr)` for the own server; `coap.get(url)`, `coap.put/post(url, text)`, `coap.var(name[, value])`; `can.open(tx, rx, 500)`, `can.send(id, [bytes])`, `can.recv()` -> `(id, [bytes])` or `None`; `ble.serve(name)`, `ble.send(text)`, `ble.recv()` -> `(characteristic or "uart", text)` or `None`, `ble.set/get(uuid)`; `audio.tone(hz, ms)`, `audio.play(file)`, `audio.say(text)`, `audio.busy()`, `audio.stop()`, `audio.volume(n)`. Sounds play in the background.
+
+Modbus, CoAP without DTLS and the Bluetooth serial service have no password: use them on networks you trust.
+
+With PSRAM, lists from `range()` and generators may have 100000 items instead of 2000, and `free` shows the chip's own RAM and the PSRAM separately. Small objects move to PSRAM when the chip's RAM falls below 110 KB, so WiFi and TLS keep working next to a big program.
+
+#### Database: SQLite
+
+```sh
+sqlite data.db "CREATE TABLE t(id INTEGER PRIMARY KEY, at TEXT, temp REAL)"
+sqlite data.db "INSERT INTO t(at, temp) VALUES(datetime('now'), ?1)" 21.5     # values after the SQL fill ?1 ?2 ...: safe with any text
+sqlite -header data.db "SELECT * FROM t WHERE temp > 20"      # -csv or -json for other programs
+sqlite data.db .tables                # .schema shows how they were made
+echo "SELECT count(*) FROM t;" | sqlite data.db
+sqlite :memory: "SELECT json_extract('{\"a\":[1,2]}', '$.a[1]')"
+```
+
+SQLite 3.54.1 with JSON, on the internal flash or the SD card. Each user reaches only files they may read or write; `ATTACH` is off. On the internal flash a change copies the rest of the file, so put many changes into one `BEGIN; ... COMMIT;` and keep databases there below a few hundred KB. A power cut leaves the old or the new content.
+
+Python has the usual module: `import sqlite3; con = sqlite3.connect("data.db")`, `execute`, `executemany`, `executescript`, `fetchone/fetchall`, `commit`, `rollback`, `row_factory = sqlite3.Row`. Integers beyond 32 bits come back as text, and one statement may take 20 seconds at most.
+
+#### JavaScript and WebAssembly
+
+```sh
+js -e '[1,2,3].map(function(x) { return x * x })'
+js app.js one two                     # args is ["one", "two"]
+echo 'print(6 * 7)' | js              # -m KB: memory (1024)
+
+wasm run app.wasm one two             # a WASI program (C, C++, Rust, Zig, TinyGo ...)
+wasm call lib.wasm add 2 3            # one exported function
+wasm run -t 10 -m 512 unknown.wasm    # at most 10 s and 512 KB
+wasm info app.wasm                    # what it imports and exports
+```
+
+`js` is MicroQuickJS: ES5 with some newer parts, always in strict mode. There are `print` / `console.log`, `sh("cmd")`, `readFile`, `writeFile`, `appendFile`, `load`, `sleep(ms)`, `setTimeout`, `exit(n)`, `gpio.read(pin)`, `gpio.write(pin, v)`, `gpio.mode(pin, "in|out|up|od")` and `gpio.adc(pin)`.
+
+`wasm` is a sandbox: a program only computes, prints and reads its input. It has no files and no network. `-g` lets it use GPIO, `-s` lets it run shell commands as you. It gets 2048 KB of memory unless `-m` says otherwise. Build Rust with `--target wasm32-wasip1`. The board's own functions are in the module `liftcate`: `gpio_mode(pin, 0 in | 1 out | 2 pull-up | 3 open drain)`, `gpio_write(pin, v)`, `gpio_read(pin)`, `adc_read(pin)`, `delay(ms)`, `millis()`, `print(ptr, len)`, `sh(cmd, len, buf, size)`. One program at a time; very long code without a loop or a call can end in "stack overflow".
+
+Programs of both kinds run on the second core, so the shell and the services go on.
+
+#### Automation: events
+
+Next to `let` and `when`, `/etc/rules.conf` can react to events. The command gets the message as `$1` and its source as `$2` (write `"$1"`):
+
+```sh
+when temp > 30 for 5m do gpio write 5 1            # only when it stays true for 5 minutes (s, m, h)
+on gpio 4 falling pullup 50ms do ws send doorbell  # rising falling change; 50ms: ignore bouncing contacts
+on time 07:30 weekdays do audio say 早安            # or mon,wed,sun / weekend
+on mqtt home/+/set do sh /root/set.sh "$1" "$2"    # broker from /etc/mqtt.conf
+on ws = lamp on do gpio write 5 1                  # "= TEXT": only this message
+on ble do echo "$1" >> /root/phone.txt             # also: on espnow [MAC], on uart1, on uart2, on coap NAME
+on hook door key s3cret do gpio write 5 1          # http://BOARD/hook/door?key=s3cret&d=message
+```
+
+`rules check` tells which lines it understands, `rules` how often each ran, `rules fire ws - "lamp on"` tries one. Commands run as root. A line that wants `ws`, `ble`, `espnow` or `uart1` takes those messages, so `ws recv` and Python no longer see them. A hook without a `key` needs the root login.
+
+#### Several boards: `cluster`
+
+```sh
+cluster join my-long-key kitchen      # on every board: the same key (8 or more characters), a name of its own
+cluster nodes                         # who is there; cluster add IP for a board in another network
+cluster run uptime                    # on every board; -n kitchen: on one
+cluster map "python /root/work.py {}" 1..100       # one job per item, shared among the boards, answers in order
+cluster push work.py                  # copy a file to all others
+```
+
+Python: `import cluster; cluster.map("python /root/work.py {}", range(100))`, `cluster.run("uptime")`, `cluster.nodes()`. If a board disappears, another one does its item again, so an item may run twice. **Whoever has the key can run commands as root on every board.** Requests are signed and cannot be replayed, but the content is not encrypted. TCP 5691, UDP 5690.
 
 ### Low level
 
@@ -603,7 +736,7 @@ Differences from MicroPython: interrupts count edges in the background and the P
 
 The 2M and 1M builds leave out `/lib/enum.py`, `abc.py`, `io.py` and `datetime.py` to save flash: install them with `apt install pystd`.
 
-The files in `/lib` that come with liftcate are rewritten when the firmware version changes, so an upgrade brings their new versions. Keep your own modules under other names.
+The files in `/lib` that come with liftcate are rewritten when the firmware version changes, so an upgrade brings their new versions. Keep your own modules under other names. When the filesystem is smaller than 512 KB (4 MB ESP32 boards, 2M and 1M ESP8266 builds) these modules stay in the firmware instead: `import` finds them, but `ls /lib` does not list them. A file of the same name in `/lib` is used first.
 
 ### Lua
 

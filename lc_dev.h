@@ -43,7 +43,6 @@ int encFind(int a);                        // which encoder uses pin a, -1 none
 
 // ---------------- ESP32 touch pins and BLE
 int touchValue(int pin);                   // -1: not a touch pin / not this chip
-bool bleScan(int sec, Print& out, String& err);
 
 void devPoll();                            // from the main loop: stepper steps, IR decoding
 const char* devCores();                    // where the drivers run

@@ -221,6 +221,7 @@ static bool loadHostKey() {
     for (int i = 0; i < 32; i++) { char b[3]; snprintf(b, 3, "%02x", hostSk[i]); hex += b; }
     fsMkdirs("/etc/ssh");
     fsWriteFile(KEY_PATH, hex + "\n");
+    if (fsReadFile(KEY_PATH).length() < 64) klog(F("sshd: WARNING: the host key could not be saved (disk full?), it will change at the next start"));
     klog(F("sshd: generated a new host key"));
   } else {
     for (int i = 0; i < 32; i++) hostSk[i] = strtoul(hex.substring(2 * i, 2 * i + 2).c_str(), nullptr, 16);
@@ -1199,7 +1200,7 @@ static void closeConn(PGM_P why) {
 // A connection needs about 16 KB in total, and the key exchange needs one
 // contiguous 6.2 KB block for the BearSSL stack unless TLS already holds it.
 static bool sshMemoryOk() {
-  if (ESP.getFreeHeap() < 16000) return false;
+  if (lcFreeInternal() < 16000) return false;
 #ifndef HOST_MOCK
   if (stack_thunk_get_refcnt() == 0 && ESP.getMaxFreeBlockSize() < 6200 + 256) return false;
 #endif

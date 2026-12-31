@@ -90,6 +90,10 @@ jobs:
           build esp32s2  esp32:esp32:esp32s2:PartitionScheme=min_spiffs ""
           build esp32s3  esp32:esp32:esp32s3:PartitionScheme=min_spiffs ""
           build esp32c3  esp32:esp32:esp32c3:PartitionScheme=min_spiffs ""  # build_opt.h turns C++ exceptions off: ~200 KB smaller on all ESP32 chips
+          # ESP32-S3 with 16 MB flash and 8 MB PSRAM (N16R8): own partition table and more features
+          liftcate/tools/build-s3-16m.sh build/esp32s3-16M
+          cp build/esp32s3-16M/bin/liftcate.ino.merged.bin liftcate-esp32s3-16M.bin
+          cp build/esp32s3-16M/bin/liftcate.ino.bin liftcate-esp32s3-16M-ota.bin
           ls -l *.bin
       - uses: actions/upload-artifact@v4
         with:

@@ -14,6 +14,8 @@
 #include <StreamString.h>
 #include "lc_job.h"
 #include "lc_mqtt.h"
+#include "lc_link.h"
+#include "lc_engine.h"
 StepCmd* devStepNew(int argc, String* argv);  // lc_cmds_dev.cpp
 // ping sends real ICMP echo requests: lwIP raw API on ESP8266 / Pico, a raw socket on ESP32.
 // The emulator (and `ping -p PORT`) times a TCP connect instead
@@ -354,6 +356,27 @@ StepCmd* stepCmdNew(ShellCtx& s, int argc, String* argv) {
 #if LC_WITH_IO2
   if (argv[0] == "ir" || argv[0] == "stepper") return devStepNew(argc, argv);
 #endif
+#if LC_WITH_LINK
+  if (StepCmd* t = linkStepNew(argc, argv)) return t;
+#endif
+#if LC_WITH_BUS
+  if (StepCmd* t = busStepNew(argc, argv)) return t;
+#endif
+#if LC_WITH_BLE
+  if (StepCmd* t = bleStepNew(argc, argv)) return t;
+#endif
+#if LC_WITH_AUDIO
+  if (argv[0] == "audio") return audioStepNew(s, argc, argv);
+#endif
+#if LC_WITH_CLUSTER
+  if (argv[0] == "cluster") if (StepCmd* t = clusterStepNew(s, argc, argv)) return t;
+#endif
+#if LC_WITH_ENGINES
+  if (argv[0] == "js" || argv[0] == "wasm" || argv[0] == "sqlite") return engineStepNew(s, argc, argv, nullptr);
+#endif
+#if LC_WITH_NETTOOLS
+  if (StepCmd* t = nettoolStepNew(argc, argv)) return t;
+#endif
   return nullptr;
 }
 
@@ -545,7 +568,9 @@ int cmd_ota(ARGS) {
 
 // Flash sizes map to the firmware files that CI publishes in firmware/.
 static const char* otaVariant() {  // the manifest key of this board's firmware
-#if defined(LC_ESP32)
+#if LC_S3_16M
+  return "esp32s3-16M";        // other partition table and flash mode: never mix with esp32s3
+#elif defined(LC_ESP32)
   return CONFIG_IDF_TARGET;   // esp32, esp32s2, esp32s3, esp32c3
 #elif defined(LC_RP2040) && defined(PICO_RP2350)
   return "pico2w";
@@ -590,7 +615,7 @@ int otaGithub(Print& out, int argc, String* argv, bool insecure) {
 
   // TLS needs one ~22 KB block; stop the file servers for a moment if the heap is short
   bool stopped[2] = {false, false};
-  if (base.startsWith(F("https://")) && ESP.getMaxFreeBlockSize() < 22000) {
+  if (base.startsWith(F("https://")) && lcMaxInternalBlock() < 22000) {
     for (int i = 0; i < 2; i++)
       if (serviceRunning(OTA_SPARE_SERVICES[i])) { serviceStop(OTA_SPARE_SERVICES[i]); stopped[i] = true; }
     if (stopped[0] || stopped[1]) out.println(F("ota: stopped sshd/ftpd for a moment to free memory"));

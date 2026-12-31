@@ -2,6 +2,7 @@
 #pragma once
 #include <Arduino.h>
 #include <vector>
+#include <memory>
 #include "lc_kernel.h"
 #include "lc_shell.h"
 
@@ -13,6 +14,9 @@ class JobOut : public Print {
  public:
   int8_t tty = -1;
   int16_t ttyPid = 0;
+#if LC_WITH_CLUSTER
+  std::shared_ptr<String> keep;   // the output is collected here (jobs for other boards)
+#endif
   String logFile;          // services and cron jobs: output goes to this file instead
   String pending;
   ~JobOut() { flushLog(); }

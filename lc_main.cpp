@@ -37,6 +37,7 @@ void setup() {
 }
 
 void loop() {
+  lcHeapTune();
   netLoop();
   int32_t h = heapBegin();
   shellLoop();

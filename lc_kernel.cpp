@@ -116,6 +116,9 @@ void procExit(Proc* p, int code) {
   }
   shellOnProcExit(*p);
   if (p->type == P_JOB) { svcProcExit(pid, code); cronProcExit(pid, code); }
+#if LC_WITH_CLUSTER
+  if (p->type == P_JOB) clusterProcExit(pid, code);
+#endif
   if (p->job) { jobDestroy(p->job); p->job = nullptr; }
   p->pid = 0;
   p->cmd = String();
@@ -211,6 +214,7 @@ void schedTick() {
       p.inStep = false;
     }
     heapEnd(h0, p.pid ? &p.mem : nullptr);
+    lcHeapTune();
     if (p.type == P_JOB && p.pid && p.killed) procExit(&p, 130);
 #if LC_WITH_LIMITS
     else if (p.type == P_JOB && p.pid && !limitsMemCheck(p)) procExit(&p, 137);

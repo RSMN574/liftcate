@@ -105,6 +105,7 @@ static void otaTick() { ArduinoOTA.handle(); }
 #if LC_WITH_HTTPD
 ESP8266WebServer* web = nullptr;
 void webSetupApps(ESP8266WebServer& w);  // lc_web.cpp: terminal + file manager
+void webHook();                           // lc_web.cpp: /hook/NAME
 bool webServeWww();                       // lc_web.cpp: /var/www (markdown, folder listings)
 String webContentType(const String& path);
 
@@ -168,6 +169,9 @@ static void webStart() {
     });
   webSetupApps(*web);
   web->onNotFound([]() {
+#if LC_WITH_AUTO
+    if (web->uri().startsWith("/hook/")) { webHook(); return; }
+#endif
     if (webServeWww()) return;
     if (web->uri() == "/") {
       web->send(200, "text/html", String(F("<!doctype html><meta name=viewport content='width=device-width'><title>")) + shellHostname() +
@@ -195,6 +199,21 @@ void sshStart(); void sshStop(); void sshTick();  // lc_ssh.cpp
 void vncStart(); void vncStop(); void vncTick();  // lc_vnc.cpp
 #endif
 
+#if LC_WITH_LINK
+void uartdStart(); void uartdStop(); void uartdTick(); bool uartdWanted();  // lc_link.cpp
+void wsdStart(); void wsdStop(); void wsdTick(); bool wsdWanted();
+#endif
+#if LC_WITH_BUS
+void modbusdStart(); void modbusdStop(); void modbusdTick(); bool modbusdWanted();  // lc_bus.cpp
+void coapdStart(); void coapdStop(); void coapdTick(); bool coapdWanted();
+#endif
+#if LC_WITH_CLUSTER
+void clusterdStart(); void clusterdStop(); void clusterdTick(); bool clusterdWanted();  // lc_cluster.cpp
+#endif
+#if LC_WITH_BLE
+void bledStart(); void bledStop(); bool bledWanted();  // lc_ble.cpp
+#endif
+
 Service services[] = {
   {"telnetd", telnetStart, telnetStop, telnetTick, 0},
   {"ntpd",    ntpStart,    nullptr,    nullptr,    0},
@@ -219,6 +238,20 @@ Service services[] = {
 #endif
 #if LC_WITH_VNC
   {"vncd",    vncStart,    vncStop,    vncTick,    0},
+#endif
+#if LC_WITH_LINK
+  {"uartd",   uartdStart,  uartdStop,  uartdTick,  0},
+  {"wsd",     wsdStart,    wsdStop,    wsdTick,    0},
+#endif
+#if LC_WITH_BUS
+  {"modbusd", modbusdStart, modbusdStop, modbusdTick, 0},
+  {"coapd",   coapdStart,  coapdStop,  coapdTick,  0},
+#endif
+#if LC_WITH_CLUSTER
+  {"clusterd", clusterdStart, clusterdStop, clusterdTick, 0},
+#endif
+#if LC_WITH_BLE
+  {"bled",    bledStart,   bledStop,   nullptr,    0},
 #endif
 };
 const int serviceCount = sizeof(services) / sizeof(services[0]);
@@ -255,7 +288,7 @@ LcTls* netNewTls(const String& host, bool insecure, Print& out) {
   }
   // small buffers if the server supports it, otherwise TLS needs a 16 KB receive buffer
   if (BearSSL::WiFiClientSecure::probeMaxFragmentLength(host, 443, 1024)) c->setBufferSizes(1024, 1024);
-  else if (ESP.getMaxFreeBlockSize() < 22000) {
+  else if (lcMaxInternalBlock() < 22000) {
     out.printf_P(PSTR("tls: not enough memory (%u bytes free, need ~22000). Stop some jobs/services and retry.\n"),
                  ESP.getMaxFreeBlockSize());
     delete c;
@@ -345,6 +378,20 @@ void netInit() {
 #endif
 #if LC_WITH_VNC
   serviceAutostart("vncd");
+#endif
+#if LC_WITH_LINK
+  if (uartdWanted()) serviceAutostart("uartd");   // `uart bridge on` / `ws serve on` leave a config file
+  if (wsdWanted()) serviceAutostart("wsd");
+#endif
+#if LC_WITH_BUS
+  if (modbusdWanted()) serviceAutostart("modbusd");
+  if (coapdWanted()) serviceAutostart("coapd");
+#endif
+#if LC_WITH_CLUSTER
+  if (clusterdWanted()) serviceAutostart("clusterd");
+#endif
+#if LC_WITH_BLE
+  if (bledWanted()) serviceAutostart("bled");
 #endif
 }
 

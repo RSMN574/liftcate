@@ -540,6 +540,6 @@ Ideas and pull requests are welcome. Please open an [issue](https://github.com/R
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The ESP32-S3 16 MB image also contains [code from others](docs/THIRD-PARTY.md).
 
 If liftcate made you smile, please give it a ⭐. It helps other people find it.

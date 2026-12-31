@@ -86,6 +86,7 @@ bool serviceRunning(const String& name);
 void jobStep(Proc& p);                  // lc_job.cpp
 void jobDestroy(Job* j);                // lc_job.cpp
 void shellOnProcExit(Proc& p);          // lc_shell.cpp (prompt after fg job)
+void clusterProcExit(int pid, int code);   // lc_cluster.cpp
 void svcProcExit(int pid, int code);    // lc_svc.cpp (restart services)
 void cronProcExit(int pid, int code);   // lc_cron.cpp (log the exit code)
 void shellKillSession(int idx);         // lc_shell.cpp

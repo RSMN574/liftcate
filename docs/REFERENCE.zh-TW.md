@@ -603,7 +603,7 @@ while True:
 
 2M 和 1M 版本為了省 flash 不內建 `/lib/enum.py`、`abc.py`、`io.py`、`datetime.py`：用 `apt install pystd` 安裝。
 
-liftcate 內建的 `/lib` 檔案在韌體版本改變時會重寫，所以升級後會拿到新版。自己的模組請用別的名字。
+liftcate 內建的 `/lib` 檔案在韌體版本改變時會重寫，所以升級後會拿到新版。自己的模組請用別的名字。檔案系統小於 512 KB 時（4 MB 的 ESP32 板子、ESP8266 的 2M 和 1M 版本），這些模組會留在韌體裡：`import` 照常可用，但 `ls /lib` 不會列出。`/lib` 裡有同名檔案時會優先使用。
 
 ### Lua
 

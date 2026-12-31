@@ -603,7 +603,7 @@ Differences from MicroPython: interrupts count edges in the background and the P
 
 The 2M and 1M builds leave out `/lib/enum.py`, `abc.py`, `io.py` and `datetime.py` to save flash: install them with `apt install pystd`.
 
-The files in `/lib` that come with liftcate are rewritten when the firmware version changes, so an upgrade brings their new versions. Keep your own modules under other names.
+The files in `/lib` that come with liftcate are rewritten when the firmware version changes, so an upgrade brings their new versions. Keep your own modules under other names. When the filesystem is smaller than 512 KB (4 MB ESP32 boards, 2M and 1M ESP8266 builds) these modules stay in the firmware instead: `import` finds them, but `ls /lib` does not list them. A file of the same name in `/lib` is used first.
 
 ### Lua
 

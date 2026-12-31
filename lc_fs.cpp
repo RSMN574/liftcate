@@ -32,56 +32,21 @@ static void ensureStdDirs() {
   ensureDir("/lib");
 }
 
-void fsPopulateDefaults(bool force) {
-  ensureStdDirs();
-  String lv = fsReadFile(F("/lib/.version"));
-  lv.trim();
-  libStale = lv != F(LC_VERSION);
-  if (libStale) fsWriteFile(F("/lib/.version"), F(LC_VERSION "\n"));
-  ensureFile("/etc/hostname", F("liftcate\n"), force);
-  ensureFile("/etc/os-release", F("NAME=\"" LC_NAME "\"\nVERSION=\"" LC_VERSION " (" LC_CODENAME ")\"\n"
-             "ID=liftcate\nPRETTY_NAME=\"" LC_NAME " " LC_VERSION "\"\n"
-             "HOME_URL=\"local\"\n"), force);
-  ensureFile("/etc/motd", F("\n  Welcome to liftcate!\n"
-             "  Type 'help' to see available commands.\n\n"), force);
-  ensureFile("/etc/timezone", F("CST-8\n"), force);
-  ensureFile("/etc/rc.local", F("# commands here run at boot (one per line)\n"
-             "# example: gpio mode 2 out\n"), force);
-  ensureFile("/etc/passwd", authDefaultPasswd(), force);
-  ensureFile("/etc/group", groupsDefaultFile(), force);
-#if LC_WITH_LIMITS
-  ensureFile("/etc/limits.conf", F("# limits for everyone except root (0 or - = no limit; the most specific line wins)\n"
-             "# who      jobs  mem(KB)  disk(KB)\n"
-             "# *        4     24       512        everybody\n"
-             "# @users   6     24       1024       members of a group\n"
-             "# nick     8     32       2048       one user\n"), force);
-#endif
-  ensureFile("/etc/ai.conf", F("# settings for the `ai` command (Claude API)\n"
-             "# get a key at https://console.anthropic.com and put it here:\n"
-             "# key=sk-ant-...\n"
-             "model=claude-opus-5-5\n"
-             "effort=low\n"
-             "max_tokens=2048\n"), force);
-  ensureFile("/var/www/index.html", F("<!doctype html><meta charset=utf-8><title>liftcate</title>"
-             "<h1>liftcate " LC_VERSION "</h1><p>This page is /var/www/index.html on the board.</p>"
-             "<ul><li><a href=/term>Terminal</a></li><li><a href=/files>Files</a></li>"
-             "<li><a href=/update>Firmware update</a></li></ul>\n"), force);
-  ensureFile("/root/hello.py", F("# run me: python hello.py   (or in the background: python hello.py &)\n"
-             "import time\n"
-             "name = input('your name? ')\n"
-             "for i in range(3):\n"
-             "    print(f'hello {name}! ({i + 1}/3)')\n"
-             "    time.sleep(1)\n"
-             "print('free heap is shown by: free')\n"), force);
-  ensureFile("/root/blink.py", F("# blink the on-board LED 10 times (Ctrl-C to stop early)\n"
-             "import gpio, time\n"
-             "for i in range(10):\n"
-             "    gpio.led(i % 2 == 0)\n"
-             "    time.sleep(0.5)\n"
-             "gpio.led(False)\n"), force);
-  ensureFile("/root/readme.txt", F("This is root's home directory on liftcate.\n"
-             "Try: ls -l /, cat /etc/os-release, wifi scan, liftfetch\n"), force);  // small pure-Python modules (import heapq, bisect, functools, itertools)
-  ensureFile("/lib/heapq.py", F(R"PY(# heapq: a min-heap in a plain list
+// ---- the Python modules that come with the firmware
+// A small filesystem (128 KB on the 4 MB ESP32 boards) has no room for a copy of them, so there
+// they stay in the program flash and `import` reads them with fsRomLib().
+static bool libInRom = false;
+static const char* romWant = nullptr;                  // set: look this path up, write nothing
+static const __FlashStringHelper* romHit = nullptr;
+static void libFile(const char* p, const __FlashStringHelper* content, bool force) {
+  if (romWant) { if (!strcmp(p, romWant)) romHit = content; return; }
+  if (libInRom) { if (LittleFS.exists(p)) LittleFS.remove(p); return; }
+  ensureFile(p, content, force);
+}
+
+static void libFiles(bool force) {
+  // small pure-Python modules (import heapq, bisect, functools, itertools)
+  libFile("/lib/heapq.py", F(R"PY(# heapq: a min-heap in a plain list
 def heappush(h, x):
     h.append(x)
     i = len(h) - 1
@@ -138,7 +103,7 @@ def nsmallest(n, items, key=None):
 def nlargest(n, items, key=None):
     return sorted(items, key=key, reverse=True)[:n]
 )PY"), force);
-  ensureFile("/lib/bisect.py", F(R"PY(# bisect: binary search in sorted lists (use bisect_right for bisect.bisect)
+  libFile("/lib/bisect.py", F(R"PY(# bisect: binary search in sorted lists (use bisect_right for bisect.bisect)
 def bisect_left(a, x, lo=0, hi=None):
     if hi is None:
         hi = len(a)
@@ -170,7 +135,7 @@ def insort_right(a, x):
 
 insort = insort_right
 )PY"), force);
-  ensureFile("/lib/functools.py", F(R"PY(# functools: reduce, partial, lru_cache (simple)
+  libFile("/lib/functools.py", F(R"PY(# functools: reduce, partial, lru_cache (simple)
 def reduce(f, items, *init):
     it = list(items)
     if init:
@@ -207,7 +172,7 @@ def lru_cache(maxsize=128):
 
 cache = lru_cache
 )PY"), force);
-  ensureFile("/lib/itertools.py", F(R"PY(# itertools: generators, so count() and cycle() may run forever
+  libFile("/lib/itertools.py", F(R"PY(# itertools: generators, so count() and cycle() may run forever
 def count(start=0, step=1):
     n = start
     while True:
@@ -345,7 +310,7 @@ def groupby(items, key=None):
         yield (k0, group)
 )PY"), force);
 #if LC_WITH_LUA
-  ensureFile("/lib/_lua.py", F(R"PY(# _lua: runtime for Lua programs (`lua file.lua` translates Lua to Python that uses this)
+  libFile("/lib/_lua.py", F(R"PY(# _lua: runtime for Lua programs (`lua file.lua` translates Lua to Python that uses this)
 # Lua tables are dicts; a function returning several values returns a list.
 import math as _math
 import time as _time
@@ -857,7 +822,7 @@ def require(name):
 def sleep(s):
     _time.sleep(s)
 )PY"), force);
-  ensureFile("/lib/_luapat.py", F(R"PY(# _luapat: Lua string patterns (find, match, gmatch, gsub) on top of re
+  libFile("/lib/_luapat.py", F(R"PY(# _luapat: Lua string patterns (find, match, gmatch, gsub) on top of re
 import re
 _cls = {"a": "A-Za-z", "d": "0-9", "l": "a-z", "u": "A-Z", "s": " \\t\\n\\r\\f\\v", "w": "A-Za-z0-9",
         "x": "0-9A-Fa-f", "c": "\\x00-\\x1f", "p": "!-/:-@\\[-`{-~"}
@@ -1018,7 +983,7 @@ def gsub(s, p, repl, n=None):
 )PY"), force);
 #endif
 #if LC_WITH_PYLIB
-  ensureFile("/lib/enum.py", F(R"PY(# enum: class Color(Enum): RED = 1 ... (lpy turns the attributes into members)
+  libFile("/lib/enum.py", F(R"PY(# enum: class Color(Enum): RED = 1 ... (lpy turns the attributes into members)
 class Enum:
     pass
 
@@ -1034,7 +999,7 @@ class auto:
 def unique(cls):
     return cls
 )PY"), force);
-  ensureFile("/lib/abc.py", F(R"PY(# abc: abstract base classes (not enforced by lpy)
+  libFile("/lib/abc.py", F(R"PY(# abc: abstract base classes (not enforced by lpy)
 class ABC:
     pass
 
@@ -1043,7 +1008,7 @@ ABCMeta = ABC
 def abstractmethod(f):
     return f
 )PY"), force);
-  ensureFile("/lib/io.py", F(R"PY(# io: in-memory text files
+  libFile("/lib/io.py", F(R"PY(# io: in-memory text files
 class StringIO:
     def __init__(self, initial=""):
         self._s = initial
@@ -1095,7 +1060,7 @@ class StringIO:
 
 BytesIO = StringIO
 )PY"), force);
-  ensureFile("/lib/datetime.py", F(R"PY(# datetime: date, time of day and timedelta on top of the time module (whole seconds)
+  libFile("/lib/datetime.py", F(R"PY(# datetime: date, time of day and timedelta on top of the time module (whole seconds)
 import time
 
 class timedelta:
@@ -1203,7 +1168,7 @@ class date(datetime):
         return "datetime.date(%d, %d, %d)" % (self.year, self.month, self.day)
 )PY"), force);
 #endif
-  ensureFile("/lib/machine.py", F(R"PY(# machine: MicroPython-style Pin, Signal, PWM, ADC, I2C, SPI, RTC and mem32 on top of gpio
+  libFile("/lib/machine.py", F(R"PY(# machine: MicroPython-style Pin, Signal, PWM, ADC, I2C, SPI, RTC and mem32 on top of gpio
 import gpio
 def _p(p):
     return p.id if hasattr(p, "id") else gpio.pin(p)
@@ -1402,7 +1367,7 @@ def enable_irq(state=0):
     pass
 )PY"), force);
 #if LC_WITH_DISPLAY
-  ensureFile("/lib/ssd1306.py", F(R"PY(# ssd1306: MicroPython's SSD1306 driver API on top of liftcate's display module
+  libFile("/lib/ssd1306.py", F(R"PY(# ssd1306: MicroPython's SSD1306 driver API on top of liftcate's display module
 import display
 
 class SSD1306:
@@ -1456,7 +1421,7 @@ class SSD1306_I2C(SSD1306):
 )PY"), force);
 #endif
 #if LC_WITH_SENSORS
-  ensureFile("/lib/neopixel.py", F(R"PY(# neopixel: WS2812 strips, MicroPython style  np = NeoPixel(Pin(4), 8); np[0] = (255, 0, 0); np.write()
+  libFile("/lib/neopixel.py", F(R"PY(# neopixel: WS2812 strips, MicroPython style  np = NeoPixel(Pin(4), 8); np[0] = (255, 0, 0); np.write()
 import gpio
 class NeoPixel:
     def __init__(self, pin, n, bpp=3):
@@ -1474,7 +1439,7 @@ class NeoPixel:
     def write(self):
         gpio.neopixel(self.pin, self.buf)
 )PY"), force);
-  ensureFile("/lib/dht.py", F(R"PY(# dht: d = DHT22(Pin(4)); d.measure(); d.temperature(), d.humidity()
+  libFile("/lib/dht.py", F(R"PY(# dht: d = DHT22(Pin(4)); d.measure(); d.temperature(), d.humidity()
 import gpio
 class DHT11:
     kind = 11
@@ -1493,7 +1458,7 @@ class DHT11:
 class DHT22(DHT11):
     kind = 22
 )PY"), force);
-  ensureFile("/lib/ds18x20.py", F(R"PY(# ds18x20: every DS18B20 on one pin. s = DS18X20(Pin(5)); for rom in s.scan(): print(rom, s.read_temp(rom))
+  libFile("/lib/ds18x20.py", F(R"PY(# ds18x20: every DS18B20 on one pin. s = DS18X20(Pin(5)); for rom in s.scan(): print(rom, s.read_temp(rom))
 import gpio
 class DS18X20:
     def __init__(self, pin):
@@ -1510,6 +1475,81 @@ class DS18X20:
         return self.last.get(rom)
 )PY"), force);
 #endif
+}
+
+const __FlashStringHelper* fsRomLib(const String& path) {
+  if (!libInRom) return nullptr;
+  romWant = path.c_str();
+  romHit = nullptr;
+  libFiles(false);
+  romWant = nullptr;
+  return romHit;
+}
+
+static void libDefaults(bool force) {
+  FSInfo info;
+  fsInfo(info);
+  libInRom = info.totalBytes < 512 * 1024;
+  if (libInRom) {
+    // /lib/.version marks copies written by an older firmware: free their space once
+    if (!LittleFS.exists("/lib/.version")) return;
+    libFiles(false);
+    LittleFS.remove("/lib/.version");
+    ensureDir("/lib");
+    return;
+  }
+  String lv = fsReadFile(F("/lib/.version"));
+  lv.trim();
+  libStale = lv != F(LC_VERSION);
+  if (libStale) fsWriteFile(F("/lib/.version"), F(LC_VERSION "\n"));
+  libFiles(force);
+}
+
+void fsPopulateDefaults(bool force) {
+  ensureStdDirs();
+  ensureFile("/etc/hostname", F("liftcate\n"), force);
+  ensureFile("/etc/os-release", F("NAME=\"" LC_NAME "\"\nVERSION=\"" LC_VERSION " (" LC_CODENAME ")\"\n"
+             "ID=liftcate\nPRETTY_NAME=\"" LC_NAME " " LC_VERSION "\"\n"
+             "HOME_URL=\"local\"\n"), force);
+  ensureFile("/etc/motd", F("\n  Welcome to liftcate!\n"
+             "  Type 'help' to see available commands.\n\n"), force);
+  ensureFile("/etc/timezone", F("CST-8\n"), force);
+  ensureFile("/etc/rc.local", F("# commands here run at boot (one per line)\n"
+             "# example: gpio mode 2 out\n"), force);
+  ensureFile("/etc/passwd", authDefaultPasswd(), force);
+  ensureFile("/etc/group", groupsDefaultFile(), force);
+#if LC_WITH_LIMITS
+  ensureFile("/etc/limits.conf", F("# limits for everyone except root (0 or - = no limit; the most specific line wins)\n"
+             "# who      jobs  mem(KB)  disk(KB)\n"
+             "# *        4     24       512        everybody\n"
+             "# @users   6     24       1024       members of a group\n"
+             "# nick     8     32       2048       one user\n"), force);
+#endif
+  ensureFile("/etc/ai.conf", F("# settings for the `ai` command (Claude API)\n"
+             "# get a key at https://console.anthropic.com and put it here:\n"
+             "# key=sk-ant-...\n"
+             "model=claude-opus-5-5\n"
+             "effort=low\n"
+             "max_tokens=2048\n"), force);
+  ensureFile("/var/www/index.html", F("<!doctype html><meta charset=utf-8><title>liftcate</title>"
+             "<h1>liftcate " LC_VERSION "</h1><p>This page is /var/www/index.html on the board.</p>"
+             "<ul><li><a href=/term>Terminal</a></li><li><a href=/files>Files</a></li>"
+             "<li><a href=/update>Firmware update</a></li></ul>\n"), force);
+  ensureFile("/root/hello.py", F("# run me: python hello.py   (or in the background: python hello.py &)\n"
+             "import time\n"
+             "name = input('your name? ')\n"
+             "for i in range(3):\n"
+             "    print(f'hello {name}! ({i + 1}/3)')\n"
+             "    time.sleep(1)\n"
+             "print('free heap is shown by: free')\n"), force);
+  ensureFile("/root/blink.py", F("# blink the on-board LED 10 times (Ctrl-C to stop early)\n"
+             "import gpio, time\n"
+             "for i in range(10):\n"
+             "    gpio.led(i % 2 == 0)\n"
+             "    time.sleep(0.5)\n"
+             "gpio.led(False)\n"), force);
+  ensureFile("/root/readme.txt", F("This is root's home directory on liftcate.\n"
+             "Try: ls -l /, cat /etc/os-release, wifi scan, liftfetch\n"), force);  libDefaults(force);
 }
 
 bool fsInit() {

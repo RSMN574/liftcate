@@ -221,6 +221,7 @@ static bool loadHostKey() {
     for (int i = 0; i < 32; i++) { char b[3]; snprintf(b, 3, "%02x", hostSk[i]); hex += b; }
     fsMkdirs("/etc/ssh");
     fsWriteFile(KEY_PATH, hex + "\n");
+    if (fsReadFile(KEY_PATH).length() < 64) klog(F("sshd: WARNING: the host key could not be saved (disk full?), it will change at the next start"));
     klog(F("sshd: generated a new host key"));
   } else {
     for (int i = 0; i < 32; i++) hostSk[i] = strtoul(hex.substring(2 * i, 2 * i + 2).c_str(), nullptr, 16);

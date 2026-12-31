@@ -2344,13 +2344,14 @@ struct Comp {
     String path;
     if (gLpyDir.length() && LittleFS.exists(fsJoin(gLpyDir, rel + ".py"))) path = fsJoin(gLpyDir, rel + ".py");
     else if (LittleFS.exists("/lib/" + rel + ".py")) path = "/lib/" + rel + ".py";
-    if (!path.length()) { e8(O_IMPORT); e16(m); return; }  // alias, or fails at run time with ImportError
+    const __FlashStringHelper* rom = path.length() ? nullptr : fsRomLib("/lib/" + rel + ".py");
+    if (!path.length() && !rom) { e8(O_IMPORT); e16(m); return; }  // alias, or fails at run time with ImportError
     bool done = false;
     for (auto x : included) if (x == m) done = true;
     if (!done) {
       if (incDepth >= 4) { fail(F("modules nested too deeply")); return; }
       included.push_back(m);
-      String src = fsReadFile(path);
+      String src = rom ? String(rom) : fsReadFile(path);
       Lexer sub(src.c_str(), src.length());
       Lexer* sl = lx;
       Tok st = tok, sa = ahead;

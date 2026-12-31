@@ -132,7 +132,31 @@ static DictObj* newDict(Value& out) { DictObj* d = new DictObj(); out = mkObj(T_
 #define LPY_USB_FUNCS(X)
 #define LPY_USB_MODS(X)
 #endif
-#define LPY_FUNCS(X) LPY_LINK_FUNCS(X) LPY_USB_FUNCS(X) \
+#if LC_WITH_BUS
+#define LPY_BUS_FUNCS(X) X(F_mbread, "modbus.read") X(F_mbwrite, "modbus.write") X(F_mbget, "modbus.get") X(F_mbset, "modbus.set") \
+  X(F_coget, "coap.get") X(F_coput, "coap.put") X(F_copost, "coap.post") X(F_covar, "coap.var") \
+  X(F_canopen, "can.open") X(F_cansend, "can.send") X(F_canrecv, "can.recv") X(F_canclose, "can.close")
+#define LPY_BUS_MODS(X) X(MD_modbus, "modbus") X(MD_coap, "coap") X(MD_can, "can")
+#else
+#define LPY_BUS_FUNCS(X)
+#define LPY_BUS_MODS(X)
+#endif
+#if LC_WITH_BLE
+#define LPY_BLE_FUNCS(X) X(F_blserve, "ble.serve") X(F_blsend, "ble.send") X(F_blrecv, "ble.recv") X(F_blset, "ble.set") X(F_blget, "ble.get")
+#define LPY_BLE_MODS(X) X(MD_ble, "ble")
+#else
+#define LPY_BLE_FUNCS(X)
+#define LPY_BLE_MODS(X)
+#endif
+#if LC_WITH_AUDIO
+#define LPY_AUD_FUNCS(X) X(F_autone, "audio.tone") X(F_auplay, "audio.play") X(F_ausay, "audio.say") X(F_aubusy, "audio.busy") \
+  X(F_austop, "audio.stop") X(F_auvol, "audio.volume")
+#define LPY_AUD_MODS(X) X(MD_audio, "audio")
+#else
+#define LPY_AUD_FUNCS(X)
+#define LPY_AUD_MODS(X)
+#endif
+#define LPY_FUNCS(X) LPY_LINK_FUNCS(X) LPY_USB_FUNCS(X) LPY_BUS_FUNCS(X) LPY_BLE_FUNCS(X) LPY_AUD_FUNCS(X) \
   X(F_print, "print") X(F_len, "len") X(F_str, "str") X(F_int, "int") X(F_float, "float") \
   X(F_bool, "bool") X(F_range, "range") X(F_abs, "abs") X(F_min, "min") X(F_max, "max") \
   X(F_sum, "sum") X(F_input, "input") X(F_type, "type") X(F_list, "list") X(F_tuple, "tuple") \
@@ -221,7 +245,7 @@ static DictObj* newDict(Value& out) { DictObj* d = new DictObj(); out = mkObj(T_
   X(C_punct, "string.punctuation") X(C_ws, "string.whitespace") X(C_printable, "string.printable") \
   X(C_versioninfo, "sys.version_info") X(C_environ, "os.environ")
 
-#define LPY_MODULES(X) LPY_LINK_MODS(X) LPY_USB_MODS(X) X(MD_time, "time") X(MD_math, "math") X(MD_random, "random") \
+#define LPY_MODULES(X) LPY_LINK_MODS(X) LPY_USB_MODS(X) LPY_BUS_MODS(X) LPY_BLE_MODS(X) LPY_AUD_MODS(X) X(MD_time, "time") X(MD_math, "math") X(MD_random, "random") \
   X(MD_os, "os") X(MD_sys, "sys") X(MD_gpio, "gpio") X(MD_path, "os.path") X(MD_json, "json") \
   X(MD_re, "re") X(MD_coll, "collections") X(MD_string, "string") X(MD_b64, "base64") \
   X(MD_requests, "requests") X(MD_gc, "gc") X(MD_mqtt, "mqtt") \
@@ -3853,8 +3877,7 @@ static void lpyNetCleanup(LpyVM& vm) {   // the program ended: close its connect
 #endif
 }
 
-// ============================================================ uart, espnow, ws, usb
-#if LC_WITH_LINK
+#if LC_WITH_LINK || LC_WITH_BLE
 // bytes for a port or a message: a string as it is, or a list of numbers 0-255
 static String linkBytes(const Value& v) {
   if (v.t != T_LIST) return toStr(v);
@@ -3862,6 +3885,10 @@ static String linkBytes(const Value& v) {
   for (auto& x : LST(v)->v) s += (char)asI(x);
   return s;
 }
+#endif
+
+// ============================================================ uart, espnow, ws, usb
+#if LC_WITH_LINK
 static void linkCall(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Value& r) {
   auto need = [&](int k) { if (n < k) lfail(vm, F("TypeError"), F("missing arguments")); return n >= k; };
   auto arg = [&](int i, const char* k) { return i < n ? &a[i] : kw.get(k); };
@@ -3945,6 +3972,123 @@ static void linkCall(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Value
       else if (id == F_usbclick) { ok = usbClick(n ? toStr(a[0]) : String()); err = F("left, right or middle"); }
       else { ok = usbMedia(toStr(a[0])); err = F("play next prev mute volup voldown"); }
     }
+#endif
+  }
+  if (!ok) lfail(vm, F("OSError"), err);
+}
+#endif
+
+// ============================================================ modbus, coap, can, ble, audio
+#if LC_WITH_BUS || LC_WITH_BLE || LC_WITH_AUDIO
+static void busCall(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Value& r) {
+  auto need = [&](int k) { if (n < k) lfail(vm, F("TypeError"), F("missing arguments")); return n >= k; };
+  auto arg = [&](int i, const char* k) { return i < n ? &a[i] : kw.get(k); };
+  auto pair = [&](const Value& x, const Value& y) { std::vector<Value> v; v.push_back(x); v.push_back(y); r = listFrom(std::move(v), true); };
+  const Value* v;
+  String err;
+  bool ok = true;
+  switch (id) {
+#if LC_WITH_BUS
+    case F_mbread: {     // modbus.read(target, addr, count=1, type="hr", unit=1) -> list of 0-65535
+      if (!need(2)) return;
+      int cnt = (v = arg(2, "count")) ? asI(*v) : 1;
+      String kind = (v = arg(3, "type")) ? toStr(*v) : String("hr");
+      int unit = (v = arg(4, "unit")) ? asI(*v) : 1;
+      std::vector<uint16_t> w;
+      if (!(ok = modbusRead(toStr(a[0]), unit, kind, asI(a[1]), cnt, w, err))) break;
+      std::vector<Value> l;
+      for (uint16_t x : w) l.push_back(mkInt(x));
+      r = listFrom(std::move(l), false);
+      return;
+    }
+    case F_mbwrite: {    // modbus.write(target, addr, value or list, type="hr", unit=1)
+      if (!need(3)) return;
+      String kind = (v = arg(3, "type")) ? toStr(*v) : String("hr");
+      int unit = (v = arg(4, "unit")) ? asI(*v) : 1;
+      std::vector<uint16_t> w;
+      if (a[2].t == T_LIST) for (auto& x : LST(a[2])->v) w.push_back(asI(x)); else w.push_back(asI(a[2]));
+      ok = modbusWrite(toStr(a[0]), unit, kind, asI(a[1]), w, err);
+      break;
+    }
+    case F_mbget: case F_mbset: {   // the registers of this board's server
+      if (!need(id == F_mbget ? 2 : 3)) return;
+      uint16_t* p = modbusReg(toStr(a[0]), asI(a[1]));
+      if (!(ok = p != nullptr)) { err = F("hr, ir, co or di, 0-255"); break; }
+      if (id == F_mbget) r = mkInt(*p); else *p = asI(a[2]);
+      return;
+    }
+    case F_coget: case F_coput: case F_copost: {
+      if (!need(id == F_coget ? 1 : 2)) return;
+      String ans;
+      ok = coapCall(id == F_coget ? 1 : id == F_copost ? 2 : 3, toStr(a[0]), id == F_coget ? String() : toStr(a[1]), ans, err);
+      if (ok) r = mkStr(ans);
+      break;
+    }
+    case F_covar: {      // coap.var(name) -> text or None, coap.var(name, value)
+      if (!need(1)) return;
+      String t;
+      if (n > 1) { ok = coapVarSet(toStr(a[0]), toStr(a[1])); err = F("bad name, value too long or too many values"); }
+      else if (coapVarGet(toStr(a[0]), t)) r = mkStr(t);
+      break;
+    }
+    case F_canopen: {    // can.open(tx, rx, speed=500, mode="")  "l" listen only, "t" self test
+      if (!need(2)) return;
+      int k = (v = arg(2, "speed")) ? asI(*v) : 500;
+      String m = (v = arg(3, "mode")) ? toStr(*v) : String();
+      ok = canOpen(hwPin(toStr(a[0])), hwPin(toStr(a[1])), k, m.length() ? m[0] : 0, err);
+      break;
+    }
+    case F_cansend: {    // can.send(id, data, ext=False)
+      if (!need(1)) return;
+      CanFrame f = {};
+      f.id = asI(a[0]);
+      f.ext = f.id > 0x7FF || ((v = arg(2, "ext")) && truthy(*v));
+      String d = n > 1 ? linkBytes(a[1]) : String();
+      if (!(ok = d.length() <= 8 && f.id <= 0x1FFFFFFF)) { err = F("at most 8 bytes, 29-bit id"); break; }
+      f.len = d.length();
+      memcpy(f.data, d.c_str(), f.len);
+      ok = canSend(f, err);
+      break;
+    }
+    case F_canrecv: {    // (id, [bytes]) or None
+      CanFrame f;
+      if (!canRecv(f)) return;
+      std::vector<Value> l;
+      for (int i = 0; i < f.len && !f.rtr; i++) l.push_back(mkInt(f.data[i]));
+      pair(mkInt(f.id), listFrom(std::move(l), false));
+      return;
+    }
+    case F_canclose: canClose(); return;
+#endif
+#if LC_WITH_BLE
+    case F_blserve: ok = bleServe(n ? toStr(a[0]) : String(), err); break;
+    case F_blsend: if (!need(1)) return; ok = bleSend(linkBytes(a[0]), err); break;
+    case F_blrecv: {     // (characteristic or "uart", text) or None
+      String c, d;
+      if (bleNext(c, d)) pair(mkStr(c), mkStr(d));
+      return;
+    }
+    case F_blset: if (!need(2)) return; ok = bleSet(toStr(a[0]), linkBytes(a[1]), err); break;
+    case F_blget: {
+      String t;
+      if (!need(1)) return;
+      if (bleGet(toStr(a[0]), t)) r = mkStr(t);
+      return;
+    }
+#endif
+#if LC_WITH_AUDIO
+    case F_autone: if (!need(1)) return; ok = audioTone(asF(a[0]), (v = arg(1, "ms")) ? asI(*v) : 300, err); break;
+    case F_auplay: {
+      if (!need(1)) return;
+      String p = fsResolve(vm.ctx->cwd, homeOf(vm.ctx->user), toStr(a[0]));
+      if (!permCanRead(vm.ctx->user, p)) { lfail(vm, F("PermissionError"), p); return; }
+      ok = audioPlay(p, err);
+      break;
+    }
+    case F_ausay: if (!need(1)) return; ok = audioSay(toStr(a[0]), err); break;
+    case F_aubusy: r = mkBool(audioBusy()); return;
+    case F_austop: audioStop(); return;
+    case F_auvol: r = mkInt(audioVolume(n ? constrain(asI(a[0]), 0, 100) : -1)); return;
 #endif
   }
   if (!ok) lfail(vm, F("OSError"), err);
@@ -5302,6 +5446,22 @@ static void callBuiltin(LpyVM& vm, int id, Value* a, int n, const KwArgs& kw, Va
 #if LC_WITH_USB
     case F_usbtype: case F_usbkey: case F_usbmove: case F_usbclick: case F_usbscroll: case F_usbmedia: case F_usbready:
       linkCall(vm, id, a, n, kw, r);
+      return;
+#endif
+#if LC_WITH_BUS
+    case F_mbread: case F_mbwrite: case F_mbget: case F_mbset: case F_coget: case F_coput: case F_copost: case F_covar:
+    case F_canopen: case F_cansend: case F_canrecv: case F_canclose:
+      busCall(vm, id, a, n, kw, r);
+      return;
+#endif
+#if LC_WITH_BLE
+    case F_blserve: case F_blsend: case F_blrecv: case F_blset: case F_blget:
+      busCall(vm, id, a, n, kw, r);
+      return;
+#endif
+#if LC_WITH_AUDIO
+    case F_autone: case F_auplay: case F_ausay: case F_aubusy: case F_austop: case F_auvol:
+      busCall(vm, id, a, n, kw, r);
       return;
 #endif
     case F_mqconnect: case F_mqpub: case F_mqsub: case F_mqcheck: case F_mqclose:

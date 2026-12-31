@@ -245,11 +245,3 @@ int cmd_touchread(ARGS) {
   out.println(v);
   return 0;
 }
-
-int cmd_ble(ARGS) {
-  (void)s; (void)in;
-  if (argc < 2 || argv[1] != F("scan")) { out.println(F("usage: ble scan [seconds]")); return 1; }
-  String err;
-  if (!bleScan(argc > 2 ? constrain(argv[2].toInt(), 1, 30) : 5, out, err)) { out.println(String(F("ble: ")) + err); return 1; }
-  return 0;
-}

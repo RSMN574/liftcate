@@ -1,23 +1,13 @@
 // lc_link.cpp : uart, espnow, ws and usb: links to other boards, programs and computers
 #include "lc_link.h"
-#if LC_WITH_LINK
-#include "lc_cmds.h"
-#include "lc_job.h"
-#include "lc_hw.h"
-#include "lc_net.h"
-#include "lc_crypto.h"
-#include <WiFi.h>
-#include <esp_wifi.h>
-#include <esp_now.h>
-#include <deque>
-
-static String joinArgs(int from, int argc, String* argv) {
+#if LC_WITH_LINK || LC_WITH_BLE
+String linkJoin(int from, int argc, String* argv) {
   String t;
   for (int i = from; i < argc; i++) { if (i > from) t += ' '; t += argv[i]; }
   return t;
 }
 // \n \r \t \0 \\ \xHH in text given on the command line
-static String unescape(const String& s) {
+String linkUnescape(const String& s) {
   String o;
   for (unsigned i = 0; i < s.length(); i++) {
     char c = s[i];
@@ -34,7 +24,7 @@ static String unescape(const String& s) {
   }
   return o;
 }
-static String confGet(const String& conf, const char* key) {
+String linkConf(const String& conf, const char* key) {
   String k = String(key) + '=';
   int st = 0;
   while (st < (int)conf.length()) {
@@ -47,12 +37,24 @@ static String confGet(const String& conf, const char* key) {
   }
   return String();
 }
+#endif
+
+#if LC_WITH_LINK
+#include "lc_cmds.h"
+#include "lc_job.h"
+#include "lc_hw.h"
+#include "lc_net.h"
+#include "lc_crypto.h"
+#include <WiFi.h>
+#include <esp_wifi.h>
+#include <esp_now.h>
+#include <deque>
 
 // ================================================================ UART
 static const char UART_CONF[] = "/etc/uart.conf";       // one line per port: 1 17 18 115200 8N1
 static const char UARTD_CONF[] = "/etc/uartd.conf";     // port=3001: TCP port of UART 1, the next one is UART 2
 static bool uartUp[3];
-static struct { int tx, rx; uint32_t baud; String fmt; } uartCfg[3];
+static struct { int tx, rx; uint32_t baud; String fmt; int de; } uartCfg[3];
 
 static HardwareSerial& uartPort(int u) { return u == 2 ? Serial2 : Serial1; }
 static bool uartFormat(const String& f, uint32_t& cfg) {
@@ -68,7 +70,7 @@ static bool uartFormat(const String& f, uint32_t& cfg) {
   }
   return false;
 }
-bool uartOpen(int u, int tx, int rx, uint32_t baud, const String& fmt, String& err) {
+bool uartOpen(int u, int tx, int rx, uint32_t baud, const String& fmt, String& err, int de) {
   uint32_t cfg;
   if (u != 1 && u != 2) { err = F("the port is 1 or 2 (0 is the console)"); return false; }
   if (tx < 0 || rx < 0 || tx == rx) { err = F("bad TX / RX pins"); return false; }
@@ -78,8 +80,9 @@ bool uartOpen(int u, int tx, int rx, uint32_t baud, const String& fmt, String& e
   if (uartUp[u]) p.end();
   p.setRxBufferSize(4096);
   p.begin(baud, cfg, rx, tx);
+  if (de >= 0 && (!p.setPins(-1, -1, -1, de) || !p.setMode(UART_MODE_RS485_HALF_DUPLEX))) { p.end(); uartUp[u] = false; err = F("bad RS-485 enable pin"); return false; }
   uartUp[u] = true;
-  uartCfg[u] = {tx, rx, baud, fmt};
+  uartCfg[u] = {tx, rx, baud, fmt, de};
   return true;
 }
 bool uartReady(int u) {
@@ -90,10 +93,10 @@ bool uartReady(int u) {
   while (st < (int)c.length()) {
     int e = c.indexOf('\n', st);
     if (e < 0) e = c.length();
-    int n, tx, rx; unsigned baud; char fmt[8];
-    if (sscanf(c.substring(st, e).c_str(), "%d %d %d %u %7s", &n, &tx, &rx, &baud, fmt) == 5 && n == u) {
+    int n, tx, rx, de = -1; unsigned baud; char fmt[8];
+    if (sscanf(c.substring(st, e).c_str(), "%d %d %d %u %7s %d", &n, &tx, &rx, &baud, fmt, &de) >= 5 && n == u) {
       String err;
-      return uartOpen(u, tx, rx, baud, fmt, err);
+      return uartOpen(u, tx, rx, baud, fmt, err, de);
     }
     st = e + 1;
   }
@@ -102,7 +105,7 @@ bool uartReady(int u) {
 static void uartSave(int closed = 0) {
   String c;
   for (int u = 1; u <= 2; u++)
-    if (u != closed && uartReady(u)) c += String(u) + ' ' + uartCfg[u].tx + ' ' + uartCfg[u].rx + ' ' + uartCfg[u].baud + ' ' + uartCfg[u].fmt + '\n';
+    if (u != closed && uartReady(u)) c += String(u) + ' ' + uartCfg[u].tx + ' ' + uartCfg[u].rx + ' ' + uartCfg[u].baud + ' ' + uartCfg[u].fmt + ' ' + uartCfg[u].de + '\n';
   fsWriteFile(UART_CONF, c);
 }
 void uartClose(int u) {
@@ -154,7 +157,7 @@ static UartRecvTask* uartTask(int argc, String* argv) {
   bool cmd = argv[i] == F("cmd");
   if (cmd && argc <= i + 1) return nullptr;
   UartRecvTask* t = new UartRecvTask(u, 5);
-  if (cmd) { t->first = unescape(joinArgs(i + 1, argc, argv)) + "\r\n"; t->quietMs = 300; return t; }
+  if (cmd) { t->first = linkUnescape(linkJoin(i + 1, argc, argv)) + "\r\n"; t->quietMs = 300; return t; }
   for (int k = i + 1; k < argc; k++) {
     if (argv[k] == F("-x")) t->hex = true;
     else t->end = millis() + (uint32_t)(argv[k].toFloat() * 1000);
@@ -169,15 +172,15 @@ int cmd_uart(ARGS) {
   if (sub == F("status")) {
     for (int k = 1; k <= 2; k++) {
       if (!uartReady(k)) { out.printf_P(PSTR("uart %d: closed\n"), k); continue; }
-      out.printf_P(PSTR("uart %d: TX=%d RX=%d %u %s, %d bytes waiting\n"), k, uartCfg[k].tx, uartCfg[k].rx, uartCfg[k].baud,
-                   uartCfg[k].fmt.c_str(), uartAny(k));
+      out.printf_P(PSTR("uart %d: TX=%d RX=%d %u %s%s, %d bytes waiting\n"), k, uartCfg[k].tx, uartCfg[k].rx, uartCfg[k].baud,
+                   uartCfg[k].fmt.c_str(), uartCfg[k].de < 0 ? "" : (String(" RS-485 DE=") + uartCfg[k].de).c_str(), uartAny(k));
     }
     out.println(serviceRunning("uartd") ? F("bridge: on (service uartd)") : F("bridge: off"));
     return 0;
   }
   if (sub == F("open") && argc > i + 2) {
     if (!uartOpen(u, hwPin(argv[i + 1]), hwPin(argv[i + 2]), argc > i + 3 ? argv[i + 3].toInt() : 115200,
-                  argc > i + 4 ? argv[i + 4] : String("8N1"), err)) { out.println(String(F("uart: ")) + err); return 1; }
+                  argc > i + 4 ? argv[i + 4] : String("8N1"), err, argc > i + 5 ? hwPin(argv[i + 5]) : -1)) { out.println(String(F("uart: ")) + err); return 1; }
     uartSave();
     return 0;
   }
@@ -199,13 +202,13 @@ int cmd_uart(ARGS) {
       StepCmd* t = uartTask(argc, argv);
       if (t) return stepCmdRun(t, out);
     } else {
-      String d = argc > i + 1 ? unescape(joinArgs(i + 1, argc, argv)) : in ? *in : String();
+      String d = argc > i + 1 ? linkUnescape(linkJoin(i + 1, argc, argv)) : in ? *in : String();
       if (sub == F("send") && !d.endsWith("\n")) d += "\r\n";
       uartWrite(u, d);
       return 0;
     }
   }
-  out.println(F("usage: uart [-u 1|2] open TX RX [speed] [8N1] | send text | write raw\\x00 | recv [seconds] [-x]\n"
+  out.println(F("usage: uart [-u 1|2] open TX RX [speed] [8N1] [RS485-DE-pin] | send text | write raw\\x00 | recv [seconds] [-x]\n"
                 "       uart [-u 1|2] cmd text (send a line, print the answer) | close | status | bridge on [port] | off"));
   return 1;
 }
@@ -214,7 +217,7 @@ int cmd_uart(ARGS) {
 static WiFiServer* bridgeSrv[2];
 static WiFiClient bridgeCl[2];
 void uartdStart() {
-  int port = confGet(fsReadFile(UARTD_CONF), "port").toInt();
+  int port = linkConf(fsReadFile(UARTD_CONF), "port").toInt();
   if (port < 1 || port > 65534) port = 3001;
   for (int k = 0; k < 2; k++) {
     if (!bridgeSrv[k]) bridgeSrv[k] = new WiFiServer(port + k);
@@ -375,7 +378,7 @@ int cmd_espnow(ARGS) {
   else if (sub == F("off")) espnowOff();
   else if (sub == F("peer") && argc > 2) ok = espnowPeer(argv[2], argc > 3 ? argv[3] : String(), err);
   else if (sub == F("send") && (argc > 3 || (argc > 2 && in))) {
-    String d = argc > 3 ? unescape(joinArgs(3, argc, argv)) : *in;
+    String d = argc > 3 ? linkUnescape(linkJoin(3, argc, argv)) : *in;
     if (argc == 3) d.trim();
     ok = espnowSend(argv[2], d, err);
   } else if (sub == F("recv")) {
@@ -562,9 +565,9 @@ static std::deque<std::pair<int, String>> wsQueue;
 
 void wsdStart() {
   String c = fsReadFile(WSD_CONF);
-  int port = confGet(c, "port").toInt();
+  int port = linkConf(c, "port").toInt();
   if (port < 1 || port > 65535) port = 81;
-  wsKey = confGet(c, "key");
+  wsKey = linkConf(c, "key");
   wsSlots = new WsSlot[WS_CLIENTS];
   wsSrv = new WiFiServer(port);
   wsSrv->begin(port);
@@ -718,7 +721,7 @@ int cmd_ws(ARGS) {
     return 0;
   }
   if (sub == F("send") && (argc > 2 || in)) {
-    String d = argc > 2 ? joinArgs(2, argc, argv) : *in;
+    String d = argc > 2 ? linkJoin(2, argc, argv) : *in;
     if (argc == 2) d.trim();
     if (!serviceRunning("wsd")) { out.println(F("ws: the server is stopped (ws serve on)")); return 1; }
     out.printf_P(PSTR("sent to %d clients\n"), wsBroadcast(d));
@@ -846,7 +849,7 @@ int cmd_usb(ARGS) {
   }
   if (sub == F("type") && (argc > 2 || in)) {
     UsbTypeTask* t = new UsbTypeTask;
-    t->text = argc > 2 ? unescape(joinArgs(2, argc, argv)) : *in;
+    t->text = argc > 2 ? linkUnescape(linkJoin(2, argc, argv)) : *in;
     for (unsigned i = 0; i < t->text.length(); i++)
       if ((uint8_t)t->text[i] > 126) { delete t; out.println(F("usb: only plain ASCII can be typed (US keyboard layout)")); return 1; }
     return stepCmdRun(t, out);

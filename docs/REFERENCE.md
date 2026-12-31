@@ -418,11 +418,11 @@ Everything is root only except `secret status`; `/secret` itself is `drwx------ 
 ### ESP32: BLE, touch, dual core (0.13.0)
 
 ```sh
-ble scan 5                     # Bluetooth LE devices for 5 s: address, RSSI, name (own build only, see below)
+ble scan 5                     # Bluetooth LE devices for 5 s: address, RSSI, name (16 MB S3 build, or your own; see below)
 touchread 4                    # capacitive touch value (ESP32, S2, S3; lower = touched on the ESP32)
 ```
 
-`ble scan` needs `LC_WITH_BLE=1`, which is off in the released images: the Bluetooth stack adds about 340 KB and does not fit next to the rest. Build it yourself for the ESP32-S3 or C3 with the Huge APP partition scheme (no OTA updates then); on the classic ESP32 it runs out of IRAM.
+`ble scan` needs `LC_WITH_BLE=1`, which is on only in the 16 MB ESP32-S3 build (next section) and off in the other images: the Bluetooth stack adds about 340 KB and does not fit next to the rest. Build it yourself for the ESP32-S3 or C3 with the Huge APP partition scheme (no OTA updates then); on the classic ESP32 it runs out of IRAM.
 
 ### ESP32-S3 16 MB build: links to other devices (unreleased)
 
@@ -459,6 +459,39 @@ espnow peer aa:bb:cc:dd:ee:ff passphrase   # encrypt messages with that board (d
 | `wol` | `wol aa:bb:cc:dd:ee:ff` wakes a computer |
 
 Python: `uart.open(tx, rx, baud, fmt, port)`, `uart.write/read/any/close`, and MicroPython's `machine.UART(1, 115200, tx=17, rx=18)`; `espnow.send(mac, text)`, `espnow.recv()` -> `(mac, text)` or `None`, `espnow.on/peer`; `ws.connect(url)`, `ws.send`, `ws.recv()` (a message or `None`), `ws.close`, and for the server `ws.broadcast(text)`, `ws.next()` -> `(client, text)`, `ws.clients()`; `usb.type/key/move/click/scroll/media/ready`.
+
+```sh
+ble scan 5                     # address, signal, name and services of the devices nearby
+ble services "Mi Band"         # what a device offers (address or name); then read / write / notify one characteristic
+ble read aa:bb:cc:dd:ee:ff 2a19 -x;  ble write DEV UUID -x 01ff;  ble notify DEV 2a37 30
+ble serve on my-board          # be a device: a serial service (Nordic UART) for phone apps, from now on also after a reboot
+ble send "23.5 C"; ble recv 30 # text to and from the phone. No pairing, no password
+ble add 181a 2a6e rn 21.5      # own service and characteristic (r read, w write, n notify), there after `ble serve on` or a reboot
+ble set 2a6e 22.0; ble get 2a6e
+
+modbus read 192.168.1.50 0 10             # 10 holding registers over TCP; -t ir|co|di, -i unit, -f s16|hex|u32|s32|f32, -w low word first
+modbus write 192.168.1.50 20 3.25 -f f32
+uart open 17 18 9600 8E1 21               # RTU: open the port; 21 is the RS-485 transceiver's DE/RE pin (hardware controlled)
+modbus read uart1 -i 7 0 2
+modbus serve tcp; modbus serve rtu 1 9    # be a device (unit 9 on UART 1): hr, ir, co and di 0-255; `modbus serve off`
+modbus set hr 0 215; modbus get co 0 8    # the registers of this board's server
+
+coap get coap://host/path;  coap put coap://host/path text;  coap observe coap://host/path 60
+coap serve on [port] [ro]      # /var/NAME values (read, write, observe), /sys/uptime free temp version, /.well-known/core
+coap var lamp on; coap var lamp   # set (observers are told) and read a value here
+
+can open 4 5 500               # TX RX kbit/s, through a transceiver (SN65HVD230, TJA1051); -l only listen, -t self test with TX wired to RX
+can send 123#DEADBEEF 18DAF110#0201; can recv 10 -i 123; can status
+
+audio pins 15 16 17            # BCLK LRC DIN of an I2S amplifier (MAX98357A) or DAC (PCM5102)
+audio beep; audio tone 440:200 0:50 880:200; audio volume 60
+audio play song.mp3 -b         # MP3 or PCM WAV; -b returns at once, -o out.wav writes a file instead of playing
+audio voice get; audio say 現在溫度25度   # Chinese speech; the voice (2.9 MB) is Espressif's and is fetched from their esp-sr repository once
+```
+
+Python: `modbus.read(target, addr, count, type="hr", unit=1)` -> list, `modbus.write(target, addr, value or list, ...)`, `modbus.get/set(type, addr)` for the own server; `coap.get(url)`, `coap.put/post(url, text)`, `coap.var(name[, value])`; `can.open(tx, rx, 500)`, `can.send(id, [bytes])`, `can.recv()` -> `(id, [bytes])` or `None`; `ble.serve(name)`, `ble.send(text)`, `ble.recv()` -> `(characteristic or "uart", text)` or `None`, `ble.set/get(uuid)`; `audio.tone(hz, ms)`, `audio.play(file)`, `audio.say(text)`, `audio.busy()`, `audio.stop()`, `audio.volume(n)`. Sounds play in the background.
+
+Modbus, CoAP without DTLS and the Bluetooth serial service have no password: use them on networks you trust.
 
 With PSRAM, lists from `range()` and generators may have 100000 items instead of 2000, and `free` shows the chip's own RAM and the PSRAM separately. Small objects move to PSRAM when the chip's RAM falls below 110 KB, so WiFi and TLS keep working next to a big program.
 

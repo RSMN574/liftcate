@@ -117,6 +117,12 @@
 #ifndef LC_WITH_NETTOOLS
 #define LC_WITH_NETTOOLS LC_S3_16M   // arp netstat nmap traceroute dig nc iperf wol
 #endif
+#ifndef LC_WITH_BUS
+#define LC_WITH_BUS   LC_S3_16M   // modbus, coap, can (uses the uart code of LC_WITH_LINK)
+#endif
+#ifndef LC_WITH_AUDIO
+#define LC_WITH_AUDIO LC_S3_16M   // audio: I2S amplifier, tones, WAV, MP3, Chinese speech
+#endif
 #ifndef LC_WITH_NANO
 #define LC_WITH_NANO  LC_NEW_DEF   // nano: full-screen text editor
 #endif

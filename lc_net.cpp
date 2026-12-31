@@ -199,6 +199,13 @@ void vncStart(); void vncStop(); void vncTick();  // lc_vnc.cpp
 void uartdStart(); void uartdStop(); void uartdTick(); bool uartdWanted();  // lc_link.cpp
 void wsdStart(); void wsdStop(); void wsdTick(); bool wsdWanted();
 #endif
+#if LC_WITH_BUS
+void modbusdStart(); void modbusdStop(); void modbusdTick(); bool modbusdWanted();  // lc_bus.cpp
+void coapdStart(); void coapdStop(); void coapdTick(); bool coapdWanted();
+#endif
+#if LC_WITH_BLE
+void bledStart(); void bledStop(); bool bledWanted();  // lc_ble.cpp
+#endif
 
 Service services[] = {
   {"telnetd", telnetStart, telnetStop, telnetTick, 0},
@@ -228,6 +235,13 @@ Service services[] = {
 #if LC_WITH_LINK
   {"uartd",   uartdStart,  uartdStop,  uartdTick,  0},
   {"wsd",     wsdStart,    wsdStop,    wsdTick,    0},
+#endif
+#if LC_WITH_BUS
+  {"modbusd", modbusdStart, modbusdStop, modbusdTick, 0},
+  {"coapd",   coapdStart,  coapdStop,  coapdTick,  0},
+#endif
+#if LC_WITH_BLE
+  {"bled",    bledStart,   bledStop,   nullptr,    0},
 #endif
 };
 const int serviceCount = sizeof(services) / sizeof(services[0]);
@@ -358,6 +372,13 @@ void netInit() {
 #if LC_WITH_LINK
   if (uartdWanted()) serviceAutostart("uartd");   // `uart bridge on` / `ws serve on` leave a config file
   if (wsdWanted()) serviceAutostart("wsd");
+#endif
+#if LC_WITH_BUS
+  if (modbusdWanted()) serviceAutostart("modbusd");
+  if (coapdWanted()) serviceAutostart("coapd");
+#endif
+#if LC_WITH_BLE
+  if (bledWanted()) serviceAutostart("bled");
 #endif
 }
 

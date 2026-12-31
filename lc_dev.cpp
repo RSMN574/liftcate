@@ -565,30 +565,6 @@ int touchValue(int pin) {
 #endif
 }
 
-#if LC_WITH_BLE
-#include <BLEDevice.h>
-#include <BLEScan.h>
-bool bleScan(int sec, Print& out, String& err) {
-  static bool up = false;
-  if (!up) { BLEDevice::init(""); up = true; }
-  BLEScan* s = BLEDevice::getScan();
-  s->setActiveScan(true);
-  s->setInterval(100);
-  s->setWindow(99);
-  BLEScanResults* r = s->start(sec, false);
-  if (!r) { err = F("scan failed"); return false; }
-  out.println(F("ADDRESS            RSSI  NAME"));
-  for (int i = 0; i < r->getCount(); i++) {
-    BLEAdvertisedDevice d = r->getDevice(i);
-    out.printf("%-17s  %4d  %s\n", d.getAddress().toString().c_str(), d.getRSSI(), d.haveName() ? d.getName().c_str() : "");
-  }
-  out.printf("%d devices\n", r->getCount());
-  s->clearResults();
-  return true;
-}
-#else
-bool bleScan(int, Print&, String& err) { err = F("Bluetooth is not in this build (ESP32, ESP32-S3 and ESP32-C3 only)"); return false; }
-#endif
 
 // ================================================================ background work
 #if LC_WITH_IO2 && defined(LC_DUAL_CORE)

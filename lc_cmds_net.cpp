@@ -358,6 +358,15 @@ StepCmd* stepCmdNew(ShellCtx& s, int argc, String* argv) {
 #if LC_WITH_LINK
   if (StepCmd* t = linkStepNew(argc, argv)) return t;
 #endif
+#if LC_WITH_BUS
+  if (StepCmd* t = busStepNew(argc, argv)) return t;
+#endif
+#if LC_WITH_BLE
+  if (StepCmd* t = bleStepNew(argc, argv)) return t;
+#endif
+#if LC_WITH_AUDIO
+  if (argv[0] == "audio") return audioStepNew(s, argc, argv);
+#endif
 #if LC_WITH_NETTOOLS
   if (StepCmd* t = nettoolStepNew(argc, argv)) return t;
 #endif

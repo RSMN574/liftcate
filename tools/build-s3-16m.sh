@@ -12,8 +12,8 @@ SRC=$(cd "$(dirname "$0")/.." && pwd)
 OUT=$(realpath -m "${1:?usage: build-s3-16m.sh OUTDIR}")
 mkdir -p "$OUT/sketch/liftcate" "$OUT/bin"
 rm -rf "$OUT/sketch/liftcate"/*
-cp "$SRC"/*.cpp "$SRC"/*.h "$SRC"/*.ino "$SRC/boards/esp32s3-16M/partitions.csv" "$OUT/sketch/liftcate/"
-[ -z "$BOOTLOADER" ] || cp "$BOOTLOADER" "$OUT/sketch/liftcate/bootloader.bin"
+cp -p "$SRC"/*.cpp "$SRC"/*.h "$SRC"/*.ino "$SRC/boards/esp32s3-16M/partitions.csv" "$OUT/sketch/liftcate/"
+[ -z "$BOOTLOADER" ] || cp -p "$BOOTLOADER" "$OUT/sketch/liftcate/bootloader.bin"
 ${ARDUINO_CLI:-arduino-cli} compile \
   -b esp32:esp32:esp32s3:PartitionScheme=min_spiffs,FlashSize=16M,PSRAM=opi,FlashMode=dio,USBMode=default \
   --build-property "compiler.cpp.extra_flags=-DLC_S3_16M=1 $EXTRA_FLAGS" \

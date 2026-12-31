@@ -418,11 +418,11 @@ secret status
 ### ESP32：BLE、觸控、雙核心（0.13.0）
 
 ```sh
-ble scan 5                     # 掃描 5 秒的藍牙 LE 裝置：位址、RSSI、名稱（要自己編譯，見下方）
+ble scan 5                     # 掃描 5 秒的藍牙 LE 裝置：位址、RSSI、名稱（S3 16 MB 版，或自己編譯，見下方）
 touchread 4                    # 電容觸控值（ESP32、S2、S3；ESP32 是摸到時數值變小）
 ```
 
-`ble scan` 需要 `LC_WITH_BLE=1`，發布的韌體裡是關閉的：藍牙堆疊約 340 KB，和其他功能放不下。要用請自己替 ESP32-S3 或 C3 編譯，分割選 Huge APP（就不能 OTA 更新）；傳統 ESP32 的 IRAM 不夠。
+`ble scan` 需要 `LC_WITH_BLE=1`，只有 ESP32-S3 16 MB 版（下一節）有開，其他韌體是關閉的：藍牙堆疊約 340 KB，和其他功能放不下。要用請自己替 ESP32-S3 或 C3 編譯，分割選 Huge APP（就不能 OTA 更新）；傳統 ESP32 的 IRAM 不夠。
 
 ### ESP32-S3 16 MB 版：連接其他裝置（尚未發佈）
 
@@ -459,6 +459,39 @@ espnow peer aa:bb:cc:dd:ee:ff 通關密語   # 和那塊板子的訊息加密（
 | `wol` | `wol aa:bb:cc:dd:ee:ff` 喚醒電腦 |
 
 Python：`uart.open(tx, rx, baud, fmt, port)`、`uart.write/read/any/close`，以及 MicroPython 的 `machine.UART(1, 115200, tx=17, rx=18)`；`espnow.send(mac, text)`、`espnow.recv()` 回傳 `(mac, text)` 或 `None`、`espnow.on/peer`；`ws.connect(url)`、`ws.send`、`ws.recv()`（一則訊息或 `None`）、`ws.close`，伺服器端是 `ws.broadcast(text)`、`ws.next()` 回傳 `(用戶端, text)`、`ws.clients()`；`usb.type/key/move/click/scroll/media/ready`。
+
+```sh
+ble scan 5                     # 附近裝置的位址、訊號、名稱和服務
+ble services "Mi Band"         # 列出一個裝置（位址或名稱）的服務，再對其中一個特徵 read / write / notify
+ble read aa:bb:cc:dd:ee:ff 2a19 -x;  ble write 裝置 UUID -x 01ff;  ble notify 裝置 2a37 30
+ble serve on my-board          # 讓板子當藍牙裝置：給手機 App 用的序列服務（Nordic UART），之後開機也會自動開啟
+ble send "23.5 C"; ble recv 30 # 和手機互傳文字。沒有配對、沒有密碼
+ble add 181a 2a6e rn 21.5      # 自己的服務和特徵（r 讀、w 寫、n 通知），在 ble serve on 或重開機後生效
+ble set 2a6e 22.0; ble get 2a6e
+
+modbus read 192.168.1.50 0 10             # 用 TCP 讀 10 個保持暫存器；-t ir|co|di、-i 站號、-f s16|hex|u32|s32|f32、-w 低字組在前
+modbus write 192.168.1.50 20 3.25 -f f32
+uart open 17 18 9600 8E1 21               # RTU：先開序列埠；21 是 RS-485 收發器的 DE/RE 腳（由硬體控制）
+modbus read uart1 -i 7 0 2
+modbus serve tcp; modbus serve rtu 1 9    # 讓板子當設備（UART 1、站號 9）：hr、ir、co、di 各 0-255；關閉：modbus serve off
+modbus set hr 0 215; modbus get co 0 8    # 板子自己伺服器的暫存器
+
+coap get coap://host/path;  coap put coap://host/path 文字;  coap observe coap://host/path 60
+coap serve on [埠] [ro]        # /var/名稱 的值（可讀、寫、觀察）、/sys/uptime free temp version、/.well-known/core
+coap var lamp on; coap var lamp   # 在板子上設定（會通知觀察者）和讀取一個值
+
+can open 4 5 500               # TX RX kbit/s，要接收發器（SN65HVD230、TJA1051）；-l 只聽，-t 自我測試（TX 直接接 RX）
+can send 123#DEADBEEF 18DAF110#0201; can recv 10 -i 123; can status
+
+audio pins 15 16 17            # I2S 擴大機（MAX98357A）或 DAC（PCM5102）的 BCLK LRC DIN
+audio beep; audio tone 440:200 0:50 880:200; audio volume 60
+audio play song.mp3 -b         # MP3 或 PCM WAV；-b 立刻返回，-o out.wav 改成寫入檔案
+audio voice get; audio say 現在溫度25度   # 中文語音；語音檔（2.9 MB）是 Espressif 的，第一次要從他們的 esp-sr 下載
+```
+
+Python：`modbus.read(target, addr, count, type="hr", unit=1)` 回傳 list、`modbus.write(target, addr, 值或 list, ...)`、自己的伺服器用 `modbus.get/set(type, addr)`；`coap.get(url)`、`coap.put/post(url, text)`、`coap.var(name[, value])`；`can.open(tx, rx, 500)`、`can.send(id, [位元組])`、`can.recv()` 回傳 `(id, [位元組])` 或 `None`；`ble.serve(name)`、`ble.send(text)`、`ble.recv()` 回傳 `(特徵或 "uart", text)` 或 `None`、`ble.set/get(uuid)`；`audio.tone(hz, ms)`、`audio.play(file)`、`audio.say(text)`、`audio.busy()`、`audio.stop()`、`audio.volume(n)`。聲音在背景播放。
+
+Modbus、沒有 DTLS 的 CoAP、藍牙序列服務都沒有密碼：請在信任的網路使用。
 
 有 PSRAM 時，`range()` 和產生器做出的 list 上限從 2000 項變成 100000 項，`free` 會分開顯示晶片內 RAM 和 PSRAM。晶片內 RAM 低於 110 KB 時，小物件會改放 PSRAM，所以大程式執行時 WiFi 和 TLS 仍能運作。
 

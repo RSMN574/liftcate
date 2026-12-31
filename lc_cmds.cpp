@@ -1066,6 +1066,12 @@ int cmd_git(ARGS);  // lc_git.cpp
 #if LC_WITH_LINK
 int cmd_uart(ARGS); int cmd_espnow(ARGS); int cmd_ws(ARGS); int cmd_usb(ARGS);  // lc_link.cpp
 #endif
+#if LC_WITH_BUS
+int cmd_modbus(ARGS); int cmd_coap(ARGS); int cmd_can(ARGS);  // lc_bus.cpp
+#endif
+#if LC_WITH_AUDIO
+int cmd_audio(ARGS);  // lc_audio.cpp
+#endif
 #if LC_WITH_NETTOOLS
 int cmd_arp(ARGS); int cmd_netstat(ARGS); int cmd_nettool(ARGS); int cmd_wol(ARGS);  // lc_nettools.cpp
 #endif
@@ -1178,6 +1184,12 @@ const BuiltinCmd commands[] PROGMEM = {
 #if LC_WITH_USB
   {"usb", cmd_usb},
 #endif
+#if LC_WITH_BUS
+  {"modbus", cmd_modbus}, {"coap", cmd_coap}, {"can", cmd_can},
+#endif
+#if LC_WITH_AUDIO
+  {"audio", cmd_audio},
+#endif
 #if LC_WITH_NETTOOLS
   {"arp", cmd_arp}, {"netstat", cmd_netstat}, {"nmap", cmd_nettool}, {"traceroute", cmd_nettool}, {"dig", cmd_nettool},
   {"nc", cmd_nettool}, {"iperf", cmd_nettool}, {"wol", cmd_wol},
@@ -1206,6 +1218,12 @@ static const char HELP[] PROGMEM =
   "devices    uart espnow ws"
 #if LC_WITH_USB
   " usb"
+#endif
+#if LC_WITH_BUS
+  " modbus coap can"
+#endif
+#if LC_WITH_AUDIO
+  " audio"
 #endif
   "\n"
 #endif
